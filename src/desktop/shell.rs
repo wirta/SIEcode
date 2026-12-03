@@ -13,30 +13,27 @@ const FOOTER: f32 = 82.0;
 
 impl Workspace {
     pub(super) fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        let margin = if rect.width() > 200.0 { 24.0 } else { 14.0 };
-        let logo = Rect::from_min_size(rect.min + vec2(margin - 1.0, 16.0), vec2(90.0, 43.0));
-        egui::Image::new(egui::include_image!("../../assets/siecode-logo.svg")).paint_at(ui, logo);
-        let at = pos2(logo.right() + 1.0, rect.top() + 37.5);
-        theme::text_at(ui.painter(), at, "Code", 33.0, theme::TEXT);
+        let margin = theme::SECTION;
+        // The artwork's own proportions, centred on the header's controls.
+        const LOGO: egui::Vec2 = vec2(174.2, 32.0);
+        let scale = ((rect.width() - 2.0 * margin) / LOGO.x).min(1.0);
+        let place = Rect::from_min_size(
+            pos2(
+                rect.left() + margin,
+                rect.top() + 37.5 - LOGO.y * scale / 2.0,
+            ),
+            LOGO * scale,
+        );
+        egui::Image::new(egui::include_image!("../../assets/siecode-logo.svg")).paint_at(ui, place);
         let head = Rect::from_min_size(
             pos2(rect.left() + margin, rect.top() + HEADER),
             vec2(rect.width() - margin, 47.0),
         );
-        let title = theme::text_at(
-            ui.painter(),
-            head.left_center(),
-            "CONVERSATIONS",
-            24.0,
-            theme::TEXT,
-        );
-        let plus = Rect::from_center_size(
-            pos2(title.right() + 21.0, head.center().y),
-            egui::Vec2::splat(32.0),
-        );
+        let title = theme::heading(ui, head, "CONVERSATIONS");
+        let plus = pos2(title.right() + 18.0, head.center().y);
         let idle = self.work.is_none();
-        let mut corner = theme::area(ui, plus, "new", theme::row());
         let ready = idle && self.project.is_some();
-        if theme::text_button(&mut corner, "+", 29.0, ready, "New conversation").clicked() {
+        if theme::bare_icon_button(ui, Icon::Plus, plus, ready, "New conversation").clicked() {
             self.new_conversation();
         }
         let list = Rect::from_min_max(
@@ -110,7 +107,15 @@ impl Workspace {
         );
         let mut right = theme::area(ui, inner, "runtime", theme::row_right());
         right.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        if icon_button(&mut right, Icon::Inspector, 32.0, true, "Toggle inspector").clicked() {
+        if icon_button(
+            &mut right,
+            Icon::Inspector,
+            theme::BOX,
+            true,
+            "Toggle inspector",
+        )
+        .clicked()
+        {
             self.inspector_hidden = !self.inspector_hidden;
         }
         right.add_space(theme::SECTION);
@@ -125,29 +130,43 @@ impl Workspace {
             "Stop model server"
         };
         let stoppable = self.server.is_some() && idle;
-        if icon_button(&mut right, Icon::Stop, 32.0, stoppable, hint).clicked() {
+        if icon_button(&mut right, Icon::Stop, theme::BOX, stoppable, hint).clicked() {
             self.stop_server();
         }
         right.add_space(theme::GAP);
         let ready = !managed && !connected && idle;
-        if icon_button(&mut right, Icon::Play, 32.0, ready, "Start model server").clicked() {
+        if icon_button(
+            &mut right,
+            Icon::Play,
+            theme::BOX,
+            ready,
+            "Start model server",
+        )
+        .clicked()
+        {
             self.start_server();
         }
         right.add_space(theme::GAP);
-        if rect.width() > 500.0 {
-            let (label, color) = match (connected, managed) {
-                (true, true) => ("RUNNING", theme::GOOD),
-                (true, false) => ("EXTERNAL", theme::GOOD),
-                (false, true) => ("STARTING…", theme::BUSY),
-                (false, false) => ("DISCONNECTED", theme::BAD),
-            };
-            chip(&mut right, label, color);
-        }
-        let limit = right.min_rect().left() - inner.left() - 32.0 - 2.0 * theme::SECTION;
+        let (label, color) = match (connected, managed) {
+            (true, true) => ("RUNNING", theme::GOOD),
+            (true, false) => ("EXTERNAL", theme::GOOD),
+            (false, true) => ("STARTING…", theme::BUSY),
+            (false, false) => ("DISCONNECTED", theme::BAD),
+        };
+        chip(&mut right, label, color, rect.width() > 500.0);
+        let limit = right.min_rect().left() - inner.left() - theme::BOX - 2.0 * theme::SECTION;
 
         let mut left = theme::area(ui, inner, "project", theme::row());
         left.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        if icon_button(&mut left, Icon::Sidebar, 32.0, true, "Toggle conversations").clicked() {
+        if icon_button(
+            &mut left,
+            Icon::Sidebar,
+            theme::BOX,
+            true,
+            "Toggle conversations",
+        )
+        .clicked()
+        {
             self.sidebar_hidden = !self.sidebar_hidden;
         }
         left.add_space(theme::SECTION);
@@ -160,7 +179,7 @@ impl Workspace {
         let idle = self.work.is_none();
         let Some(project) = &self.project else {
             return button("OPEN PROJECT")
-                .height(32.0)
+                .height(theme::BOX)
                 .fill(theme::PRIMARY)
                 .clicked(ui);
         };
@@ -169,34 +188,27 @@ impl Workspace {
             .strip_prefix(r"\\?\")
             .unwrap_or(&path)
             .replace('\\', "/");
-        // The swap mark has its own cell at the end.
-        const SWAP: f32 = 32.0;
-        let room = (limit - SWAP - 22.0).clamp(20.0, 330.0);
-        let galley = theme::path_tail(ui.painter(), &path, 19.0, theme::TEXT, room);
-        let width = galley.size().x + SWAP + 22.0;
-        let (rect, response, color) = theme::framed(ui, vec2(width, 32.0), idle, "Change project");
+        // The swap mark has its own cell at the end. Without room for a name it remains
+        // alone, and the gaps stay as they are.
+        let room = limit - theme::BOX - 22.0;
+        let name = (room >= 40.0)
+            .then(|| theme::path_tail(ui.painter(), &path, 19.0, theme::TEXT, room.min(330.0)));
+        let text = name.as_ref().map_or(0.0, |galley| galley.size().x + 22.0);
+        let size = vec2(text + theme::BOX, theme::BOX);
+        let (rect, response, color) =
+            theme::framed(ui, size, idle, theme::ACCENT, "Change project");
         let painter = ui.painter();
-        let y = rect.center().y;
-        let at = pos2(rect.left() + 11.0, y - galley.size().y / 2.0);
-        painter.galley_with_override_text_color(at, galley, color);
-        let cell = Rect::from_min_max(pos2(rect.right() - SWAP, rect.top()), rect.max);
-        let line = Rect::from_min_size(
-            cell.min + vec2(0.0, 1.0),
-            vec2(theme::LINE, cell.height() - 2.0),
-        );
-        painter.rect_filled(line, 0.0, color);
-        // VT323 has no vertical double arrow.
-        let x = cell.center().x;
-        let stroke = Stroke::new(1.5_f32, color);
-        painter.line_segment([pos2(x, y - 6.0), pos2(x, y + 6.0)], stroke);
-        for side in [-3.5, 3.5] {
-            for end in [-1.0, 1.0] {
-                painter.line_segment(
-                    [pos2(x, y + end * 6.0), pos2(x + side, y + end * 2.5)],
-                    stroke,
-                );
-            }
+        let cell = Rect::from_min_max(pos2(rect.right() - theme::BOX, rect.top()), rect.max);
+        if let Some(galley) = name {
+            let at = pos2(rect.left() + 11.0, rect.center().y - galley.size().y / 2.0);
+            painter.galley_with_override_text_color(at, galley, color);
+            let line = Rect::from_min_size(
+                cell.min + vec2(0.0, 1.0),
+                vec2(theme::LINE, cell.height() - 2.0),
+            );
+            painter.rect_filled(line, 0.0, color);
         }
+        theme::icon(painter, Icon::Swap, cell.center(), color);
         response
             .on_hover_text(format!("{path}\nClick to change project"))
             .clicked()
@@ -251,49 +263,28 @@ impl Workspace {
     }
 
     fn hero(&mut self, ui: &mut Ui, rect: Rect) {
-        let screen = ui.ctx().screen_rect().size();
-        let (size, mascot) = match screen.x {
-            x if x <= 850.0 => (58.0, 66.0),
-            x if x <= 1150.0 => (62.0, 95.0),
-            x => ((x * 0.054).clamp(55.0, 83.0), 95.0),
-        };
-        let shift = if screen.x <= 850.0 {
-            vec2(0.0, 22.0)
-        } else {
-            vec2(
-                (screen.x * 0.08).clamp(0.0, 135.0),
-                (screen.y * 0.07).clamp(28.0, 82.0),
-            )
-        };
-        // A widened side panel can leave less room than the window size suggests.
-        let size = size.min(((rect.width() - 56.0 - mascot) / 3.5).max(24.0));
+        // Measured from docs/SIECode.pdf, where this area is 835 by 765 points.
+        const AREA: egui::Vec2 = vec2(835.0, 765.0);
+        const BLOCK: egui::Vec2 = vec2(342.0, 380.0);
+        const MASCOT: egui::Vec2 = vec2(233.0, 146.5);
+        let scale = (rect.size() / AREA).min_elem().clamp(0.5, 1.3);
+        let free = (rect.size() - BLOCK * scale).max(egui::Vec2::ZERO);
+        let origin = rect.min + free * vec2(0.793, 0.724);
+        let size = 82.0 * scale;
         let mut job = LayoutJob::default();
-        let format = TextFormat {
-            extra_letter_spacing: 1.5,
-            ..theme::format(size, size * 0.97, theme::TEXT)
-        };
+        let format = theme::format(size, size, theme::TEXT);
         job.append("BUILD\nWITHOUT\nLOSING\nCONTEXT.", 0.0, format);
         let title = ui.painter().layout_job(job);
-        let text = title.size();
-        let total = vec2(text.x + 24.0 + mascot, text.y + 60.5);
-        let mut origin = rect.center() - total / 2.0 + shift;
-        origin.x = origin
-            .x
-            .min(rect.right() - total.x - 16.0)
-            .max(rect.left() + 16.0);
-        origin.y = origin.y.min(rect.bottom() - total.y).max(rect.top());
-        let picture = Rect::from_min_size(
-            origin + vec2(text.x + 24.0, (text.y - mascot) / 2.0),
-            egui::Vec2::splat(mascot),
-        );
         ui.painter().galley(origin, title, theme::TEXT);
+        let picture =
+            Rect::from_min_size(origin + MASCOT * scale, egui::Vec2::splat(109.0 * scale));
         egui::Image::new(egui::include_image!("../../assets/siecode-mascot.svg"))
             .paint_at(ui, picture);
         if self.project.is_none() {
-            let place = Rect::from_min_size(origin + vec2(0.0, text.y + 22.0), vec2(200.0, 38.5));
+            let place = Rect::from_min_size(origin + vec2(3.0, 352.0) * scale, vec2(200.0, 32.0));
             let mut child = theme::area(ui, place, "hero", theme::column());
             if button("OPEN PROJECT")
-                .height(38.5)
+                .height(theme::BOX)
                 .fill(theme::PRIMARY)
                 .clicked(&mut child)
             {
@@ -324,7 +315,7 @@ impl Workspace {
                         let details = pixel(&approval.details, 19.0);
                         ui.add(egui::Label::new(details).selectable(true).wrap());
                     });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if button("Allow once").fill(theme::PRIMARY).clicked(ui) {
                         decision = Some(Permission::Once);
                     }
@@ -380,7 +371,8 @@ impl Workspace {
         {
             self.settings_open = !self.settings_open;
         }
-        self.model_select(&mut left);
+        let room = status.left() - left.min_rect().right() - 2.0 * theme::GAP;
+        self.model_select(&mut left, room);
         let start = left.min_rect().right() + theme::GAP;
         let width = status.left() - theme::GAP - start;
         if width > 120.0 {
@@ -411,15 +403,22 @@ impl Workspace {
         text
     }
 
-    fn model_select(&mut self, ui: &mut Ui) {
+    fn model_select(&mut self, ui: &mut Ui, room: f32) {
         let alias = self.preferences.model.alias.trim().to_owned();
         let label = match self.provider {
             Provider::Local if !alias.is_empty() => &alias,
             provider => provider.label(),
         };
         let idle = self.work.is_none();
-        let (rect, response, color) = theme::framed(ui, vec2(205.0, 34.0), idle, "Active model");
-        let galley = theme::single_line(ui.painter(), label, 20.0, color, 164.0);
+        let galley = theme::single_line(
+            ui.painter(),
+            label,
+            20.0,
+            theme::TEXT,
+            (room - 43.0).min(160.0),
+        );
+        let size = vec2(galley.size().x + 43.0, 34.0);
+        let (rect, response, color) = theme::framed(ui, size, idle, theme::ACCENT, "Active model");
         let top = rect.center().y - galley.size().y / 2.0;
         let at = pos2(rect.left() + 11.0, top);
         ui.painter()
@@ -445,6 +444,7 @@ impl Workspace {
             egui::PopupCloseBehavior::CloseOnClick,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                ui.set_min_width(210.0);
                 for model in &local {
                     let active = self.provider == Provider::Local && *model == alias;
                     let name = if model.is_empty() {
@@ -497,17 +497,29 @@ fn conversation(ui: &mut Ui, title: &str, provider: &str, active: bool, idle: bo
         .clicked()
 }
 
-fn chip(ui: &mut Ui, label: &str, color: Color32) {
-    let width = theme::text_width(ui.painter(), label, 19.0) + 33.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+/// The model server's state. Without room for the text only its colour remains.
+fn chip(ui: &mut Ui, label: &str, color: Color32, full: bool) {
+    let width = if full {
+        theme::text_width(ui.painter(), label, 19.0) + 33.0
+    } else {
+        theme::BOX
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, theme::BOX), Sense::hover());
     let stroke = Stroke::new(theme::LINE, theme::TEXT);
     ui.painter()
         .rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
-    let dot = pos2(rect.left() + 13.5, rect.center().y);
-    let dot = Rect::from_center_size(dot, egui::Vec2::splat(5.0));
+    let (dot, size) = if full {
+        (pos2(rect.left() + 13.5, rect.center().y), 5.0)
+    } else {
+        (rect.center(), 8.0)
+    };
+    let dot = Rect::from_center_size(dot, egui::Vec2::splat(size));
     ui.painter().rect_filled(dot, 0.0, color);
-    let at = pos2(rect.left() + 22.0, rect.center().y);
-    theme::text_at(ui.painter(), at, label, 19.0, theme::TEXT);
+    if full {
+        let at = pos2(rect.left() + 22.0, rect.center().y);
+        theme::text_at(ui.painter(), at, label, 19.0, theme::TEXT);
+    }
+    response.on_hover_text(format!("Model server: {}", label.to_lowercase()));
 }
 
 fn grouped(number: usize) -> String {

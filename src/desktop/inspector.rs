@@ -1,5 +1,5 @@
 //! The right-hand side: pending changes, activity and raw output.
-use super::theme::{self, button, pixel};
+use super::theme::{self, Icon, button, pixel};
 use super::{Workspace, chat};
 use crate::file_review::{self, Decision};
 use crate::processes::View;
@@ -51,8 +51,9 @@ pub struct Activity {
 
 #[derive(Default)]
 pub struct Inspector {
-    changes_closed: bool,
-    activity_closed: bool,
+    /// Both sections start minimized. Their counters tell when something arrives.
+    changes_open: bool,
+    activity_open: bool,
     /// The process whose output is shown instead of everything.
     process: Option<u64>,
     open: HashSet<String>,
@@ -61,24 +62,19 @@ pub struct Inspector {
 impl Workspace {
     pub(super) fn inspector(&mut self, ui: &mut Ui, rect: Rect) {
         theme::short_rule(ui, rect.left(), rect.top());
-        let right = if rect.width() > 300.0 {
-            theme::GAP
-        } else {
-            theme::SECTION
-        };
         let inner = Rect::from_min_max(
             pos2(rect.left() + theme::INSET, rect.top()),
-            pos2(rect.right() - right, rect.bottom()),
+            pos2(rect.right() - theme::SECTION, rect.bottom()),
         );
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), 73.0));
         let count = self.changes.len().to_string();
         let view = &mut self.inspector;
-        heading(ui, head, "CHANGES", &count, &mut view.changes_closed);
+        heading(ui, head, "CHANGES", &count, &mut view.changes_open);
         let body = inner.bottom() - head.bottom();
-        let changes = match (view.changes_closed, view.activity_closed) {
-            (true, _) => 0.0,
-            (false, true) => body - 60.0,
-            (false, false) => body / 2.0,
+        let changes = match (view.changes_open, view.activity_open) {
+            (false, _) => 0.0,
+            (true, false) => body - 60.0,
+            (true, true) => body / 2.0,
         };
         let split = head.bottom() + changes;
         if changes > 0.0 {
@@ -87,9 +83,10 @@ impl Workspace {
         }
         theme::rule(ui, inner, split, theme::EDGE);
         let head = Rect::from_min_size(pos2(inner.left(), split + 1.0), vec2(inner.width(), 59.0));
-        let closed = &mut self.inspector.activity_closed;
-        heading(ui, head, "ACTIVITY", "", closed);
-        if *closed {
+        let count = self.activity.len().to_string();
+        let open = &mut self.inspector.activity_open;
+        heading(ui, head, "ACTIVITY", &count, open);
+        if !*open {
             return;
         }
         let processes = self.processes.views(&self.session);
@@ -116,11 +113,12 @@ impl Workspace {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         ui.horizontal_wrapped(|ui| {
             let ready = idle && !self.changes.is_empty();
-            for (label, choice, fill) in [
-                ("+ APPROVE ALL", Decision::Approve, theme::ACCEPT),
-                ("- REJECT ALL", Decision::Revert, theme::ACCENT),
+            for (icon, label, choice, fill) in [
+                (Icon::Plus, "APPROVE ALL", Decision::Approve, theme::ACCEPT),
+                (Icon::Minus, "REJECT ALL", Decision::Revert, theme::ACCENT),
             ] {
                 if button(label)
+                    .icon(icon)
                     .size(18.0)
                     .height(28.0)
                     .fill(fill)
@@ -250,7 +248,8 @@ impl Workspace {
             let _ = self.processes.stop(&self.session, process.id);
         }
         let size = vec2(row.available_width(), 28.0);
-        let (select, response, color) = theme::framed(&mut row, size, true, "Process output");
+        let (select, response, color) =
+            theme::framed(&mut row, size, true, theme::ACCENT, "Process output");
         let label = shown.map_or("Model server / all commands", |process| &process.label);
         let galley = theme::single_line(row.painter(), label, 16.0, color, select.width() - 34.0);
         let top = select.center().y - galley.size().y / 2.0;
@@ -282,19 +281,29 @@ impl Workspace {
     }
 }
 
-fn heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, closed: &mut bool) {
-    let at = rect.left_center() + vec2(0.0, 1.0);
-    let text = theme::text_at(ui.painter(), at, title, 27.0, theme::TEXT);
-    let at = text.right_center() + vec2(10.0, -1.0);
-    theme::text_at(ui.painter(), at, count, 19.0, theme::MUTED);
-    let mut corner = theme::area(ui, rect, title, theme::row_right());
-    let (mark, hint) = if *closed {
-        ("+", "Expand")
+fn heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, open: &mut bool) {
+    let rect = rect.translate(vec2(0.0, 1.0));
+    theme::heading(ui, rect, title);
+    let (icon, hint) = if *open {
+        (Icon::Minus, "Collapse")
     } else {
-        ("-", "Collapse")
+        (Icon::Plus, "Expand")
     };
-    if theme::text_button(&mut corner, mark, 26.0, true, hint).clicked() {
-        *closed = !*closed;
+    // The minus, the wider sign, ends where the panel's content ends.
+    let center = pos2(rect.right() - 7.0, rect.center().y);
+    // Counted from the button, so the headings' lengths do not move the numbers.
+    ui.painter().text(
+        pos2(center.x - theme::BOX / 2.0 - 8.0, center.y),
+        egui::Align2::RIGHT_CENTER,
+        count,
+        theme::font(19.0),
+        theme::MUTED,
+    );
+    let toggle = ui.push_id(title, |ui| {
+        theme::bare_icon_button(ui, icon, center, true, hint).clicked()
+    });
+    if toggle.inner {
+        *open = !*open;
     }
 }
 

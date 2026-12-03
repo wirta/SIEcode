@@ -1,11 +1,15 @@
 //! The prompt field, its attachments and the buttons beside it.
 use super::theme::{self, Icon, button, icon_button};
 use super::{Provider, Workspace};
-use eframe::egui::{self, Align2, Rect, Sense, Stroke, Ui, pos2, text::LayoutJob, vec2};
+use eframe::egui::{
+    self, Align2, Color32, Galley, Rect, Sense, Stroke, Ui, pos2, text::LayoutJob, vec2,
+};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The starting height, and the lowest one the grip allows.
 pub(super) const HEIGHT: f32 = 92.0;
+const EDITOR: &str = "prompt-editor";
 const ATTACHMENTS: f32 = 46.0;
 const LINE_HEIGHT: f32 = 31.2;
 
@@ -28,6 +32,13 @@ impl Workspace {
             rect.min + vec2(0.0, theme::LINE),
             vec2(rect.width(), self.composer_height),
         );
+        // The field is lower than its box, so a click anywhere in the box starts typing.
+        let space = ui
+            .interact(inner, ui.id().with("composer-space"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::Text);
+        if space.clicked() {
+            ui.memory_mut(|memory| memory.request_focus(egui::Id::new(EDITOR)));
+        }
         let running = self.work.is_some();
         let ready = self.project.is_some()
             && (!self.prompt.trim().is_empty() || !self.images.is_empty())
@@ -53,18 +64,20 @@ impl Workspace {
             }
         }
         if local
-            && button("+ IMAGE")
+            && button("IMAGE")
+                .icon(Icon::Plus)
+                .compact(rect.width() < 390.0)
                 .fill(theme::ACCENT)
                 .enabled(self.project.is_some() && !running)
-                .clicked(&mut actions)
+                .show(&mut actions)
+                .on_hover_text("Attach an image")
+                .clicked()
         {
             self.attach_images();
         }
         let right = actions.min_rect().left() - theme::GAP;
-        let at = pos2(inner.left() + 8.0, inner.top() + 44.5);
-        theme::text_at(ui.painter(), at, ">", 25.0, theme::TEXT);
         let area = Rect::from_min_max(
-            pos2(inner.left() + 30.0, inner.top() + 29.5),
+            pos2(inner.left() + 30.0, inner.top() + 33.5),
             pos2(right, inner.bottom()),
         );
         submit |= self.editor(ui, area) && ready;
@@ -102,19 +115,12 @@ impl Workspace {
     /// The prompt field with the prototype's block cursor. Returns true for Ctrl+Enter.
     fn editor(&mut self, ui: &mut Ui, rect: Rect) -> bool {
         let mut child = theme::area(ui, rect, "prompt", theme::column());
-        egui::ScrollArea::vertical()
+        let (submit, top) = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 let width = ui.available_width() - 8.0;
                 ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
-                let layout = |ui: &Ui, text: &str, indent: f32, color, width: f32, rows: usize| {
-                    let mut job = LayoutJob::default();
-                    job.append(text, indent, theme::format(24.0, LINE_HEIGHT, color));
-                    job.wrap.max_width = width;
-                    job.wrap.max_rows = rows;
-                    ui.painter().layout_job(job)
-                };
-                let id = egui::Id::new("prompt-editor");
+                let id = egui::Id::new(EDITOR);
                 let submit = ui.memory(|memory| memory.has_focus(id))
                     && ui.input_mut(|input| {
                         input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
@@ -135,9 +141,17 @@ impl Workspace {
                     ui.painter().galley(output.galley_pos, galley, theme::HINT);
                 }
                 self.block_cursor(ui, &output);
-                submit
+                (submit, output.galley_pos.y)
             })
-            .inner
+            .inner;
+        let sign = layout(ui, ">", 0.0, theme::TEXT, 20.0, 1);
+        let beside = Rect::from_min_max(pos2(rect.left() - 30.0, rect.top()), rect.left_bottom());
+        ui.painter().with_clip_rect(beside).galley(
+            pos2(rect.left() - 22.0, top),
+            sign,
+            theme::TEXT,
+        );
+        submit
     }
 
     fn block_cursor(&self, ui: &Ui, output: &egui::text_edit::TextEditOutput) {
@@ -157,7 +171,7 @@ impl Workspace {
             }
         }
         let place = output.galley.pos_from_cursor(&cursor);
-        let at = output.galley_pos + vec2(place.left(), place.center().y - 10.0);
+        let at = output.galley_pos + vec2(place.left(), place.center().y - 12.0);
         let block = Rect::from_min_size(at, vec2(8.0, 18.0));
         ui.painter().rect_filled(block, 0.0, theme::TEXT);
         if let Some(next) = self.prompt.chars().nth(cursor.ccursor.index)
@@ -188,4 +202,21 @@ impl Workspace {
             self.images.remove(index);
         }
     }
+}
+
+/// Text of the prompt row. The sign, the placeholder and the input share it, and with it
+/// one baseline.
+fn layout(
+    ui: &Ui,
+    text: &str,
+    indent: f32,
+    color: Color32,
+    width: f32,
+    rows: usize,
+) -> Arc<Galley> {
+    let mut job = LayoutJob::default();
+    job.append(text, indent, theme::format(24.0, LINE_HEIGHT, color));
+    job.wrap.max_width = width;
+    job.wrap.max_rows = rows;
+    ui.painter().layout_job(job)
 }

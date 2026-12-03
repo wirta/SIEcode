@@ -29,6 +29,8 @@ Vanha JSON-protokolla, vaihtoehtoiset moottoritilat ja upotusvektorit jätettiin
 - Painikkeiden täytöt, ikonit, keskusteluluettelo ja lämpimät sävyt noudattavat alkuperäistä [suunnitelmaa](SIECode.pdf) prototyypin sijaan. Himmeä teksti on suunnitelmaa vaaleampi, jotta se on luettavissa.
 - Sivupaneelien leveyttä voi muuttaa vetämällä paneelien välistä reunaa. Kaksoisnapsautus palauttaa oletusleveyden. Leveyksiä ei tallenneta.
 - Lupapäätöksestä jää keskusteluun yksi rivi. Tulostealue näkyy vasta, kun tulostetta tai prosesseja on.
+- Ikkunalla on oma otsikkopalkki Windowsin palkin sijaan. Ikkunaa siirretään yläreunan tyhjästä alueesta ja sen kokoa muutetaan reunoista.
+- Muutokset ja tapahtumat ovat aluksi pienennettyinä. Otsikon laskuri kertoo rivien määrän.
 - Uusi tiedosto säilyttää mallin antamat rivinvaihdot.
 
 Alkuperäinen projektidata säilytetään siirron ajan. Käytä migraation varmistuksessa kopiota. Jos prototyypin käyttäytyminen muuttuu perustellusti, kirjaa muutos ja sen vaikutus tähän.

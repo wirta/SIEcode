@@ -2,7 +2,9 @@
 //! from the prototype's rendered page and the button fills from docs/SIECode.pdf.
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Response,
-    RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2,
+    RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
+    emath::GuiRounding as _,
+    pos2,
     text::{LayoutJob, TextFormat},
     vec2,
 };
@@ -40,6 +42,10 @@ pub const LINE: f32 = 2.0;
 pub const GAP: f32 = 12.0;
 pub const SECTION: f32 = 24.0;
 pub const INSET: f32 = 26.0;
+/// The box of every icon button in the header and the panel headings.
+pub const BOX: f32 = 32.0;
+/// The distance of the panel dividers from the panel's top.
+pub const DIVIDER: f32 = 22.5;
 
 pub fn install(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
@@ -186,6 +192,13 @@ pub enum Icon {
     Play,
     Stop,
     Send,
+    Swap,
+    Plus,
+    Minus,
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
 }
 
 fn frame(ui: &Ui, rect: Rect, response: &Response, enabled: bool, fill: Color32) -> Color32 {
@@ -216,59 +229,108 @@ fn sense(enabled: bool) -> Sense {
     }
 }
 
-pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, enabled: bool, hint: &str) -> Response {
-    let enabled = enabled && ui.is_enabled();
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), sense(enabled));
-    let color = frame(ui, rect, &response, enabled, Color32::TRANSPARENT);
-    let scale = 20.0 / 24.0;
-    let at = |x: f32, y: f32| rect.center() + vec2(x - 12.0, y - 12.0) * scale;
+/// Draw an icon around a point. The point snaps to whole pixels, so one icon looks the
+/// same everywhere.
+pub fn icon(painter: &Painter, icon: Icon, center: Pos2, color: Color32) {
+    let center = center.round_to_pixels(painter.pixels_per_point());
+    let at = |x: f32, y: f32| center + vec2(x, y);
     let stroke = Stroke::new(1.5_f32, color);
-    let painter = ui.painter();
+    let line = |from: Pos2, to: Pos2| {
+        painter.line_segment([from, to], stroke);
+    };
     let outline = |from: Pos2, to: Pos2| {
-        painter.rect_stroke(
-            Rect::from_two_pos(from, to),
-            0.0,
-            stroke,
-            StrokeKind::Middle,
-        );
+        let rect = Rect::from_two_pos(from, to);
+        painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);
+    };
+    let block = |width: f32, height: f32| {
+        let rect = Rect::from_center_size(center, vec2(width, height));
+        painter.rect_filled(rect, 0.0, color);
     };
     match icon {
         Icon::Sidebar | Icon::Inspector => {
-            outline(at(3.0, 4.0), at(21.0, 20.0));
+            outline(at(-7.5, -6.5), at(7.5, 6.5));
             let x = if matches!(icon, Icon::Sidebar) {
-                9.0
+                -2.5
             } else {
-                15.0
+                2.5
             };
-            painter.line_segment([at(x, 4.0), at(x, 20.0)], stroke);
+            line(at(x, -6.5), at(x, 6.5));
         }
         Icon::Play => {
-            painter.add(egui::Shape::convex_polygon(
-                vec![at(7.0, 5.0), at(19.0, 12.0), at(7.0, 19.0)],
-                color,
-                Stroke::NONE,
-            ));
+            let corners = vec![at(-4.0, -6.0), at(6.0, 0.0), at(-4.0, 6.0)];
+            painter.add(egui::Shape::convex_polygon(corners, color, Stroke::NONE));
         }
-        Icon::Stop => {
-            let square = Rect::from_two_pos(at(5.5, 5.5), at(18.5, 18.5));
-            painter.rect_filled(square, 0.0, color);
-        }
+        Icon::Stop => block(11.0, 11.0),
         Icon::Send => {
-            painter.line_segment([at(12.0, 5.0), at(12.0, 19.0)], stroke);
-            painter.line_segment([at(5.0, 12.0), at(12.0, 5.0)], stroke);
-            painter.line_segment([at(19.0, 12.0), at(12.0, 5.0)], stroke);
+            line(at(0.0, -6.0), at(0.0, 6.0));
+            line(at(-6.0, 0.0), at(0.0, -6.0));
+            line(at(6.0, 0.0), at(0.0, -6.0));
+        }
+        Icon::Swap => {
+            line(at(0.0, -6.0), at(0.0, 6.0));
+            for side in [-3.5, 3.5] {
+                line(at(0.0, -6.0), at(side, -2.5));
+                line(at(0.0, 6.0), at(side, 2.5));
+            }
+        }
+        // The signs have the mockup's measures and the proportions of the lettering.
+        Icon::Plus => {
+            block(10.0, LINE);
+            block(LINE, 14.0);
+        }
+        Icon::Minus => block(14.0, LINE),
+        Icon::Minimize => line(at(-5.0, 0.0), at(5.0, 0.0)),
+        Icon::Maximize => outline(at(-5.0, -5.0), at(5.0, 5.0)),
+        Icon::Restore => {
+            outline(at(-6.0, -2.0), at(2.0, 6.0));
+            line(at(-2.0, -2.0), at(-2.0, -6.0));
+            line(at(-2.0, -6.0), at(6.0, -6.0));
+            line(at(6.0, -6.0), at(6.0, 2.0));
+            line(at(6.0, 2.0), at(2.0, 2.0));
+        }
+        Icon::Close => {
+            line(at(-5.0, -5.0), at(5.0, 5.0));
+            line(at(-5.0, 5.0), at(5.0, -5.0));
         }
     }
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, hint));
-    if hint.is_empty() {
-        response
-    } else {
-        response.on_hover_text(hint)
+}
+
+pub fn icon_button(ui: &mut Ui, kind: Icon, size: f32, enabled: bool, hint: &str) -> Response {
+    let (rect, response, color) =
+        framed(ui, Vec2::splat(size), enabled, Color32::TRANSPARENT, hint);
+    icon(ui.painter(), kind, rect.center(), color);
+    response.on_hover_text(hint)
+}
+
+/// An icon button without a border, in the same box as the framed ones.
+pub fn bare_icon_button(
+    ui: &mut Ui,
+    kind: Icon,
+    center: Pos2,
+    enabled: bool,
+    hint: &str,
+) -> Response {
+    let enabled = enabled && ui.is_enabled();
+    let rect = Rect::from_center_size(center, Vec2::splat(BOX));
+    let response = ui.interact(rect, ui.id().with(hint), sense(enabled));
+    if response.hovered() && enabled || response.has_focus() {
+        ui.painter().rect_filled(rect, 0.0, HOVER);
     }
+    let color = TEXT.gamma_multiply(if enabled { 1.0 } else { 0.38 });
+    icon(ui.painter(), kind, center, color);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, hint));
+    response.on_hover_text(hint)
+}
+
+/// The title of a side panel section: conversations, changes or activity.
+pub fn heading(ui: &Ui, rect: Rect, title: &str) -> Rect {
+    text_at(ui.painter(), rect.left_center(), title, 24.0, TEXT)
 }
 
 pub struct Button<'a> {
     text: &'a str,
+    icon: Option<Icon>,
+    compact: bool,
     size: f32,
     height: f32,
     fill: Color32,
@@ -278,6 +340,8 @@ pub struct Button<'a> {
 pub fn button(text: &str) -> Button<'_> {
     Button {
         text,
+        icon: None,
+        compact: false,
         size: 19.0,
         height: 34.0,
         fill: Color32::TRANSPARENT,
@@ -286,6 +350,18 @@ pub fn button(text: &str) -> Button<'_> {
 }
 
 impl Button<'_> {
+    /// Put an icon before the text.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Show only the icon, in a square box.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
     pub fn size(mut self, size: f32) -> Self {
         self.size = size;
         self
@@ -307,18 +383,28 @@ impl Button<'_> {
     }
 
     pub fn show(self, ui: &mut Ui) -> Response {
-        let enabled = self.enabled && ui.is_enabled();
-        let width = text_width(ui.painter(), self.text, self.size) + 22.0;
-        let (rect, response) = ui.allocate_exact_size(vec2(width, self.height), sense(enabled));
-        let color = frame(ui, rect, &response, enabled, self.fill);
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            self.text,
-            font(self.size),
-            color,
-        );
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, self.text));
+        const PAD: f32 = 11.0;
+        const SIGN: f32 = 14.0;
+        let before = if self.icon.is_some() { SIGN + 6.0 } else { 0.0 };
+        let width = if self.compact {
+            self.height
+        } else {
+            before + text_width(ui.painter(), self.text, self.size) + 2.0 * PAD
+        };
+        let size = vec2(width, self.height);
+        let (rect, response, color) = framed(ui, size, self.enabled, self.fill, self.text);
+        if let Some(kind) = self.icon {
+            let x = if self.compact {
+                rect.center().x
+            } else {
+                rect.left() + PAD + SIGN / 2.0
+            };
+            icon(ui.painter(), kind, pos2(x, rect.center().y), color);
+        }
+        if !self.compact {
+            let at = pos2(rect.left() + PAD + before, rect.center().y);
+            text_at(ui.painter(), at, self.text, self.size, color);
+        }
         response
     }
 
@@ -334,37 +420,24 @@ pub fn text_width(painter: &Painter, text: &str, size: f32) -> f32 {
         .x
 }
 
-/// A borderless toggle or action drawn as plain text.
-pub fn text_button(ui: &mut Ui, text: &str, size: f32, enabled: bool, hint: &str) -> Response {
-    let enabled = enabled && ui.is_enabled();
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), sense(enabled));
-    if response.hovered() && enabled || response.has_focus() {
-        ui.painter().rect_filled(rect, 0.0, HOVER);
-    }
-    let color = TEXT.gamma_multiply(if enabled { 1.0 } else { 0.38 });
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        font(size),
-        color,
-    );
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, hint));
-    response.on_hover_text(hint)
-}
-
-/// A filled control that shows the current choice, such as a project or model.
-pub fn framed(ui: &mut Ui, size: Vec2, enabled: bool, label: &str) -> (Rect, Response, Color32) {
+/// A bordered control whose content the caller draws in the returned colour.
+pub fn framed(
+    ui: &mut Ui,
+    size: Vec2,
+    enabled: bool,
+    fill: Color32,
+    label: &str,
+) -> (Rect, Response, Color32) {
     let enabled = enabled && ui.is_enabled();
     let (rect, response) = ui.allocate_exact_size(size, sense(enabled));
-    let color = frame(ui, rect, &response, enabled, ACCENT);
+    let color = frame(ui, rect, &response, enabled, fill);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     (rect, response, color)
 }
 
 /// The short vertical rule beside the headings.
 pub fn short_rule(ui: &Ui, left: f32, top: f32) {
-    let rect = Rect::from_min_size(pos2(left, top + 22.5), vec2(LINE, 30.0));
+    let rect = Rect::from_min_size(pos2(left, top + DIVIDER), vec2(LINE, 30.0));
     ui.painter().rect_filled(rect, 0.0, EDGE);
 }
 

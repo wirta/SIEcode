@@ -1,0 +1,117 @@
+//! The window's own frame in place of the system title bar: moving, resizing and the
+//! minimize, maximize and close buttons.
+use super::theme::{self, Icon};
+use eframe::egui::{
+    self, Color32, CursorIcon, Rect, ResizeDirection, Sense, Stroke, StrokeKind, Ui,
+    ViewportCommand, pos2, vec2,
+};
+
+/// How far the buttons push the content down.
+pub const SPACE: f32 = 14.0;
+/// The empty height above the content and between its controls that moves the window.
+const HANDLE: f32 = SPACE + 75.0;
+const BUTTON: egui::Vec2 = vec2(44.0, 30.0);
+const GRIP: f32 = 5.0;
+const CORNER: f32 = 14.0;
+
+fn maximized(ui: &Ui) -> bool {
+    ui.input(|input| input.viewport().maximized.unwrap_or(false))
+}
+
+/// The area that moves the window. Call this before the content, whose controls win.
+pub fn handle(ui: &mut Ui, screen: Rect) {
+    let rect = Rect::from_min_size(screen.min, vec2(screen.width(), HANDLE));
+    let response = ui.interact(rect, ui.id().with("move"), Sense::click_and_drag());
+    if response.double_clicked() {
+        let command = ViewportCommand::Maximized(!maximized(ui));
+        ui.ctx().send_viewport_cmd(command);
+    } else if response.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+}
+
+/// The buttons, the border and the resize grips. Call this after the content.
+pub fn controls(ui: &mut Ui, screen: Rect) {
+    let maximized = maximized(ui);
+    if !maximized {
+        let stroke = Stroke::new(1.0_f32, theme::EDGE);
+        ui.painter()
+            .rect_stroke(screen, 0.0, stroke, StrokeKind::Inside);
+        grips(ui, screen);
+    }
+    let size = if maximized {
+        (Icon::Restore, "Restore")
+    } else {
+        (Icon::Maximize, "Maximize")
+    };
+    let buttons = [(Icon::Close, "Close"), size, (Icon::Minimize, "Minimize")];
+    for (index, (icon, label)) in buttons.into_iter().enumerate() {
+        let right = screen.right() - BUTTON.x * index as f32;
+        let rect = Rect::from_min_size(pos2(right - BUTTON.x, screen.top()), BUTTON);
+        // The outermost pixels still resize the window.
+        let target = if maximized { rect } else { rect.shrink(GRIP) };
+        let response = ui.interact(target, ui.id().with(("window", index)), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        let fill = match (response.hovered() || response.has_focus(), index) {
+            (false, _) => Color32::TRANSPARENT,
+            (true, 0) => theme::BAD,
+            (true, _) => theme::HOVER,
+        };
+        let inside = if maximized { rect } else { rect.shrink(1.0) };
+        ui.painter().rect_filled(inside, 0.0, fill);
+        theme::icon(ui.painter(), icon, rect.center(), theme::TEXT);
+        if response.clicked() {
+            ui.ctx().send_viewport_cmd(match index {
+                0 => ViewportCommand::Close,
+                1 => ViewportCommand::Maximized(!maximized),
+                _ => ViewportCommand::Minimized(true),
+            });
+        }
+    }
+}
+
+fn grips(ui: &mut Ui, screen: Rect) {
+    use ResizeDirection as To;
+    let Rect { min, max } = screen;
+    let inner = screen.shrink(GRIP);
+    let corner = egui::Vec2::splat(CORNER);
+    // The edges stop where the corners begin, so only one grip is under the pointer.
+    let (left, right) = (min.x + CORNER, max.x - CORNER);
+    let (above, below) = (inner.top(), max.y - CORNER);
+    let edges = [
+        (To::North, pos2(left, min.y), pos2(right, above)),
+        (To::South, pos2(left, inner.bottom()), pos2(right, max.y)),
+        (To::West, pos2(min.x, above), pos2(inner.left(), below)),
+        (To::East, pos2(inner.right(), above), pos2(max.x, below)),
+    ]
+    .map(|(to, from, until)| (to, Rect::from_min_max(from, until)));
+    // The upper corners stay thin for the buttons.
+    let top = vec2(CORNER, GRIP);
+    let corners = [
+        (To::NorthWest, Rect::from_min_size(min, top)),
+        (
+            To::NorthEast,
+            Rect::from_min_size(pos2(max.x - top.x, min.y), top),
+        ),
+        (
+            To::SouthWest,
+            Rect::from_min_size(pos2(min.x, max.y - CORNER), corner),
+        ),
+        (To::SouthEast, Rect::from_min_size(max - corner, corner)),
+    ];
+    for (to, rect) in edges.into_iter().chain(corners) {
+        let cursor = match to {
+            To::North | To::South => CursorIcon::ResizeVertical,
+            To::West | To::East => CursorIcon::ResizeHorizontal,
+            To::NorthWest | To::SouthEast => CursorIcon::ResizeNwSe,
+            To::NorthEast | To::SouthWest => CursorIcon::ResizeNeSw,
+        };
+        let id = ui.id().with(("resize", to as u8));
+        let response = ui
+            .interact(rect, id, Sense::drag())
+            .on_hover_and_drag_cursor(cursor);
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(to));
+        }
+    }
+}

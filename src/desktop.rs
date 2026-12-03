@@ -5,6 +5,7 @@ mod inspector;
 mod settings;
 mod shell;
 mod theme;
+mod titlebar;
 
 use crate::local_agent::{Entry, Transcript};
 use crate::local_model::{Permission, Progress};
@@ -224,8 +225,13 @@ pub fn run(project: Option<PathBuf>) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SIECode")
+            .with_decorations(false)
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/siecode-icon.png"))
+                    .map_err(|error| error.to_string())?,
+            )
             .with_inner_size([1250.0, 800.0])
-            .with_min_inner_size([770.0, 530.0]),
+            .with_min_inner_size([750.0, 530.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -269,6 +275,10 @@ impl eframe::App for Workspace {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BASE))
             .show(ctx, |ui| {
+                titlebar::handle(ui, screen);
+                let window = screen;
+                let mut screen = screen;
+                screen.min.y += titlebar::SPACE;
                 let start = screen.left() + sidebar;
                 let end = screen.right() - inspector;
                 if sidebar > 0.0 {
@@ -283,6 +293,7 @@ impl eframe::App for Workspace {
                     Rect::from_min_max(pos2(start, screen.top()), pos2(end, screen.bottom()));
                 self.main(ui, rect);
                 self.panel_edges(ui, screen, sidebar, inspector);
+                titlebar::controls(ui, window);
             });
         if self.settings_open {
             self.settings(ctx, sidebar.max(10.0));
@@ -293,30 +304,31 @@ impl eframe::App for Workspace {
 }
 
 impl Workspace {
-    /// Widths of the conversation list and the inspector. The chat keeps a usable width.
+    /// Widths of the conversation list and the inspector. An open panel always stays
+    /// visible, and the chat gives up its width in a small window.
     fn panel_widths(&self, screen: f32) -> (f32, f32) {
-        const MAIN: f32 = 440.0;
+        const SIDEBAR: f32 = 192.0;
+        const INSPECTOR: f32 = 220.0;
         let wide = screen > 1150.0;
-        let inspector_min = if self.inspector_hidden || screen < 850.0 {
+        let reserved = if self.inspector_hidden {
             0.0
         } else {
-            240.0
+            INSPECTOR
         };
+        let main = (screen - SIDEBAR - INSPECTOR).clamp(338.0, 440.0);
         let sidebar = if self.sidebar_hidden {
             0.0
         } else {
-            let most = (screen - MAIN - inspector_min).clamp(180.0, 420.0);
-            let usual = if wide { 238.0 } else { 180.0 };
-            self.sidebar_width.unwrap_or(usual).clamp(180.0, most)
+            let most = (screen - main - reserved).clamp(SIDEBAR, 420.0);
+            let usual = if wide { 238.0 } else { SIDEBAR };
+            self.sidebar_width.unwrap_or(usual).clamp(SIDEBAR, most)
         };
-        let inspector = if inspector_min == 0.0 {
+        let inspector = if self.inspector_hidden {
             0.0
         } else {
-            let most = (screen - MAIN - sidebar).max(inspector_min);
+            let most = (screen - main - sidebar).max(INSPECTOR);
             let usual = if wide { 315.0 } else { 260.0 };
-            self.inspector_width
-                .unwrap_or(usual)
-                .clamp(inspector_min, most)
+            self.inspector_width.unwrap_or(usual).clamp(INSPECTOR, most)
         };
         (sidebar, inspector)
     }
@@ -1167,10 +1179,10 @@ fn panel_edge(ui: &mut egui::Ui, screen: Rect, x: f32, id: &str) -> Option<Optio
         .interact(strip, ui.id().with(id), egui::Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     if response.hovered() || response.dragged() {
-        let line = Rect::from_min_max(
-            pos2(x, screen.top()),
-            pos2(x + theme::LINE, screen.bottom()),
-        );
+        // As far from both window borders as the short dividers are from the upper one.
+        let gap = titlebar::SPACE + theme::DIVIDER;
+        let top = pos2(x, screen.top() + theme::DIVIDER);
+        let line = Rect::from_min_max(top, pos2(x + theme::LINE, screen.bottom() - gap));
         ui.painter().rect_filled(line, 0.0, theme::EDGE);
     }
     if response.double_clicked() {

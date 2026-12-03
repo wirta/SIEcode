@@ -6,7 +6,7 @@
 | --- | --- |
 | Komentorivin jäsennys, projektipolku ja ohjelmien haku | [src/main.rs](../src/main.rs) |
 | Ikkunan tila, taustasäikeiden tapahtumat, lupapyyntöjen välitys ja mallipalvelimen käynnistys | [src/desktop.rs](../src/desktop.rs) |
-| Ikkunan piirto: keskustelu, viestikenttä, muutokset ja tapahtumat, kehys, asetukset sekä yhteiset värit ja painikkeet | [chat](../src/desktop/chat.rs) · [composer](../src/desktop/composer.rs) · [inspector](../src/desktop/inspector.rs) · [shell](../src/desktop/shell.rs) · [settings](../src/desktop/settings.rs) · [theme](../src/desktop/theme.rs) |
+| Ikkunan piirto: keskustelu, viestikenttä, muutokset ja tapahtumat, kehys, asetukset, ikkunan oma otsikkopalkki sekä yhteiset värit ja painikkeet | [chat](../src/desktop/chat.rs) · [composer](../src/desktop/composer.rs) · [inspector](../src/desktop/inspector.rs) · [shell](../src/desktop/shell.rs) · [settings](../src/desktop/settings.rs) · [titlebar](../src/desktop/titlebar.rs) · [theme](../src/desktop/theme.rs) |
 | Paikallisagentin työkalut, luvat ja mallisilmukka | [src/local_agent.rs](../src/local_agent.rs) |
 | Paikallisagentin pysyvä työmuisti, arkisto ja kontekstin tiivistys | [src/journal.rs](../src/journal.rs) |
 | llama-server-yhteys, suoratoisto ja työkalukutsujen kokoaminen | [src/local_model.rs](../src/local_model.rs) |
