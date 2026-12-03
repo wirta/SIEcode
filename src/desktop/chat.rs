@@ -16,7 +16,7 @@ pub enum Body {
         reference: String,
         arguments: String,
     },
-    /// Permission decisions and context compaction.
+    /// Permission decisions and context compaction, shown on one line.
     Note(String),
     Error(String),
 }
@@ -129,11 +129,13 @@ fn show(ui: &mut Ui, message: &mut Message) {
         }
         Body::Note(text) => {
             egui::Frame::new()
-                .fill(Color32::from_rgb(21, 32, 30))
+                .fill(theme::USER)
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.add(egui::Label::new(pixel(text, 16.0)).wrap());
+                    let line = text.replace(['\r', '\n'], " ");
+                    let label = pixel(line, 16.0).color(theme::DETAIL);
+                    ui.add(egui::Label::new(label).truncate());
                 });
             ui.add_space(14.0);
         }
@@ -166,7 +168,7 @@ fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, arguments: &str, o
     let color = if response.hovered() || response.has_focus() {
         theme::TEXT
     } else {
-        Color32::from_rgb(174, 181, 189)
+        theme::DETAIL
     };
     let left = rect.left_center() + vec2(16.0, 0.0);
     let painter = ui.painter();
@@ -202,8 +204,7 @@ fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, arguments: &str, o
         egui::pos2(rect.left(), top),
         egui::pos2(rect.left() + theme::LINE, ui.cursor().top()),
     );
-    ui.painter()
-        .rect_filled(line, 0.0, Color32::from_rgb(53, 59, 64));
+    ui.painter().rect_filled(line, 0.0, theme::SLATE);
     ui.add_space(12.0);
     response.clicked()
 }

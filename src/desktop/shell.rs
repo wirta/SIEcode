@@ -101,7 +101,9 @@ impl Workspace {
     }
 
     fn header(&mut self, ui: &mut Ui, rect: Rect) {
-        theme::short_rule(ui, rect.left(), rect.top());
+        if !self.sidebar_hidden {
+            theme::short_rule(ui, rect.left(), rect.top());
+        }
         let inner = Rect::from_min_max(
             pos2(rect.left() + theme::INSET, rect.top()),
             pos2(rect.right() - theme::SECTION, rect.bottom()),
@@ -149,7 +151,7 @@ impl Workspace {
             self.sidebar_hidden = !self.sidebar_hidden;
         }
         left.add_space(theme::SECTION);
-        if self.project_button(&mut left, limit.min(360.0)) {
+        if self.project_button(&mut left, limit) {
             self.open_project(ui.ctx());
         }
     }
@@ -157,30 +159,34 @@ impl Workspace {
     fn project_button(&self, ui: &mut Ui, limit: f32) -> bool {
         let idle = self.work.is_none();
         let Some(project) = &self.project else {
-            return button("OPEN PROJECT").height(32.0).clicked(ui);
+            return button("OPEN PROJECT")
+                .height(32.0)
+                .fill(theme::PRIMARY)
+                .clicked(ui);
         };
         let path = project.to_string_lossy();
         let path = path
             .strip_prefix(r"\\?\")
             .unwrap_or(&path)
             .replace('\\', "/");
-        let change = "CHANGE";
-        let tail = theme::text_width(ui.painter(), change, 19.0) + 44.0;
-        let room = (limit - tail - 11.0).clamp(20.0, 245.0);
-        let galley = theme::single_line(ui.painter(), &path, 19.0, theme::TEXT, room);
-        let width = galley.size().x + tail + 11.0;
+        // The swap mark has its own cell at the end.
+        const SWAP: f32 = 32.0;
+        let room = (limit - SWAP - 22.0).clamp(20.0, 330.0);
+        let galley = theme::path_tail(ui.painter(), &path, 19.0, theme::TEXT, room);
+        let width = galley.size().x + SWAP + 22.0;
         let (rect, response, color) = theme::framed(ui, vec2(width, 32.0), idle, "Change project");
         let painter = ui.painter();
         let y = rect.center().y;
-        let start = rect.left() + 11.0;
-        let end = start + galley.size().x;
-        let top = y - galley.size().y / 2.0;
-        painter.galley_with_override_text_color(pos2(start, top), galley, color);
-        let line = Rect::from_center_size(pos2(end + 12.0, y), vec2(theme::LINE, 19.0));
+        let at = pos2(rect.left() + 11.0, y - galley.size().y / 2.0);
+        painter.galley_with_override_text_color(at, galley, color);
+        let cell = Rect::from_min_max(pos2(rect.right() - SWAP, rect.top()), rect.max);
+        let line = Rect::from_min_size(
+            cell.min + vec2(0.0, 1.0),
+            vec2(theme::LINE, cell.height() - 2.0),
+        );
         painter.rect_filled(line, 0.0, color);
-        let text = theme::text_at(painter, pos2(end + 22.0, y), change, 19.0, color);
         // VT323 has no vertical double arrow.
-        let x = text.right() + 11.0;
+        let x = cell.center().x;
         let stroke = Stroke::new(1.5_f32, color);
         painter.line_segment([pos2(x, y - 6.0), pos2(x, y + 6.0)], stroke);
         for side in [-3.5, 3.5] {
@@ -191,7 +197,9 @@ impl Workspace {
                 );
             }
         }
-        response.on_hover_text(path).clicked()
+        response
+            .on_hover_text(format!("{path}\nClick to change project"))
+            .clicked()
     }
 
     fn chat(&mut self, ui: &mut Ui, rect: Rect) {
@@ -257,6 +265,8 @@ impl Workspace {
                 (screen.y * 0.07).clamp(28.0, 82.0),
             )
         };
+        // A widened side panel can leave less room than the window size suggests.
+        let size = size.min(((rect.width() - 56.0 - mascot) / 3.5).max(24.0));
         let mut job = LayoutJob::default();
         let format = TextFormat {
             extra_letter_spacing: 1.5,
@@ -282,7 +292,11 @@ impl Workspace {
         if self.project.is_none() {
             let place = Rect::from_min_size(origin + vec2(0.0, text.y + 22.0), vec2(200.0, 38.5));
             let mut child = theme::area(ui, place, "hero", theme::column());
-            if button("OPEN PROJECT").height(38.5).clicked(&mut child) {
+            if button("OPEN PROJECT")
+                .height(38.5)
+                .fill(theme::PRIMARY)
+                .clicked(&mut child)
+            {
                 self.open_project(ui.ctx());
             }
         }
@@ -311,7 +325,7 @@ impl Workspace {
                         ui.add(egui::Label::new(details).selectable(true).wrap());
                     });
                 ui.horizontal(|ui| {
-                    if button("Allow once").primary(true).clicked(ui) {
+                    if button("Allow once").fill(theme::PRIMARY).clicked(ui) {
                         decision = Some(Permission::Once);
                     }
                     if approval.reusable && button("Allow thread").clicked(ui) {
@@ -359,17 +373,23 @@ impl Workspace {
         );
         let mut left = theme::area(ui, inner, "footer", theme::row());
         left.spacing_mut().item_spacing.x = theme::GAP;
-        if button("SETTINGS").size(20.0).clicked(&mut left) {
+        if button("SETTINGS")
+            .size(20.0)
+            .fill(theme::PRIMARY)
+            .clicked(&mut left)
+        {
             self.settings_open = !self.settings_open;
         }
         self.model_select(&mut left);
         let start = left.min_rect().right() + theme::GAP;
         let width = status.left() - theme::GAP - start;
-        if width > 40.0 {
-            let font = theme::font(16.0);
-            let galley = ui
-                .painter()
-                .layout(self.context_status(), font, theme::MUTED, width);
+        if width > 120.0 {
+            let mut job = LayoutJob::default();
+            let format = TextFormat::simple(theme::font(16.0), theme::MUTED);
+            job.append(&self.context_status(), 0.0, format);
+            job.wrap.max_width = width;
+            job.wrap.max_rows = 2;
+            let galley = ui.painter().layout_job(job);
             let top = inner.center().y - galley.size().y / 2.0;
             ui.painter().galley(pos2(start, top), galley, theme::MUTED);
         }
@@ -456,25 +476,20 @@ impl Workspace {
 }
 
 fn conversation(ui: &mut Ui, title: &str, provider: &str, active: bool, idle: bool) -> bool {
-    let size = vec2(ui.available_width(), 38.0);
+    let size = vec2(ui.available_width(), 34.0);
     let sense = if idle { Sense::click() } else { Sense::hover() };
     let (row, response) = ui.allocate_exact_size(size, sense);
-    if active {
-        ui.painter().rect_filled(row, 0.0, theme::SELECTED);
-    } else if response.hovered() && idle || response.has_focus() {
-        ui.painter().rect_filled(row, 0.0, theme::HOVER);
-    }
-    let (prefix, color) = if active {
-        (">_ ", theme::TEXT)
-    } else {
-        ("", theme::HINT)
+    let pointed = response.hovered() && idle || response.has_focus();
+    let (prefix, color) = match (active, pointed) {
+        (true, _) => (">_ ", theme::TEXT),
+        (false, true) => ("", theme::DETAIL),
+        (false, false) => ("", theme::MUTED),
     };
     let title = title.replace(['\r', '\n'], " ");
-    let text = format!("{prefix}{title}");
+    let text = format!("{prefix}{}", title.to_uppercase());
     let galley = theme::single_line(ui.painter(), &text, 22.0, color, row.width() - 8.0);
     let top = row.center().y - galley.size().y / 2.0;
-    ui.painter()
-        .galley(pos2(row.left() + 4.0, top), galley, color);
+    ui.painter().galley(pos2(row.left(), top), galley, color);
     let kind = egui::WidgetType::SelectableLabel;
     response.widget_info(|| egui::WidgetInfo::selected(kind, idle, active, &title));
     response

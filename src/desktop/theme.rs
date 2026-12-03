@@ -1,5 +1,5 @@
 //! Colours, type and controls shared by the whole window. The measurements come
-//! from the prototype's rendered page.
+//! from the prototype's rendered page and the button fills from docs/SIECode.pdf.
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Response,
     RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2,
@@ -13,20 +13,23 @@ pub const TEXT: Color32 = Color32::from_rgb(255, 218, 198);
 pub const EDGE: Color32 = Color32::from_rgb(106, 75, 57);
 pub const MUTED: Color32 = Color32::from_rgb(138, 101, 80);
 pub const HINT: Color32 = Color32::from_rgb(116, 81, 63);
-pub const PRIMARY: Color32 = Color32::from_rgb(99, 61, 39);
+pub const PRIMARY: Color32 = Color32::from_rgb(92, 65, 49);
+/// Choices and file actions, beside the brown main actions.
+pub const ACCENT: Color32 = Color32::from_rgb(82, 35, 0);
+/// The dark fill of an approving action.
+pub const ACCEPT: Color32 = Color32::from_rgb(26, 25, 22);
 pub const HOVER: Color32 = Color32::from_rgb(50, 33, 23);
 pub const CARD: Color32 = Color32::from_rgb(33, 21, 15);
 pub const USER: Color32 = Color32::from_rgb(40, 27, 20);
 pub const CODE: Color32 = Color32::from_rgb(29, 18, 13);
-pub const SELECTED: Color32 = Color32::from_rgb(38, 49, 46);
-pub const BODY: Color32 = Color32::from_rgb(215, 219, 224);
-pub const LABEL: Color32 = Color32::from_rgb(156, 164, 174);
-pub const NOTICE: Color32 = Color32::from_rgb(135, 145, 155);
-pub const DETAIL: Color32 = Color32::from_rgb(176, 181, 189);
-pub const DIM: Color32 = Color32::from_rgb(104, 113, 123);
+pub const BODY: Color32 = Color32::from_rgb(240, 223, 215);
+pub const LABEL: Color32 = Color32::from_rgb(184, 158, 143);
+pub const NOTICE: Color32 = Color32::from_rgb(163, 134, 117);
+pub const DETAIL: Color32 = Color32::from_rgb(200, 178, 165);
+pub const DIM: Color32 = Color32::from_rgb(138, 111, 96);
 pub const RULE: Color32 = Color32::from_rgb(56, 37, 28);
-pub const SLATE: Color32 = Color32::from_rgb(48, 54, 59);
-pub const DIFF: Color32 = Color32::from_rgb(16, 19, 21);
+pub const SLATE: Color32 = Color32::from_rgb(64, 45, 35);
+pub const DIFF: Color32 = Color32::from_rgb(20, 13, 10);
 pub const GOOD: Color32 = Color32::from_rgb(187, 216, 173);
 pub const BUSY: Color32 = Color32::from_rgb(240, 169, 106);
 pub const BAD: Color32 = Color32::from_rgb(179, 90, 65);
@@ -128,6 +131,30 @@ pub fn text_at(painter: &Painter, pos: Pos2, text: &str, size: f32, color: Color
     painter.text(pos, Align2::LEFT_CENTER, text, font(size), color)
 }
 
+/// One line that keeps the end of a path, which tells projects and files apart.
+pub fn path_tail(
+    painter: &Painter,
+    path: &str,
+    size: f32,
+    color: Color32,
+    width: f32,
+) -> Arc<egui::Galley> {
+    let line = |text: String| painter.layout_no_wrap(text, font(size), color);
+    let full = line(path.into());
+    if full.size().x <= width {
+        return full;
+    }
+    // Whole folders go first, then the start of a name that is too long by itself.
+    let folders = path.match_indices('/').map(|(at, _)| &path[at..]);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let letters = name.char_indices().map(|(at, _)| &name[at..]);
+    folders
+        .chain(letters)
+        .map(|tail| line(format!("…{tail}")))
+        .find(|galley| galley.size().x <= width)
+        .unwrap_or_else(|| line("…".into()))
+}
+
 /// A child area at an exact position, clipped to it.
 pub fn area(ui: &mut Ui, rect: Rect, salt: &str, layout: egui::Layout) -> Ui {
     let mut child = ui.new_child(
@@ -163,10 +190,11 @@ pub enum Icon {
 
 fn frame(ui: &Ui, rect: Rect, response: &Response, enabled: bool, fill: Color32) -> Color32 {
     let fade = if enabled { 1.0 } else { 0.38 };
-    let fill = if response.hovered() && enabled && fill == Color32::TRANSPARENT {
-        HOVER
-    } else {
-        fill.gamma_multiply(fade)
+    let hovered = response.hovered() && enabled;
+    let fill = match fill {
+        Color32::TRANSPARENT if hovered => HOVER,
+        _ if hovered => fill.lerp_to_gamma(TEXT, 0.12),
+        _ => fill.gamma_multiply(fade),
     };
     let color = TEXT.gamma_multiply(fade);
     let stroke = Stroke::new(LINE, color);
@@ -215,12 +243,16 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, enabled: bool, hint: &str
             painter.line_segment([at(x, 4.0), at(x, 20.0)], stroke);
         }
         Icon::Play => {
-            painter.add(egui::Shape::closed_line(
-                vec![at(8.0, 5.0), at(20.0, 12.0), at(8.0, 19.0)],
-                stroke,
+            painter.add(egui::Shape::convex_polygon(
+                vec![at(7.0, 5.0), at(19.0, 12.0), at(7.0, 19.0)],
+                color,
+                Stroke::NONE,
             ));
         }
-        Icon::Stop => outline(at(6.5, 6.5), at(17.5, 17.5)),
+        Icon::Stop => {
+            let square = Rect::from_two_pos(at(5.5, 5.5), at(18.5, 18.5));
+            painter.rect_filled(square, 0.0, color);
+        }
         Icon::Send => {
             painter.line_segment([at(12.0, 5.0), at(12.0, 19.0)], stroke);
             painter.line_segment([at(5.0, 12.0), at(12.0, 5.0)], stroke);
@@ -239,7 +271,7 @@ pub struct Button<'a> {
     text: &'a str,
     size: f32,
     height: f32,
-    primary: bool,
+    fill: Color32,
     enabled: bool,
 }
 
@@ -248,7 +280,7 @@ pub fn button(text: &str) -> Button<'_> {
         text,
         size: 19.0,
         height: 34.0,
-        primary: false,
+        fill: Color32::TRANSPARENT,
         enabled: true,
     }
 }
@@ -264,8 +296,8 @@ impl Button<'_> {
         self
     }
 
-    pub fn primary(mut self, primary: bool) -> Self {
-        self.primary = primary;
+    pub fn fill(mut self, fill: Color32) -> Self {
+        self.fill = fill;
         self
     }
 
@@ -278,12 +310,7 @@ impl Button<'_> {
         let enabled = self.enabled && ui.is_enabled();
         let width = text_width(ui.painter(), self.text, self.size) + 22.0;
         let (rect, response) = ui.allocate_exact_size(vec2(width, self.height), sense(enabled));
-        let fill = if self.primary {
-            PRIMARY
-        } else {
-            Color32::TRANSPARENT
-        };
-        let color = frame(ui, rect, &response, enabled, fill);
+        let color = frame(ui, rect, &response, enabled, self.fill);
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -326,11 +353,11 @@ pub fn text_button(ui: &mut Ui, text: &str, size: f32, enabled: bool, hint: &str
     response.on_hover_text(hint)
 }
 
-/// A text button that keeps the full control border and shows a project or model.
+/// A filled control that shows the current choice, such as a project or model.
 pub fn framed(ui: &mut Ui, size: Vec2, enabled: bool, label: &str) -> (Rect, Response, Color32) {
     let enabled = enabled && ui.is_enabled();
     let (rect, response) = ui.allocate_exact_size(size, sense(enabled));
-    let color = frame(ui, rect, &response, enabled, Color32::TRANSPARENT);
+    let color = frame(ui, rect, &response, enabled, ACCENT);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     (rect, response, color)
 }

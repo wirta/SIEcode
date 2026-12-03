@@ -254,7 +254,7 @@ impl Settings {
         let search = ready && !self.query.trim().is_empty();
         ui.horizontal_wrapped(|ui| {
             if button("Search memory")
-                .primary(true)
+                .fill(theme::PRIMARY)
                 .enabled(search)
                 .clicked(ui)
             {
@@ -268,7 +268,7 @@ impl Settings {
             }
         });
         ui.add_space(8.0);
-        chat::output(ui, &self.archive, egui::Color32::from_rgb(174, 183, 179));
+        chat::output(ui, &self.archive, theme::DETAIL);
         action
     }
 
@@ -294,7 +294,7 @@ impl Settings {
 fn save(ui: &mut Ui, available: &Available) -> Option<Action> {
     ui.add_space(11.0);
     button("Save settings")
-        .primary(true)
+        .fill(theme::PRIMARY)
         .enabled(available.idle)
         .clicked(ui)
         .then_some(Action::Save)

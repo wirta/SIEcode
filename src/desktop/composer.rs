@@ -4,7 +4,8 @@ use super::{Provider, Workspace};
 use eframe::egui::{self, Align2, Rect, Sense, Stroke, Ui, pos2, text::LayoutJob, vec2};
 use std::time::Duration;
 
-pub(super) const HEIGHT: f32 = 122.4;
+/// The starting height, and the lowest one the grip allows.
+pub(super) const HEIGHT: f32 = 92.0;
 const ATTACHMENTS: f32 = 46.0;
 const LINE_HEIGHT: f32 = 31.2;
 
@@ -53,17 +54,18 @@ impl Workspace {
         }
         if local
             && button("+ IMAGE")
+                .fill(theme::ACCENT)
                 .enabled(self.project.is_some() && !running)
                 .clicked(&mut actions)
         {
             self.attach_images();
         }
         let right = actions.min_rect().left() - theme::GAP;
-        let at = pos2(inner.left() + 8.0, inner.top() + 43.0);
+        let at = pos2(inner.left() + 8.0, inner.top() + 44.5);
         theme::text_at(ui.painter(), at, ">", 25.0, theme::TEXT);
         let area = Rect::from_min_max(
-            pos2(inner.left() + 30.0, inner.top() + 28.0),
-            pos2(right, inner.bottom() - 14.0),
+            pos2(inner.left() + 30.0, inner.top() + 29.5),
+            pos2(right, inner.bottom()),
         );
         submit |= self.editor(ui, area) && ready;
         if !self.images.is_empty() {
@@ -87,7 +89,7 @@ impl Workspace {
             .on_hover_text("Drag to resize prompt input");
         if response.dragged() {
             let height = self.composer_height - response.drag_delta().y;
-            self.composer_height = height.clamp(92.0, 260.0);
+            self.composer_height = height.clamp(HEIGHT, 260.0);
         }
         let stroke = Stroke::new(theme::LINE, theme::EDGE);
         let corner = grip.right_bottom() - vec2(2.0, 4.0);
@@ -105,10 +107,11 @@ impl Workspace {
             .show(&mut child, |ui| {
                 let width = ui.available_width() - 8.0;
                 ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
-                let layout = |ui: &Ui, text: &str, indent: f32, color, width: f32| {
+                let layout = |ui: &Ui, text: &str, indent: f32, color, width: f32, rows: usize| {
                     let mut job = LayoutJob::default();
                     job.append(text, indent, theme::format(24.0, LINE_HEIGHT, color));
                     job.wrap.max_width = width;
+                    job.wrap.max_rows = rows;
                     ui.painter().layout_job(job)
                 };
                 let id = egui::Id::new("prompt-editor");
@@ -121,12 +124,14 @@ impl Workspace {
                     .frame(false)
                     .margin(egui::Margin::ZERO)
                     .desired_width(width)
-                    .desired_rows(2)
-                    .layouter(&mut |ui, text, width| layout(ui, text, 0.0, theme::TEXT, width))
+                    .desired_rows(1)
+                    .layouter(&mut |ui, text, width| {
+                        layout(ui, text, 0.0, theme::TEXT, width, usize::MAX)
+                    })
                     .show(ui);
                 if self.prompt.is_empty() {
                     let hint = "Ask SIECode to implement, investigate, or refactor...";
-                    let galley = layout(ui, hint, 18.0, theme::HINT, width);
+                    let galley = layout(ui, hint, 18.0, theme::HINT, width, 1);
                     ui.painter().galley(output.galley_pos, galley, theme::HINT);
                 }
                 self.block_cursor(ui, &output);

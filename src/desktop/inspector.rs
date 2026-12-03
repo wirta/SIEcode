@@ -4,7 +4,7 @@ use super::{Workspace, chat};
 use crate::file_review::{self, Decision};
 use crate::processes::View;
 use eframe::egui::{
-    self, Color32, Rect, Sense, Stroke, Ui, pos2,
+    self, Rect, Sense, Stroke, Ui, pos2,
     text::{LayoutJob, TextFormat},
     vec2,
 };
@@ -92,12 +92,21 @@ impl Workspace {
         if *closed {
             return;
         }
-        let terminal = ((inner.bottom() - split) * 0.4).max(105.0);
+        let processes = self.processes.views(&self.session);
+        let silent =
+            processes.is_empty() && self.server_output.is_empty() && self.command_output.is_empty();
+        let terminal = if silent {
+            0.0
+        } else {
+            ((inner.bottom() - split) * 0.4).max(105.0)
+        };
         let top = (inner.bottom() - terminal).max(head.bottom());
         let list = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), top));
         self.activity_list(ui, list);
-        let output = Rect::from_min_max(pos2(inner.left(), top), inner.right_bottom());
-        self.output(ui, output);
+        if !silent {
+            let output = Rect::from_min_max(pos2(inner.left(), top), inner.right_bottom());
+            self.output(ui, output, &processes);
+        }
     }
 
     fn change_list(&mut self, ui: &mut Ui, rect: Rect) {
@@ -107,14 +116,14 @@ impl Workspace {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         ui.horizontal_wrapped(|ui| {
             let ready = idle && !self.changes.is_empty();
-            for (label, choice) in [
-                ("APPROVE ALL", Decision::Approve),
-                ("REJECT ALL", Decision::Revert),
+            for (label, choice, fill) in [
+                ("+ APPROVE ALL", Decision::Approve, theme::ACCEPT),
+                ("- REJECT ALL", Decision::Revert, theme::ACCENT),
             ] {
                 if button(label)
                     .size(18.0)
                     .height(28.0)
-                    .primary(choice == Decision::Approve)
+                    .fill(fill)
                     .enabled(ready)
                     .clicked(ui)
                 {
@@ -179,25 +188,21 @@ impl Workspace {
             });
     }
 
-    fn output(&mut self, ui: &mut Ui, rect: Rect) {
+    fn output(&mut self, ui: &mut Ui, rect: Rect, processes: &[View]) {
         theme::rule(ui, rect, rect.top(), theme::EDGE);
         let start = rect.min + vec2(0.0, theme::LINE);
         let head = Rect::from_min_size(start, vec2(rect.width(), 29.0));
-        theme::text_at(
-            ui.painter(),
-            head.left_center(),
-            ">_  MODEL SERVER / COMMAND OUTPUT",
-            16.0,
-            Color32::from_rgb(169, 176, 185),
-        );
+        let title = ">_  MODEL SERVER / COMMAND OUTPUT";
+        let galley = theme::single_line(ui.painter(), title, 16.0, theme::LABEL, head.width());
+        let at = head.left_center() - vec2(0.0, galley.size().y / 2.0);
+        ui.painter().galley(at, galley, theme::LABEL);
         theme::rule(ui, head, head.bottom() - theme::LINE, theme::SLATE);
         let mut body = Rect::from_min_max(head.left_bottom() + vec2(0.0, 7.0), rect.max);
-        let processes = self.processes.views(&self.session);
         let mut shown = None;
         if !processes.is_empty() {
             let row = Rect::from_min_size(body.min, vec2(body.width(), 30.0));
             body.min.y = row.bottom() + 7.0;
-            shown = self.process_row(ui, row, &processes);
+            shown = self.process_row(ui, row, processes);
             if processes.iter().any(|process| process.running) {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(500));
@@ -208,14 +213,10 @@ impl Workspace {
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(&mut ui, |ui| {
-                let color = Color32::from_rgb(164, 176, 173);
+                let color = theme::DETAIL;
                 if let Some(process) = shown {
                     chat::output(ui, process.output.trim_end(), color);
                     return;
-                }
-                if self.server_output.is_empty() && self.command_output.is_empty() {
-                    let text = "No output yet. Model server logs appear here when running.";
-                    chat::output(ui, text, color);
                 }
                 for text in [&self.server_output, &self.command_output] {
                     if !text.is_empty() {
@@ -317,7 +318,7 @@ fn activity_row(ui: &mut Ui, entry: &Activity) {
         egui::Align2::LEFT_TOP,
         entry.glyph,
         font.clone(),
-        Color32::from_rgb(111, 139, 131),
+        theme::MUTED,
     );
     painter.galley(pos2(row.left() + 29.0, top), galley, color);
     painter.text(
@@ -325,7 +326,7 @@ fn activity_row(ui: &mut Ui, entry: &Activity) {
         egui::Align2::RIGHT_TOP,
         &entry.time,
         font,
-        Color32::from_rgb(98, 106, 115),
+        theme::DIM,
     );
     theme::rule(ui, row, row.bottom() - theme::LINE, theme::RULE);
 }
@@ -339,7 +340,7 @@ fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
         _ => "modified",
     };
     let text = format!("{}  ·  {kind}", change.path);
-    let color = Color32::from_rgb(208, 214, 219);
+    let color = theme::BODY;
     let width = ui.available_width();
     let galley = ui.painter().layout(
         text,
@@ -365,6 +366,7 @@ fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
     buttons.spacing_mut().item_spacing.x = 8.0;
     if button("Revert")
         .height(29.0)
+        .fill(theme::ACCENT)
         .enabled(idle && change.status != "conflict")
         .clicked(&mut buttons)
     {
@@ -372,7 +374,7 @@ fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
     }
     if button("Approve")
         .height(29.0)
-        .primary(true)
+        .fill(theme::ACCEPT)
         .enabled(idle)
         .clicked(&mut buttons)
     {
@@ -395,7 +397,7 @@ fn diff(ui: &mut Ui, text: &str) {
             [b'+', b'+', b'+', ..] | [b'-', b'-', b'-', ..] => theme::NOTICE,
             [b'+', ..] => theme::GOOD,
             [b'-', ..] => theme::ERROR,
-            _ => Color32::from_rgb(165, 182, 174),
+            _ => theme::DETAIL,
         };
         let format = TextFormat {
             line_height: Some(22.0),

@@ -26,6 +26,9 @@ Vanha JSON-protokolla, vaihtoehtoiset moottoritilat ja upotusvektorit jätettiin
 ## Tietoiset erot
 
 - Ikkunassa ei ole Git-diff-painiketta, polkukenttää eikä Codexin ja Claude Coden ehdotuspainiketta, koska prototyypissä ei ole niitä. Komennot `changes`, `preview`, `propose-codex` ja `propose-claude` toimivat komentorivillä.
+- Painikkeiden täytöt, ikonit, keskusteluluettelo ja lämpimät sävyt noudattavat alkuperäistä [suunnitelmaa](SIECode.pdf) prototyypin sijaan. Himmeä teksti on suunnitelmaa vaaleampi, jotta se on luettavissa.
+- Sivupaneelien leveyttä voi muuttaa vetämällä paneelien välistä reunaa. Kaksoisnapsautus palauttaa oletusleveyden. Leveyksiä ei tallenneta.
+- Lupapäätöksestä jää keskusteluun yksi rivi. Tulostealue näkyy vasta, kun tulostetta tai prosesseja on.
 - Uusi tiedosto säilyttää mallin antamat rivinvaihdot.
 
 Alkuperäinen projektidata säilytetään siirron ajan. Käytä migraation varmistuksessa kopiota. Jos prototyypin käyttäytyminen muuttuu perustellusti, kirjaa muutos ja sen vaikutus tähän.

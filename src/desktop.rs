@@ -200,6 +200,9 @@ struct Workspace {
     inspector: inspector::Inspector,
     sidebar_hidden: bool,
     inspector_hidden: bool,
+    /// Panel widths the user has dragged. Without one the window size decides.
+    sidebar_width: Option<f32>,
+    inspector_width: Option<f32>,
     settings_open: bool,
     preferences: settings::Settings,
     probe: Arc<Probe>,
@@ -262,17 +265,7 @@ impl eframe::App for Workspace {
         self.poll(ctx);
         self.poll_server(ctx);
         let screen = ctx.screen_rect();
-        let wide = screen.width() > 1150.0;
-        let sidebar = match screen.width() {
-            _ if self.sidebar_hidden => 0.0,
-            _ if wide => 238.0,
-            _ => 180.0,
-        };
-        let inspector = match screen.width() {
-            width if self.inspector_hidden || width < 850.0 => 0.0,
-            _ if wide => 315.0,
-            _ => 260.0,
-        };
+        let (sidebar, inspector) = self.panel_widths(screen.width());
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BASE))
             .show(ctx, |ui| {
@@ -289,6 +282,7 @@ impl eframe::App for Workspace {
                 let rect =
                     Rect::from_min_max(pos2(start, screen.top()), pos2(end, screen.bottom()));
                 self.main(ui, rect);
+                self.panel_edges(ui, screen, sidebar, inspector);
             });
         if self.settings_open {
             self.settings(ctx, sidebar.max(10.0));
@@ -299,6 +293,50 @@ impl eframe::App for Workspace {
 }
 
 impl Workspace {
+    /// Widths of the conversation list and the inspector. The chat keeps a usable width.
+    fn panel_widths(&self, screen: f32) -> (f32, f32) {
+        const MAIN: f32 = 440.0;
+        let wide = screen > 1150.0;
+        let inspector_min = if self.inspector_hidden || screen < 850.0 {
+            0.0
+        } else {
+            240.0
+        };
+        let sidebar = if self.sidebar_hidden {
+            0.0
+        } else {
+            let most = (screen - MAIN - inspector_min).clamp(180.0, 420.0);
+            let usual = if wide { 238.0 } else { 180.0 };
+            self.sidebar_width.unwrap_or(usual).clamp(180.0, most)
+        };
+        let inspector = if inspector_min == 0.0 {
+            0.0
+        } else {
+            let most = (screen - MAIN - sidebar).max(inspector_min);
+            let usual = if wide { 315.0 } else { 260.0 };
+            self.inspector_width
+                .unwrap_or(usual)
+                .clamp(inspector_min, most)
+        };
+        (sidebar, inspector)
+    }
+
+    /// The lines between the panels: drag to resize, double-click to reset.
+    fn panel_edges(&mut self, ui: &mut egui::Ui, screen: Rect, sidebar: f32, inspector: f32) {
+        let left = screen.left() + sidebar;
+        let right = screen.right() - inspector;
+        if sidebar > 0.0
+            && let Some(x) = panel_edge(ui, screen, left, "sidebar-edge")
+        {
+            self.sidebar_width = x.map(|x| x - screen.left());
+        }
+        if inspector > 0.0
+            && let Some(x) = panel_edge(ui, screen, right, "inspector-edge")
+        {
+            self.inspector_width = x.map(|x| screen.right() - x);
+        }
+    }
+
     fn connected(&self) -> bool {
         self.probe.connected()
     }
@@ -725,18 +763,9 @@ impl Workspace {
                 let text = format!("Reply ready · {tokens} text tokens · {seconds:.1} s");
                 self.log(text);
             }
-            Event::Approval(approval) => {
-                self.say(Body::Note(format!(
-                    "PERMISSION REQUEST · {} · {}",
-                    approval.title,
-                    approval.details.lines().next().unwrap_or_default()
-                )));
-                self.approval = Some(approval);
-            }
+            Event::Approval(approval) => self.approval = Some(approval),
             Event::Withdrawn => {
-                if self.approval.take().is_some() {
-                    self.say(Body::Note("PERMISSION · Cancelled".into()));
-                }
+                self.settle_approval("CANCELLED");
             }
             Event::Changes(changes) => self.changes = changes,
             Event::Done(_) => unreachable!("handled by poll"),
@@ -861,21 +890,29 @@ impl Workspace {
             if let Some(client) = &work.control.client {
                 client.clone().shutdown();
             }
-            self.approval = None;
+            self.settle_approval("CANCELLED");
             self.log("Stop requested");
         }
     }
 
     fn answer(&mut self, decision: Permission) {
-        if let Some(approval) = self.approval.take() {
-            let text = match decision {
-                Permission::Once => "Allowed once",
-                Permission::Thread => "Allowed for thread",
-                Permission::Deny => "Denied",
-            };
-            self.say(Body::Note(format!("PERMISSION · {text}")));
+        let outcome = match decision {
+            Permission::Once => "ALLOWED ONCE",
+            Permission::Thread => "ALLOWED FOR THREAD",
+            Permission::Deny => "DENIED",
+        };
+        if let Some(approval) = self.settle_approval(outcome) {
             let _ = approval.reply.send(decision);
         }
+    }
+
+    /// Close the open permission request and leave one line about it in the conversation.
+    fn settle_approval(&mut self, outcome: &str) -> Option<Approval> {
+        let approval = self.approval.take()?;
+        let subject = approval.details.lines().next().unwrap_or_default();
+        let text = format!("{outcome} · {} · {subject}", approval.title);
+        self.say(Body::Note(text));
+        Some(approval)
     }
 
     fn decide(&mut self, ctx: &egui::Context, paths: Vec<String>, decision: file_review::Decision) {
@@ -917,7 +954,7 @@ impl Workspace {
                     });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if theme::button("Revert").primary(true).clicked(ui) {
+                    if theme::button("Revert").fill(theme::ACCENT).clicked(ui) {
                         choice = Some(true);
                     }
                     if theme::button("Cancel").clicked(ui) {
@@ -1011,15 +1048,12 @@ impl Workspace {
             .interactable(false)
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(53, 51, 52))
-                    .stroke(egui::Stroke::new(
-                        theme::LINE,
-                        egui::Color32::from_rgb(114, 84, 83),
-                    ))
+                    .fill(theme::HOVER)
+                    .stroke(egui::Stroke::new(theme::LINE, theme::EDGE))
                     .inner_margin(egui::Margin::symmetric(16, 11))
                     .show(ui, |ui| {
                         ui.set_max_width(440.0);
-                        let text = theme::pixel(text, 19.0).color(egui::Color32::WHITE);
+                        let text = theme::pixel(text, 19.0).color(theme::TEXT);
                         ui.add(egui::Label::new(text).wrap());
                     });
             });
@@ -1126,6 +1160,29 @@ fn report(project: &Path, emit: &dyn Fn(Event), progress: Progress<'_>) {
 }
 
 /// Block the worker until the user answers, steers or stops the task, or time runs out.
+/// The new position of a dragged edge, or an inner `None` to restore the usual width.
+fn panel_edge(ui: &mut egui::Ui, screen: Rect, x: f32, id: &str) -> Option<Option<f32>> {
+    let strip = Rect::from_min_max(pos2(x - 4.0, screen.top()), pos2(x + 7.0, screen.bottom()));
+    let response = ui
+        .interact(strip, ui.id().with(id), egui::Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    if response.hovered() || response.dragged() {
+        let line = Rect::from_min_max(
+            pos2(x, screen.top()),
+            pos2(x + theme::LINE, screen.bottom()),
+        );
+        ui.painter().rect_filled(line, 0.0, theme::EDGE);
+    }
+    if response.double_clicked() {
+        return Some(None);
+    }
+    let moved = response
+        .dragged()
+        .then(|| response.interact_pointer_pos())?;
+    ui.ctx().request_repaint();
+    moved.map(|at| Some(at.x))
+}
+
 fn request_approval(
     control: &Control,
     emit: &dyn Fn(Event),
