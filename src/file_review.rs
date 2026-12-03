@@ -1,0 +1,979 @@
+use crate::memory::{database, ensure_contained};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+const MAX_FILE: u64 = 3 * 1024 * 1024;
+const EXCLUDED: &[&str] = &[
+    ".sieforge",
+    ".sieforge-ipc",
+    ".siecode",
+    ".git",
+    ".svn",
+    "node_modules",
+    "bin",
+    "obj",
+    "dist",
+    "build",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".idea",
+    ".vs",
+    ".next",
+    ".cache",
+    ".rust-tools",
+    "target",
+    ".aws",
+    ".ssh",
+    ".azure",
+    ".gnupg",
+    ".kube",
+];
+const SECRETS: &[&str] = &[
+    ".env",
+    "id_rsa",
+    "id_ed25519",
+    "credentials.json",
+    "secrets.json",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Approve,
+    Revert,
+}
+
+pub struct PendingFile {
+    pub path: String,
+    pub status: &'static str,
+}
+
+pub fn pending(project: &Path) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let rows = pending_files(project)?;
+    if rows.is_empty() {
+        return Ok("No pending project changes.".into());
+    }
+    let mut output = String::new();
+    for row in rows {
+        let _ = writeln!(output, "[{}] {}", row.status, row.path);
+    }
+    Ok(output)
+}
+
+pub fn pending_files(project: &Path) -> Result<Vec<PendingFile>, String> {
+    let mut output = Vec::new();
+    if project
+        .join(".siecode/local.sqlite")
+        .try_exists()
+        .map_err(error)?
+    {
+        let db = database(project)?;
+        list_rows(
+            project,
+            &db,
+            "SELECT path, expected FROM proposed_files ORDER BY path",
+            "proposed",
+            &mut output,
+        )?;
+        list_rows(
+            project,
+            &db,
+            "SELECT path, expected FROM agent_backups ORDER BY path",
+            "pending",
+            &mut output,
+        )?;
+    }
+    let db_path = database_path(project);
+    if db_path.try_exists().map_err(error)? {
+        let db = open(project, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let exists: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'live_review')",
+            [], |row| row.get(0),
+        ).map_err(error)?;
+        if exists {
+            list_rows(
+                project,
+                &db,
+                "SELECT path, expected FROM live_review ORDER BY path",
+                "pending",
+                &mut output,
+            )?;
+        }
+    }
+    Ok(output)
+}
+
+fn list_rows(
+    project: &Path,
+    db: &Connection,
+    sql: &str,
+    ready: &'static str,
+    output: &mut Vec<PendingFile>,
+) -> Result<(), String> {
+    let mut statement = db.prepare(sql).map_err(error)?;
+    let mut rows = statement.query([]).map_err(error)?;
+    while let Some(row) = rows.next().map_err(error)? {
+        let name: String = row.get(0).map_err(error)?;
+        let expected: String = row.get(1).map_err(error)?;
+        let matches = target(project, &name).and_then(|path| matches_digest(&path, &expected));
+        let status = match matches {
+            Ok(true) => ready,
+            Ok(false) | Err(_) => "conflict",
+        };
+        output.push(PendingFile { path: name, status });
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn decide_files(project: &Path, paths: &[String], decision: Decision) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| {
+            decide(project, path, decision).unwrap_or_else(|error| format!("{path}: {error}"))
+        })
+        .collect()
+}
+
+pub fn decide(project: &Path, name: &str, decision: Decision) -> Result<String, String> {
+    let path = target(project, name)?;
+    if project
+        .join(".siecode/local.sqlite")
+        .try_exists()
+        .map_err(error)?
+    {
+        if let Some(result) = decide_proposal(project, name, &path, decision)? {
+            return Ok(result);
+        }
+        if let Some(result) = decide_backup(project, name, &path, decision, false)? {
+            return Ok(result);
+        }
+    }
+    decide_backup(project, name, &path, decision, true)?
+        .ok_or_else(|| format!("No pending backup for {name}"))
+}
+
+fn decide_backup(
+    project: &Path,
+    name: &str,
+    path: &Path,
+    decision: Decision,
+    legacy: bool,
+) -> Result<Option<String>, String> {
+    let (mut db, table) = if legacy {
+        (
+            open(project, OpenFlags::SQLITE_OPEN_READ_WRITE)?,
+            "live_review",
+        )
+    } else {
+        (database(project)?, "agent_backups")
+    };
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    type Backup = (Option<Vec<u8>>, Option<u32>, String);
+    let backup: Option<Backup> = tx
+        .query_row(
+            &format!("SELECT original, mode, expected FROM {table} WHERE path = ?1"),
+            [name],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(error)?;
+    let Some((original, mode, expected)) = backup else {
+        return Ok(None);
+    };
+
+    if matches!(decision, Decision::Revert) {
+        replace(project, name, path, original.as_deref(), mode, &expected)?;
+    }
+
+    tx.execute(&format!("DELETE FROM {table} WHERE path = ?1"), [name])
+        .map_err(error)?;
+    tx.commit().map_err(error)?;
+    let verb = match decision {
+        Decision::Approve => "Approved",
+        Decision::Revert => "Restored",
+    };
+    let result = format!("{verb}: {name}");
+    Ok(Some(if matches!(decision, Decision::Revert) {
+        with_index_refresh(project, name, result)
+    } else {
+        result
+    }))
+}
+
+#[cfg(windows)]
+pub fn capture_agent_files(project: &Path, paths: &[&str]) -> Result<Vec<String>, String> {
+    if paths.is_empty() || paths.len() > 32 {
+        return Err("File approval requires between one and 32 named paths".into());
+    }
+    let mut db = database(project)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    let mut captured = Vec::new();
+    for path in paths {
+        let path = crate::windows_path(PathBuf::from(path));
+        let relative = if path.is_absolute() {
+            path.strip_prefix(project)
+                .map_err(|_| "Agent proposed a file outside the active project")?
+        } else {
+            &path
+        };
+        let name = relative
+            .to_str()
+            .ok_or("Agent proposed a non-UTF-8 path")?
+            .replace('\\', "/");
+        if captured.contains(&name) {
+            continue;
+        }
+        let path = target(project, &name)?;
+        let proposed: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM proposed_files WHERE path = ?1)",
+                [&name],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        if proposed || has_legacy_entry(project, &name)? {
+            return Err(format!(
+                "Review the previous change to {name} before editing it again"
+            ));
+        }
+        let current = read_bytes(&path)?;
+        let expected = digest(current.as_deref());
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT expected FROM agent_backups WHERE path = ?1",
+                [&name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        if existing
+            .as_ref()
+            .is_some_and(|existing| existing != &expected)
+        {
+            return Err(format!(
+                "Review the previous change to {name} before editing it again"
+            ));
+        }
+        let mode = file_mode(&path);
+        tx.execute(
+            "INSERT INTO agent_backups(path, original, mode, expected) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(path) DO UPDATE SET expected = excluded.expected",
+            rusqlite::params![name, current, mode, format!("unverified:{expected}")],
+        )
+        .map_err(error)?;
+        captured.push(name);
+    }
+    tx.commit().map_err(error)?;
+    Ok(captured)
+}
+
+#[cfg(windows)]
+pub fn finish_agent_files(project: &Path, paths: &[String], verified: bool) -> Result<(), String> {
+    let mut db = database(project)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    for name in paths {
+        let target_path = target(project, name)?;
+        let (original, pending): (Option<Vec<u8>>, String) = tx.query_row(
+            "SELECT original, expected FROM agent_backups WHERE path = ?1 AND expected LIKE 'unverified:%'",
+            [name], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(error)?;
+        let current = read_bytes(&target_path)?;
+        if original == current {
+            tx.execute(
+                "DELETE FROM agent_backups WHERE path = ?1 AND expected = ?2",
+                rusqlite::params![name, pending],
+            )
+            .map_err(error)?;
+        } else {
+            let actual = digest(current.as_deref());
+            if verified || pending.strip_prefix("unverified:") == Some(actual.as_str()) {
+                tx.execute(
+                    "UPDATE agent_backups SET expected = ?2 WHERE path = ?1 AND expected = ?3",
+                    rusqlite::params![name, actual, pending],
+                )
+                .map_err(error)?;
+            }
+        }
+    }
+    tx.commit().map_err(error)?;
+    if verified {
+        for path in paths {
+            crate::project_search::refresh_file(project, path)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn snapshot(project: &Path, name: &str) -> Result<String, String> {
+    let path = target(project, name)?;
+    Ok(digest(read_bytes(&path)?.as_deref()))
+}
+
+pub fn propose_batch(
+    project: &Path,
+    files: &[(&str, &str, Option<&str>)],
+) -> Result<String, String> {
+    let mut db = database(project)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    let mut names = Vec::new();
+    for &(name, text, base) in files {
+        let (expected, text) = prepare_proposal(project, name, text, base)?;
+        let changed = tx
+            .execute(
+                "INSERT INTO proposed_files(path, expected, content)
+             SELECT ?1, ?2, ?3 WHERE NOT EXISTS(SELECT 1 FROM agent_backups WHERE path = ?1)
+             ON CONFLICT(path) DO NOTHING",
+                rusqlite::params![name, expected, text.as_bytes()],
+            )
+            .map_err(error)?;
+        if changed == 0 {
+            return Err(format!("Resolve the existing proposal for {name} first"));
+        }
+        names.push(name);
+    }
+    tx.commit().map_err(error)?;
+    Ok(format!(
+        "Proposals queued for explicit review:\n{}",
+        names.join("\n")
+    ))
+}
+
+fn prepare_proposal(
+    project: &Path,
+    name: &str,
+    text: &str,
+    base: Option<&str>,
+) -> Result<(String, String), String> {
+    let path = target(project, name)?;
+    if text.len() as u64 > MAX_FILE {
+        return Err("Proposed file exceeds the text-tool size limit".into());
+    }
+    let current = read_bytes(&path)?;
+    let expected = digest(current.as_deref());
+    if base.is_some_and(|base| base != expected) {
+        return Err("The project file changed while the agent prepared the proposal".into());
+    }
+    if current
+        .as_deref()
+        .is_some_and(|bytes| std::str::from_utf8(bytes).is_err())
+    {
+        return Err("Only UTF-8 project files can receive text proposals".into());
+    }
+    let text = if current
+        .as_deref()
+        .is_some_and(|bytes| bytes.windows(2).any(|pair| pair == b"\r\n"))
+    {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        text.into()
+    };
+    if text.len() as u64 > MAX_FILE {
+        return Err(
+            "Proposed file exceeds the text-tool size limit after newline conversion".into(),
+        );
+    }
+    if has_legacy_entry(project, name)? {
+        return Err("Resolve the existing SIEForge backup for this file first".into());
+    }
+    Ok((expected, text))
+}
+
+fn has_legacy_entry(project: &Path, name: &str) -> Result<bool, String> {
+    if !database_path(project).try_exists().map_err(error)? {
+        return Ok(false);
+    }
+    let db = open(project, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'live_review')",
+        [], |row| row.get(0),
+    ).map_err(error)?;
+    if !exists {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM live_review WHERE path = ?1 COLLATE NOCASE)",
+        [name],
+        |row| row.get(0),
+    )
+    .map_err(error)
+}
+
+/// Accept native absolute paths inside the project without widening access.
+pub fn project_relative(project: &Path, raw: &str) -> Result<String, String> {
+    let path = raw.replace('\\', "/");
+    let root = project.to_string_lossy().replace('\\', "/");
+    let inside = path
+        .get(..root.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(&root))
+        .map(|_| &path[root.len()..]);
+    let relative = match inside {
+        Some("") => ".",
+        Some(rest) if rest.starts_with('/') => rest.trim_start_matches('/'),
+        _ => path.strip_prefix("./").unwrap_or(&path),
+    };
+    let relative = relative.trim_end_matches('/');
+    if relative == "." {
+        return Ok(".".into());
+    }
+    target(project, relative)?;
+    Ok(relative.into())
+}
+
+pub fn read_lossy(project: &Path, name: &str) -> Result<String, String> {
+    let bytes = read_bytes(&target(project, name)?)?.ok_or("Project file does not exist")?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    })
+}
+
+/// Apply exact replacements in order. Nothing is written unless every one matches.
+pub fn edit(project: &Path, name: &str, edits: &[(&str, &str)]) -> Result<Value, String> {
+    let before = read_bytes(&target(project, name)?)?.ok_or("Project file does not exist")?;
+    let mut text = String::from_utf8(before.clone()).map_err(|_| "Project file is not UTF-8")?;
+    for (index, (old, new)) in edits.iter().enumerate() {
+        let (old, new) = (normalized(old), normalized(new));
+        let number = index + 1;
+        if old.is_empty() {
+            return Err(format!(
+                "Edit {number}: the old fragment is empty. No changes applied."
+            ));
+        }
+        let source = normalized(&text);
+        let count = source.matches(&old).count();
+        if count != 1 {
+            return Err(format!(
+                "Edit {number}: expected exactly one matching block, found {count}. No changes applied."
+            ));
+        }
+        let start = source.find(&old).expect("counted match");
+        // Map back to the original bytes so untouched line endings survive exactly.
+        let from = original_offset(&text, start);
+        let to = original_offset(&text, start + old.len());
+        let local = &text[from..to];
+        let newline = dominant_newline(if local.contains(['\r', '\n']) {
+            local
+        } else {
+            &text
+        });
+        let new = new.replace('\n', newline);
+        text.replace_range(from..to, &new);
+    }
+    let mut result = write_live(project, name, Some(before), text.into_bytes())?;
+    result["edit_count"] = json!(edits.len());
+    Ok(result)
+}
+
+pub fn write(project: &Path, name: &str, content: &str) -> Result<Value, String> {
+    let before = read_bytes(&target(project, name)?)?;
+    let content = match &before {
+        Some(before) if before != content.as_bytes() && !before.is_empty() => {
+            normalized(content).replace('\n', dominant_newline(&String::from_utf8_lossy(before)))
+        }
+        _ => content.to_owned(),
+    };
+    write_live(project, name, before, content.into_bytes())
+}
+
+/// Commit the backup before touching the file. A crash in between leaves a
+/// conflict to review, never an unrecoverable file.
+fn write_live(
+    project: &Path,
+    name: &str,
+    before: Option<Vec<u8>>,
+    after: Vec<u8>,
+) -> Result<Value, String> {
+    if after.len() as u64 > MAX_FILE {
+        return Err("The content exceeds the text-tool size limit".into());
+    }
+    let path = target(project, name)?;
+    let old_digest = digest(before.as_deref());
+    let new_digest = digest(Some(&after));
+    if has_legacy_entry(project, name)? {
+        return Err(format!(
+            "Review the pending SIEForge change to {name} before editing it"
+        ));
+    }
+    let mut db = database(project)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    let proposed: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM proposed_files WHERE path = ?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    if proposed {
+        return Err(format!(
+            "Review the pending proposal for {name} before editing it"
+        ));
+    }
+    let pending: Option<(Option<Vec<u8>>, String)> = tx
+        .query_row(
+            "SELECT original, expected FROM agent_backups WHERE path = ?1",
+            [name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(error)?;
+    if pending
+        .as_ref()
+        .is_some_and(|(_, expected)| *expected != old_digest)
+    {
+        return Err(format!(
+            "{name} changed outside SIECode. The user must approve the current version before it is edited."
+        ));
+    }
+    if before.as_ref() == Some(&after) {
+        return Ok(json!({
+            "path":name, "changed":false, "readback_verified":true,
+            "reason":"The content is identical to the existing file."
+        }));
+    }
+    let mode = file_mode(&path);
+    tx.execute(
+        "INSERT INTO agent_backups(path, original, mode, expected) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(path) DO UPDATE SET expected = excluded.expected",
+        rusqlite::params![name, before, mode, new_digest],
+    )
+    .map_err(error)?;
+    tx.commit().map_err(error)?;
+    let written = replace(project, name, &path, Some(&after), mode, &old_digest);
+    if let Err(problem) = written {
+        // Undo the journal entry only while the file itself is still untouched.
+        if matches_digest(&path, &old_digest).unwrap_or(false) {
+            match &pending {
+                Some((_, expected)) => db.execute(
+                    "UPDATE agent_backups SET expected = ?2 WHERE path = ?1",
+                    [name, expected],
+                ),
+                None => db.execute("DELETE FROM agent_backups WHERE path = ?1", [name]),
+            }
+            .map_err(error)?;
+        }
+        return Err(problem);
+    }
+    if pending.is_some_and(|(original, _)| original.as_ref() == Some(&after)) {
+        db.execute("DELETE FROM agent_backups WHERE path = ?1", [name])
+            .map_err(error)?;
+    }
+    let mut result = json!({
+        "path":name, "changed":true, "created":before.is_none(), "readback_verified":true,
+        "bytes":after.len(), "after_sha256":new_digest,
+        "diff":unified_diff(name, before.as_deref(), Some(&after))
+    });
+    if let Err(problem) = crate::project_search::refresh_file(project, name) {
+        result["index_notice"] = json!(problem);
+    }
+    Ok(result)
+}
+
+fn file_mode(path: &Path) -> Option<u32> {
+    fs::metadata(path).ok().map(|info| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            info.permissions().mode()
+        }
+        #[cfg(not(unix))]
+        {
+            if info.permissions().readonly() {
+                0o444
+            } else {
+                0o644
+            }
+        }
+    })
+}
+
+fn normalized(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn original_offset(text: &str, normalized: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    for _ in 0..normalized {
+        offset += if bytes[offset..].starts_with(b"\r\n") {
+            2
+        } else {
+            1
+        };
+    }
+    offset
+}
+
+fn dominant_newline(text: &str) -> &'static str {
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count() - crlf;
+    let cr = text.matches('\r').count() - crlf;
+    if crlf > lf && crlf >= cr {
+        "\r\n"
+    } else if cr > lf {
+        "\r"
+    } else {
+        "\n"
+    }
+}
+
+fn unified_diff(name: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> String {
+    let text =
+        |bytes: Option<&[u8]>| String::from_utf8_lossy(bytes.unwrap_or_default()).into_owned();
+    let label = |side: &str, bytes: Option<&[u8]>| {
+        bytes.map_or_else(|| "/dev/null".to_owned(), |_| format!("{side}/{name}"))
+    };
+    let (old, new) = (text(before), text(after));
+    similar::TextDiff::configure()
+        .timeout(std::time::Duration::from_secs(2))
+        .diff_lines(&old, &new)
+        .unified_diff()
+        .header(&label("before", before), &label("after", after))
+        .to_string()
+}
+
+pub fn read_project_text(project: &Path, name: &str) -> Result<String, String> {
+    let path = target(project, name)?;
+    let content = read_bytes(&path)?.ok_or("Project file does not exist")?;
+    let text = String::from_utf8(content).map_err(|_| "Project file is not UTF-8")?;
+    Ok(text)
+}
+
+pub fn preview(project: &Path, name: &str) -> Result<String, String> {
+    let path = target(project, name)?;
+    let current = read_bytes(&path)?;
+    let mut native_backup: Option<Option<Vec<u8>>> = None;
+    let proposed: Option<Vec<u8>> = if project
+        .join(".siecode/local.sqlite")
+        .try_exists()
+        .map_err(error)?
+    {
+        let db = database(project)?;
+        native_backup = db
+            .query_row(
+                "SELECT original FROM agent_backups WHERE path = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        db.query_row(
+            "SELECT content FROM proposed_files WHERE path = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(error)?
+    } else {
+        None
+    };
+    let (before, after) = if let Some(proposed) = proposed {
+        (current, Some(proposed))
+    } else if let Some(backup) = native_backup {
+        (backup, current)
+    } else {
+        let backup: Option<Vec<u8>> = open(project, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+            .query_row(
+                "SELECT original FROM live_review WHERE path = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?
+            .ok_or("No pending content for this path")?;
+        (backup, current)
+    };
+    Ok(unified_diff(name, before.as_deref(), after.as_deref()))
+}
+
+fn decide_proposal(
+    project: &Path,
+    name: &str,
+    path: &Path,
+    decision: Decision,
+) -> Result<Option<String>, String> {
+    let mut db = database(project)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    let row: Option<(String, Vec<u8>)> = tx
+        .query_row(
+            "SELECT expected, content FROM proposed_files WHERE path = ?1",
+            [name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(error)?;
+    let Some((expected, content)) = row else {
+        return Ok(None);
+    };
+    if matches!(decision, Decision::Approve) {
+        let mode = file_mode(path);
+        replace(project, name, path, Some(&content), mode, &expected)?;
+    }
+    tx.execute("DELETE FROM proposed_files WHERE path = ?1", [name])
+        .map_err(error)?;
+    tx.commit().map_err(error)?;
+    let verb = match decision {
+        Decision::Approve => "Applied proposal",
+        Decision::Revert => "Discarded proposal",
+    };
+    let result = format!("{verb}: {name}");
+    Ok(Some(if matches!(decision, Decision::Approve) {
+        with_index_refresh(project, name, result)
+    } else {
+        result
+    }))
+}
+
+fn with_index_refresh(project: &Path, name: &str, result: String) -> String {
+    match crate::project_search::refresh_file(project, name) {
+        Ok(()) => result,
+        Err(error) => format!("{result}\n{error}. Reindex the project to refresh search results."),
+    }
+}
+
+fn replace(
+    project: &Path,
+    name: &str,
+    path: &Path,
+    original: Option<&[u8]>,
+    mode: Option<u32>,
+    expected: &str,
+) -> Result<(), String> {
+    let mut temp = if let Some(bytes) = original {
+        if bytes.len() as u64 > MAX_FILE {
+            return Err("The project backup exceeds the supported file size".into());
+        }
+        let parent = path.parent().ok_or("Missing review file parent")?;
+        fs::create_dir_all(parent).map_err(error)?;
+        target(project, name)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
+        temp.write_all(bytes).map_err(error)?;
+        set_mode(temp.as_file(), mode)?;
+        temp.as_file().sync_all().map_err(error)?;
+        Some(temp)
+    } else {
+        None
+    };
+    let current_path = target(project, name)?;
+    if current_path != path || !matches_digest(path, expected)? {
+        return Err(format!(
+            "Operation refused because the project file changed: {name}"
+        ));
+    }
+    match temp.take() {
+        Some(temp) => {
+            temp.persist(path).map_err(error)?;
+        }
+        None => fs::remove_file(path).map_err(error)?,
+    }
+    if read_bytes(path)?.as_deref() != original {
+        return Err(format!("Restored bytes could not be verified: {name}"));
+    }
+    Ok(())
+}
+
+fn set_mode(file: &File, mode: Option<u32>) -> Result<(), String> {
+    if let Some(mode) = mode {
+        #[cfg(unix)]
+        let permissions = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::Permissions::from_mode(mode)
+        };
+        #[cfg(not(unix))]
+        let permissions = {
+            let mut permissions = file.metadata().map_err(error)?.permissions();
+            permissions.set_readonly(mode & 0o200 == 0);
+            permissions
+        };
+        file.set_permissions(permissions).map_err(error)?;
+    }
+    Ok(())
+}
+
+fn matches_digest(path: &Path, expected: &str) -> Result<bool, String> {
+    Ok(digest(read_bytes(path)?.as_deref()) == expected)
+}
+
+fn digest(bytes: Option<&[u8]>) -> String {
+    bytes.map_or_else(
+        || "missing".into(),
+        |data| format!("{:x}", Sha256::digest(data)),
+    )
+}
+
+pub fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(error(err)),
+        Ok(info) if !info.is_file() || info.len() > MAX_FILE => {
+            return Err("Review requires a regular file within the text-tool size limit".into());
+        }
+        Ok(_) => {}
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(error)?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(error)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err("Review file grew beyond the text-tool size limit".into());
+    }
+    Ok(Some(bytes))
+}
+
+pub fn target(project: &Path, name: &str) -> Result<PathBuf, String> {
+    if name.contains(['\\', ':', '\0']) {
+        return Err("Invalid review path".into());
+    }
+    let mut path = project.to_path_buf();
+    let mut components = name.split('/').peekable();
+    while let Some(part) = components.next() {
+        if !allowed_component(part, components.peek().is_none()) {
+            return Err(format!("Excluded review path: {name}"));
+        }
+        path.push(part);
+        // A missing folder has nothing to resolve; it is checked again after creation.
+        if path.symlink_metadata().is_ok() {
+            ensure_contained(project, &path)?;
+        }
+    }
+    Ok(path)
+}
+
+pub fn allowed_component(part: &str, file: bool) -> bool {
+    let folded = part.to_ascii_lowercase();
+    !(part.is_empty()
+        || part.ends_with(['.', ' '])
+        || EXCLUDED.contains(&folded.as_str())
+        || devices(&folded)
+        || (file && (SECRETS.contains(&folded.as_str()) || folded.starts_with(".env."))))
+}
+
+fn devices(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+        || ["com", "lpt"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        })
+}
+
+fn database_path(project: &Path) -> PathBuf {
+    project.join(".sieforge").join("memory.sqlite")
+}
+
+fn open(project: &Path, flags: OpenFlags) -> Result<Connection, String> {
+    let path = database_path(project);
+    ensure_contained(project, &path)?;
+    Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(error)
+}
+
+fn error(message: impl std::fmt::Display) -> String {
+    format!("SIEForge review: {message}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn agent_approval_journal_reverts_confirmed_bytes_only() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        let path = project.join("a.txt");
+        fs::write(&path, b"before").unwrap();
+        let files = capture_agent_files(project, &[path.to_str().unwrap()]).unwrap();
+        fs::write(&path, b"agent edit").unwrap();
+        assert!(decide(project, "a.txt", Decision::Revert).is_err());
+        finish_agent_files(project, &files, true).unwrap();
+        assert!(preview(project, "a.txt").unwrap().contains("before"));
+        fs::write(&path, b"external edit").unwrap();
+        assert!(decide(project, "a.txt", Decision::Revert).is_err());
+        fs::write(&path, b"agent edit").unwrap();
+        decide(project, "a.txt", Decision::Revert).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"before");
+    }
+
+    #[test]
+    fn live_edits_are_atomic_exact_and_reversible() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        let path = project.join("app.txt");
+        let original = "älpha\r\nbeta\ngamma\r\nend";
+        fs::write(&path, original).unwrap();
+        let failed = edit(project, "app.txt", &[("älpha", "A"), ("missing", "x")]);
+        assert!(failed.unwrap_err().contains("No changes applied"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(pending_files(project).unwrap().is_empty());
+
+        let edits = [("älpha\nbeta", "A\nbeta"), ("gamma", "G")];
+        let result = edit(project, "app.txt", &edits).unwrap();
+        assert_eq!(result["changed"], true);
+        let edited = fs::read_to_string(&path).unwrap();
+        assert_eq!(edited, "A\r\nbeta\nG\r\nend");
+        edit(project, "app.txt", &[("end", "END")]).unwrap();
+        assert!(preview(project, "app.txt").unwrap().contains("-end"));
+        decide(project, "app.txt", Decision::Revert).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        write(project, "new/deep.txt", "text\n").unwrap();
+        decide(project, "new/deep.txt", Decision::Revert).unwrap();
+        assert!(!project.join("new/deep.txt").exists());
+
+        edit(project, "app.txt", &[("end", "END")]).unwrap();
+        fs::write(&path, "user edit").unwrap();
+        assert!(edit(project, "app.txt", &[("user", "x")]).is_err());
+        assert!(decide(project, "app.txt", Decision::Revert).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "user edit");
+        assert!(write(project, "../outside.txt", "x").is_err());
+        assert!(write(project, ".env", "x").is_err());
+    }
+
+    #[test]
+    fn batches_are_atomic_and_preserve_live_files() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        fs::write(project.join("a.txt"), b"before\r\n").unwrap();
+        fs::write(project.join("b.txt"), b"original").unwrap();
+        let a = snapshot(project, "a.txt").unwrap();
+        let b = snapshot(project, "b.txt").unwrap();
+        let proposed = [
+            ("a.txt", "after\n", Some(a.as_str())),
+            ("b.txt", "next", Some(b.as_str())),
+        ];
+        fs::write(project.join("b.txt"), b"external").unwrap();
+        assert!(propose_batch(project, &proposed).is_err());
+        assert!(!pending(project).unwrap().contains("a.txt"));
+        fs::write(project.join("b.txt"), b"original").unwrap();
+        propose_batch(project, &proposed).unwrap();
+        assert_eq!(fs::read(project.join("a.txt")).unwrap(), b"before\r\n");
+        assert_eq!(fs::read(project.join("b.txt")).unwrap(), b"original");
+        decide(project, "a.txt", Decision::Approve).unwrap();
+        decide(project, "b.txt", Decision::Revert).unwrap();
+        assert_eq!(fs::read(project.join("a.txt")).unwrap(), b"after\r\n");
+        assert_eq!(fs::read(project.join("b.txt")).unwrap(), b"original");
+    }
+}

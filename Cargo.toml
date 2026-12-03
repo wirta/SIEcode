@@ -1,0 +1,28 @@
+[package]
+name = "siecode"
+version = "0.1.0"
+edition = "2024"
+description = "A lightweight native project workspace for coding agents"
+
+[dependencies]
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png"] }
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+similar = "2"
+tempfile = "3"
+ureq = { version = "3.5.2", default-features = false, features = ["json"] }
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow"] }
+egui_extras = { version = "0.31.1", default-features = false, features = ["svg"] }
+native-windows-gui = { version = "1.0.13", default-features = false, features = ["file-dialog"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

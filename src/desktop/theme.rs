@@ -1,0 +1,377 @@
+//! Colours, type and controls shared by the whole window. The measurements come
+//! from the prototype's rendered page.
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Response,
+    RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2,
+    text::{LayoutJob, TextFormat},
+    vec2,
+};
+use std::sync::Arc;
+
+pub const BASE: Color32 = Color32::from_rgb(26, 16, 12);
+pub const TEXT: Color32 = Color32::from_rgb(255, 218, 198);
+pub const EDGE: Color32 = Color32::from_rgb(106, 75, 57);
+pub const MUTED: Color32 = Color32::from_rgb(138, 101, 80);
+pub const HINT: Color32 = Color32::from_rgb(116, 81, 63);
+pub const PRIMARY: Color32 = Color32::from_rgb(99, 61, 39);
+pub const HOVER: Color32 = Color32::from_rgb(50, 33, 23);
+pub const CARD: Color32 = Color32::from_rgb(33, 21, 15);
+pub const USER: Color32 = Color32::from_rgb(40, 27, 20);
+pub const CODE: Color32 = Color32::from_rgb(29, 18, 13);
+pub const SELECTED: Color32 = Color32::from_rgb(38, 49, 46);
+pub const BODY: Color32 = Color32::from_rgb(215, 219, 224);
+pub const LABEL: Color32 = Color32::from_rgb(156, 164, 174);
+pub const NOTICE: Color32 = Color32::from_rgb(135, 145, 155);
+pub const DETAIL: Color32 = Color32::from_rgb(176, 181, 189);
+pub const DIM: Color32 = Color32::from_rgb(104, 113, 123);
+pub const RULE: Color32 = Color32::from_rgb(56, 37, 28);
+pub const SLATE: Color32 = Color32::from_rgb(48, 54, 59);
+pub const DIFF: Color32 = Color32::from_rgb(16, 19, 21);
+pub const GOOD: Color32 = Color32::from_rgb(187, 216, 173);
+pub const BUSY: Color32 = Color32::from_rgb(240, 169, 106);
+pub const BAD: Color32 = Color32::from_rgb(179, 90, 65);
+pub const ERROR: Color32 = Color32::from_rgb(227, 155, 155);
+pub const WARNING: Color32 = Color32::from_rgb(232, 201, 152);
+
+pub const LINE: f32 = 2.0;
+pub const GAP: f32 = 12.0;
+pub const SECTION: f32 = 24.0;
+pub const INSET: f32 = 26.0;
+
+pub fn install(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BASE;
+    visuals.window_fill = CARD;
+    visuals.window_stroke = Stroke::new(LINE, TEXT);
+    visuals.window_corner_radius = CornerRadius::ZERO;
+    visuals.menu_corner_radius = CornerRadius::ZERO;
+    visuals.extreme_bg_color = BASE;
+    visuals.override_text_color = Some(TEXT);
+    visuals.selection.bg_fill = PRIMARY;
+    // The composer paints the prototype's block cursor itself.
+    visuals.text_cursor.stroke = Stroke::new(LINE, TEXT);
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.corner_radius = CornerRadius::ZERO;
+        widget.bg_fill = CARD;
+        widget.weak_bg_fill = CARD;
+        widget.bg_stroke = Stroke::new(LINE, EDGE);
+        widget.fg_stroke = Stroke::new(1.5_f32, TEXT);
+        widget.expansion = 0.0;
+    }
+    visuals.widgets.hovered.weak_bg_fill = HOVER;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(LINE, TEXT);
+    ctx.set_visuals(visuals);
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "VT323".into(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../assets/VT323-Regular.ttf"
+        ))),
+    );
+    // Other fonts only supply the symbols that VT323 lacks.
+    let mut names = vec!["VT323".to_owned()];
+    names.extend(fonts.families[&FontFamily::Monospace].iter().cloned());
+    fonts.families.insert(family(), names.clone());
+    fonts.families.insert(FontFamily::Proportional, names);
+    ctx.set_fonts(fonts);
+    // A second pass repeats the same clicks, which would run every action twice.
+    ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    ctx.style_mut(|style| {
+        for font in style.text_styles.values_mut() {
+            font.size = 19.0;
+        }
+        style.spacing.item_spacing = vec2(8.0, 6.0);
+        style.spacing.scroll = egui::style::ScrollStyle::thin();
+        style.spacing.scroll.bar_width = 7.0;
+    });
+}
+
+fn family() -> FontFamily {
+    FontFamily::Name("VT323".into())
+}
+
+pub fn font(size: f32) -> FontId {
+    FontId::new(size, family())
+}
+
+pub fn pixel(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text).font(font(size))
+}
+
+pub fn format(size: f32, line: f32, color: Color32) -> TextFormat {
+    TextFormat {
+        line_height: Some(line),
+        ..TextFormat::simple(font(size), color)
+    }
+}
+
+/// One line that ends in an ellipsis when it does not fit.
+pub fn single_line(
+    painter: &Painter,
+    text: &str,
+    size: f32,
+    color: Color32,
+    width: f32,
+) -> Arc<egui::Galley> {
+    let mut job = LayoutJob::simple_singleline(text.into(), font(size), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    painter.layout_job(job)
+}
+
+pub fn text_at(painter: &Painter, pos: Pos2, text: &str, size: f32, color: Color32) -> Rect {
+    painter.text(pos, Align2::LEFT_CENTER, text, font(size), color)
+}
+
+/// A child area at an exact position, clipped to it.
+pub fn area(ui: &mut Ui, rect: Rect, salt: &str, layout: egui::Layout) -> Ui {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(layout)
+            .id_salt(salt),
+    );
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    child
+}
+
+pub fn column() -> egui::Layout {
+    egui::Layout::top_down(egui::Align::Min)
+}
+
+pub fn row() -> egui::Layout {
+    egui::Layout::left_to_right(egui::Align::Center)
+}
+
+pub fn row_right() -> egui::Layout {
+    egui::Layout::right_to_left(egui::Align::Center)
+}
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Sidebar,
+    Inspector,
+    Play,
+    Stop,
+    Send,
+}
+
+fn frame(ui: &Ui, rect: Rect, response: &Response, enabled: bool, fill: Color32) -> Color32 {
+    let fade = if enabled { 1.0 } else { 0.38 };
+    let fill = if response.hovered() && enabled && fill == Color32::TRANSPARENT {
+        HOVER
+    } else {
+        fill.gamma_multiply(fade)
+    };
+    let color = TEXT.gamma_multiply(fade);
+    let stroke = Stroke::new(LINE, color);
+    ui.painter()
+        .rect(rect, 0.0, fill, stroke, StrokeKind::Inside);
+    if response.has_focus() {
+        let outline = Stroke::new(1.0_f32, TEXT);
+        ui.painter()
+            .rect_stroke(rect.expand(3.0), 0.0, outline, StrokeKind::Inside);
+    }
+    color
+}
+
+fn sense(enabled: bool) -> Sense {
+    if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    }
+}
+
+pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, enabled: bool, hint: &str) -> Response {
+    let enabled = enabled && ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), sense(enabled));
+    let color = frame(ui, rect, &response, enabled, Color32::TRANSPARENT);
+    let scale = 20.0 / 24.0;
+    let at = |x: f32, y: f32| rect.center() + vec2(x - 12.0, y - 12.0) * scale;
+    let stroke = Stroke::new(1.5_f32, color);
+    let painter = ui.painter();
+    let outline = |from: Pos2, to: Pos2| {
+        painter.rect_stroke(
+            Rect::from_two_pos(from, to),
+            0.0,
+            stroke,
+            StrokeKind::Middle,
+        );
+    };
+    match icon {
+        Icon::Sidebar | Icon::Inspector => {
+            outline(at(3.0, 4.0), at(21.0, 20.0));
+            let x = if matches!(icon, Icon::Sidebar) {
+                9.0
+            } else {
+                15.0
+            };
+            painter.line_segment([at(x, 4.0), at(x, 20.0)], stroke);
+        }
+        Icon::Play => {
+            painter.add(egui::Shape::closed_line(
+                vec![at(8.0, 5.0), at(20.0, 12.0), at(8.0, 19.0)],
+                stroke,
+            ));
+        }
+        Icon::Stop => outline(at(6.5, 6.5), at(17.5, 17.5)),
+        Icon::Send => {
+            painter.line_segment([at(12.0, 5.0), at(12.0, 19.0)], stroke);
+            painter.line_segment([at(5.0, 12.0), at(12.0, 5.0)], stroke);
+            painter.line_segment([at(19.0, 12.0), at(12.0, 5.0)], stroke);
+        }
+    }
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, hint));
+    if hint.is_empty() {
+        response
+    } else {
+        response.on_hover_text(hint)
+    }
+}
+
+pub struct Button<'a> {
+    text: &'a str,
+    size: f32,
+    height: f32,
+    primary: bool,
+    enabled: bool,
+}
+
+pub fn button(text: &str) -> Button<'_> {
+    Button {
+        text,
+        size: 19.0,
+        height: 34.0,
+        primary: false,
+        enabled: true,
+    }
+}
+
+impl Button<'_> {
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+
+    pub fn primary(mut self, primary: bool) -> Self {
+        self.primary = primary;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui) -> Response {
+        let enabled = self.enabled && ui.is_enabled();
+        let width = text_width(ui.painter(), self.text, self.size) + 22.0;
+        let (rect, response) = ui.allocate_exact_size(vec2(width, self.height), sense(enabled));
+        let fill = if self.primary {
+            PRIMARY
+        } else {
+            Color32::TRANSPARENT
+        };
+        let color = frame(ui, rect, &response, enabled, fill);
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            self.text,
+            font(self.size),
+            color,
+        );
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, self.text));
+        response
+    }
+
+    pub fn clicked(self, ui: &mut Ui) -> bool {
+        self.show(ui).clicked()
+    }
+}
+
+pub fn text_width(painter: &Painter, text: &str, size: f32) -> f32 {
+    painter
+        .layout_no_wrap(text.into(), font(size), TEXT)
+        .size()
+        .x
+}
+
+/// A borderless toggle or action drawn as plain text.
+pub fn text_button(ui: &mut Ui, text: &str, size: f32, enabled: bool, hint: &str) -> Response {
+    let enabled = enabled && ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), sense(enabled));
+    if response.hovered() && enabled || response.has_focus() {
+        ui.painter().rect_filled(rect, 0.0, HOVER);
+    }
+    let color = TEXT.gamma_multiply(if enabled { 1.0 } else { 0.38 });
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        font(size),
+        color,
+    );
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, hint));
+    response.on_hover_text(hint)
+}
+
+/// A text button that keeps the full control border and shows a project or model.
+pub fn framed(ui: &mut Ui, size: Vec2, enabled: bool, label: &str) -> (Rect, Response, Color32) {
+    let enabled = enabled && ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(size, sense(enabled));
+    let color = frame(ui, rect, &response, enabled, Color32::TRANSPARENT);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    (rect, response, color)
+}
+
+/// The short vertical rule beside the headings.
+pub fn short_rule(ui: &Ui, left: f32, top: f32) {
+    let rect = Rect::from_min_size(pos2(left, top + 22.5), vec2(LINE, 30.0));
+    ui.painter().rect_filled(rect, 0.0, EDGE);
+}
+
+pub fn rule(ui: &Ui, rect: Rect, top: f32, color: Color32) {
+    let line = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), LINE));
+    ui.painter().rect_filled(line, 0.0, color);
+}
+
+/// One choice in an open list.
+pub fn option(ui: &mut Ui, text: &str, active: bool) -> bool {
+    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let fill = if active {
+        PRIMARY
+    } else if response.hovered() || response.has_focus() {
+        HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(row, 0.0, fill);
+    let galley = single_line(ui.painter(), text, 20.0, TEXT, row.width() - 12.0);
+    let top = row.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .galley(pos2(row.left() + 6.0, top), galley, TEXT);
+    let kind = WidgetType::SelectableLabel;
+    response.widget_info(|| WidgetInfo::selected(kind, true, active, text));
+    response.clicked()
+}
+
+/// The mark of a control that opens a list.
+pub fn chevron(ui: &Ui, rect: Rect, color: Color32) {
+    let tip = pos2(rect.right() - 18.0, rect.center().y + 3.0);
+    for side in [-6.0, 6.0] {
+        let stroke = Stroke::new(LINE, color);
+        ui.painter()
+            .line_segment([tip, tip + vec2(side, -6.0)], stroke);
+    }
+}

@@ -1,0 +1,1164 @@
+//! The window: its state, background tasks and their events. The submodules draw it.
+mod chat;
+mod composer;
+mod inspector;
+mod settings;
+mod shell;
+mod theme;
+
+use crate::local_agent::{Entry, Transcript};
+use crate::local_model::{Permission, Progress};
+use crate::{
+    Agent, Session, agent_bridge, file_review, local_agent, local_model, memory, project_directory,
+};
+use chat::{Body, Message};
+use eframe::egui::{self, Rect, pos2, vec2};
+use inspector::{Activity, Change, Level};
+use native_windows_gui as nwg;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, AtomicU16, Ordering},
+    mpsc,
+};
+use std::time::{Duration, Instant};
+
+const OUTPUT_LIMIT: usize = 64 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Provider {
+    #[default]
+    Local,
+    Codex,
+    Claude,
+}
+
+impl Provider {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+
+    fn from_key(key: &str) -> Self {
+        match key {
+            "codex" => Self::Codex,
+            "claude" => Self::Claude,
+            _ => Self::Local,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Local => "Local model",
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+        }
+    }
+
+    fn agent(self) -> Agent {
+        match self {
+            Self::Local => Agent::Local,
+            Self::Codex => Agent::Codex,
+            Self::Claude => Agent::Claude,
+        }
+    }
+}
+
+enum Output {
+    /// The final answer of a local task.
+    Answer(String),
+    Agent(crate::agent::Inspection),
+    Search(String),
+    Opened {
+        sessions: Vec<memory::DesktopSession>,
+        transcript: Transcript,
+    },
+    Transcript(Transcript),
+    Earlier(Transcript),
+    Decided(Vec<String>),
+}
+
+enum Event {
+    Delta(String),
+    Message(String),
+    User(String),
+    Step {
+        name: String,
+        reference: String,
+        arguments: String,
+    },
+    Activity(&'static str, String, Level),
+    Output(String),
+    Context(Context),
+    Compacted(usize),
+    Generated(usize, f64),
+    Approval(Approval),
+    /// The pending approval expired or was overtaken by a new instruction.
+    Withdrawn,
+    Changes(Vec<Change>),
+    Done(Result<Output, String>),
+}
+
+#[derive(Clone, Copy)]
+struct Context {
+    tokens: usize,
+    budget: usize,
+    compactions: usize,
+}
+
+struct Approval {
+    title: String,
+    details: String,
+    reusable: bool,
+    reply: mpsc::SyncSender<Permission>,
+}
+
+/// Shared with the thread that does the work.
+struct Control {
+    cancelled: AtomicBool,
+    client: Option<ureq::Agent>,
+    steering: Mutex<Vec<String>>,
+}
+
+struct Work {
+    receiver: mpsc::Receiver<Event>,
+    control: Arc<Control>,
+}
+
+/// Reads outside the project that the user allowed for a conversation until exit.
+type Grants = Arc<Mutex<HashSet<(String, String, String)>>>;
+
+#[derive(Default)]
+struct Live {
+    text: String,
+    tokens: usize,
+    started: Option<Instant>,
+}
+
+/// Watches whether a model server answers, whoever started it.
+#[derive(Default)]
+struct Probe {
+    port: AtomicU16,
+    models: Mutex<Option<Vec<String>>>,
+}
+
+impl Probe {
+    fn start(ctx: &egui::Context) -> Arc<Self> {
+        let probe = Arc::new(Self::default());
+        let weak: Weak<Self> = Arc::downgrade(&probe);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            while let Some(probe) = weak.upgrade() {
+                let port = probe.port.load(Ordering::Relaxed);
+                let found = (port > 0).then(|| local_model::available(port)).flatten();
+                let mut models = probe.models.lock().expect("model probe lock");
+                if *models != found {
+                    *models = found;
+                    ctx.request_repaint();
+                }
+                drop(models);
+                drop(probe);
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+        probe
+    }
+
+    fn connected(&self) -> bool {
+        self.models.lock().expect("model probe lock").is_some()
+    }
+
+    fn models(&self) -> Vec<String> {
+        let models = self.models.lock().expect("model probe lock");
+        models.clone().unwrap_or_default()
+    }
+}
+
+#[derive(Default)]
+struct Workspace {
+    project: Option<PathBuf>,
+    provider: Provider,
+    session: String,
+    sessions: Vec<memory::DesktopSession>,
+    messages: Vec<Message>,
+    earlier: Option<i64>,
+    unfinished: bool,
+    prompt: String,
+    images: Vec<PathBuf>,
+    composer_height: f32,
+    live: Live,
+    context: Option<Context>,
+    rate: Option<f64>,
+    changes: Vec<Change>,
+    /// Files waiting for the user to confirm a revert.
+    confirm: Option<Vec<String>>,
+    activity: Vec<Activity>,
+    inspector: inspector::Inspector,
+    sidebar_hidden: bool,
+    inspector_hidden: bool,
+    settings_open: bool,
+    preferences: settings::Settings,
+    probe: Arc<Probe>,
+    server: Option<local_model::Server>,
+    starting: Option<mpsc::Receiver<Result<local_model::Server, String>>>,
+    server_output: String,
+    command_output: String,
+    work: Option<Work>,
+    processes: Arc<crate::processes::Processes>,
+    grants: Grants,
+    approval: Option<Approval>,
+    approval_height: f32,
+    toast: Option<(String, Instant)>,
+    requested_scale: Option<f32>,
+}
+
+pub fn run(project: Option<PathBuf>) -> Result<(), String> {
+    nwg::init().map_err(|error| error.to_string())?;
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("SIECode")
+            .with_inner_size([1250.0, 800.0])
+            .with_min_inner_size([770.0, 530.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "SIECode",
+        options,
+        Box::new(|cc| {
+            theme::install(&cc.egui_ctx);
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            let mut workspace = Workspace::default();
+            workspace.composer_height = composer::HEIGHT;
+            workspace.probe = Probe::start(&cc.egui_ctx);
+            workspace.requested_scale = std::env::var("SIECODE_UI_SCALE")
+                .ok()
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|value| (0.75..=2.5).contains(value));
+            match crate::model_settings::ModelSettings::load() {
+                Ok(settings) => workspace.preferences.model = settings,
+                Err(error) => workspace.fail(error),
+            }
+            if let Some(project) = project {
+                workspace.set_project(&cc.egui_ctx, project);
+            }
+            Ok(Box::new(workspace))
+        }),
+    )
+    .map_err(|error| error.to_string())
+}
+
+impl eframe::App for Workspace {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if let Some(scale) = self.requested_scale
+            && let Some(native) = ctx.input(|input| input.viewport().native_pixels_per_point)
+        {
+            ctx.set_zoom_factor(scale / native);
+            self.requested_scale = None;
+        }
+        self.poll(ctx);
+        self.poll_server(ctx);
+        let screen = ctx.screen_rect();
+        let wide = screen.width() > 1150.0;
+        let sidebar = match screen.width() {
+            _ if self.sidebar_hidden => 0.0,
+            _ if wide => 238.0,
+            _ => 180.0,
+        };
+        let inspector = match screen.width() {
+            width if self.inspector_hidden || width < 850.0 => 0.0,
+            _ if wide => 315.0,
+            _ => 260.0,
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BASE))
+            .show(ctx, |ui| {
+                let start = screen.left() + sidebar;
+                let end = screen.right() - inspector;
+                if sidebar > 0.0 {
+                    let rect = Rect::from_min_max(screen.min, pos2(start, screen.bottom()));
+                    self.sidebar(ui, rect);
+                }
+                if inspector > 0.0 {
+                    let rect = Rect::from_min_max(pos2(end, screen.top()), screen.max);
+                    self.inspector(ui, rect);
+                }
+                let rect =
+                    Rect::from_min_max(pos2(start, screen.top()), pos2(end, screen.bottom()));
+                self.main(ui, rect);
+            });
+        if self.settings_open {
+            self.settings(ctx, sidebar.max(10.0));
+        }
+        self.confirmation(ctx);
+        self.show_toast(ctx, inspector);
+    }
+}
+
+impl Workspace {
+    fn connected(&self) -> bool {
+        self.probe.connected()
+    }
+
+    fn start_server(&mut self) {
+        if self.server.is_some() || self.starting.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let settings = self.preferences.model.clone();
+        // Checking the executable for TurboQuant support can take seconds.
+        std::thread::spawn(move || {
+            let _ = sender.send(local_model::start_server(&settings));
+        });
+        self.starting = Some(receiver);
+        self.log("Starting llama-server");
+    }
+
+    fn poll_server(&mut self, ctx: &egui::Context) {
+        let port = self.preferences.model.port;
+        self.probe.port.store(port, Ordering::Relaxed);
+        if let Some(starting) = &self.starting {
+            match starting.try_recv() {
+                Ok(Ok(server)) => {
+                    self.server = Some(server);
+                    self.starting = None;
+                }
+                Ok(Err(error)) => {
+                    self.starting = None;
+                    self.server_lost(error);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.starting = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        let Some(server) = self.server.as_mut() else {
+            return;
+        };
+        self.server_output = server.output();
+        match server.status() {
+            Ok(None) => ctx.request_repaint_after(Duration::from_millis(250)),
+            Ok(Some(status)) => {
+                self.server = None;
+                self.server_lost(format!("llama-server exited ({status})"));
+            }
+            Err(error) => {
+                self.server = None;
+                self.server_lost(error.to_string());
+            }
+        }
+    }
+
+    /// A task that waits for our server cannot succeed once the server is gone.
+    fn server_lost(&mut self, error: String) {
+        self.fail(error);
+        if self.provider == Provider::Local && !self.connected() {
+            self.cancel();
+        }
+    }
+
+    fn stop_server(&mut self) {
+        if let Some(mut server) = self.server.take() {
+            if let Err(error) = server.stop() {
+                self.fail(error.to_string());
+            }
+            self.server_output = server.output();
+            self.log("Model server stopped");
+        }
+    }
+
+    fn attach_images(&mut self) {
+        let mut picker = nwg::FileDialog::default();
+        let result = nwg::FileDialog::builder()
+            .action(nwg::FileDialogAction::Open)
+            .multiselect(true)
+            .title("Attach PNG, JPEG, or BMP images")
+            .filters("Images(*.png;*.jpg;*.jpeg;*.bmp)")
+            .build(&mut picker);
+        if let Err(error) = result {
+            self.fail(error.to_string());
+            return;
+        }
+        if !picker.run(None::<nwg::ControlHandle>) {
+            return;
+        }
+        match picker.get_selected_items() {
+            Ok(paths) => {
+                for path in paths.into_iter().map(PathBuf::from) {
+                    if self.images.len() >= 4 {
+                        self.fail("Attach up to four images per message");
+                        break;
+                    }
+                    if !self.images.contains(&path) {
+                        self.images.push(path);
+                    }
+                }
+            }
+            Err(error) => self.fail(error.to_string()),
+        }
+    }
+
+    fn open_project(&mut self, ctx: &egui::Context) {
+        let mut picker = nwg::FileDialog::default();
+        let result = nwg::FileDialog::builder()
+            .action(nwg::FileDialogAction::OpenDirectory)
+            .title("Open SIECode project")
+            .build(&mut picker);
+        if let Err(error) = result {
+            self.fail(error.to_string());
+            return;
+        }
+        if !picker.run(None::<nwg::ControlHandle>) {
+            return;
+        }
+        match picker
+            .get_selected_item()
+            .map_err(|error| error.to_string())
+            .and_then(|path| project_directory(PathBuf::from(path)))
+        {
+            Ok(project) => self.set_project(ctx, project),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    fn set_project(&mut self, ctx: &egui::Context, project: PathBuf) {
+        self.project = Some(project);
+        self.sessions.clear();
+        self.changes.clear();
+        self.activity.clear();
+        self.command_output.clear();
+        self.confirm = None;
+        self.clear_conversation();
+        self.start(ctx, "Opening project", false, |project, _, emit| {
+            let sessions = memory::desktop_threads(project)?;
+            let transcript = match sessions.first() {
+                Some(session) => read_transcript(project, session)?,
+                None => Transcript::default(),
+            };
+            emit_changes(project, emit);
+            Ok(Output::Opened {
+                sessions,
+                transcript,
+            })
+        });
+    }
+
+    fn clear_conversation(&mut self) {
+        self.messages.clear();
+        self.images.clear();
+        self.earlier = None;
+        self.unfinished = false;
+        self.context = None;
+        self.rate = None;
+        self.live = Live::default();
+    }
+
+    fn new_conversation(&mut self) {
+        self.clear_conversation();
+        self.session = match self.provider {
+            Provider::Local => {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                format!("local:{}:{stamp}", std::process::id())
+            }
+            // Codex and Claude Code name their own sessions.
+            Provider::Codex | Provider::Claude => String::new(),
+        };
+    }
+
+    fn load_transcript(&mut self, ctx: &egui::Context) {
+        self.clear_conversation();
+        let session = memory::DesktopSession {
+            id: self.session.clone(),
+            title: String::new(),
+            provider: self.provider.key().into(),
+        };
+        self.start(ctx, "Loading conversation", false, move |project, _, _| {
+            read_transcript(project, &session).map(Output::Transcript)
+        });
+    }
+
+    fn load_earlier(&mut self, ctx: &egui::Context) {
+        let (session, before) = (self.session.clone(), self.earlier);
+        self.start(ctx, "Loading history", false, move |project, _, _| {
+            local_agent::transcript(project, &session, before).map(Output::Earlier)
+        });
+    }
+
+    fn steerable(&self) -> bool {
+        self.work.as_ref().is_some_and(|work| {
+            work.control.client.is_some() && !work.control.cancelled.load(Ordering::Relaxed)
+        })
+    }
+
+    fn send(&mut self, ctx: &egui::Context) {
+        let mut prompt = self.prompt.trim().to_owned();
+        if prompt.is_empty() && !self.images.is_empty() {
+            prompt = "Analyze the attached images.".into();
+        }
+        if prompt.is_empty() || self.project.is_none() {
+            return;
+        }
+        if let Some(work) = &self.work {
+            if self.steerable() {
+                let mut steering = work.control.steering.lock().expect("steering lock");
+                steering.push(prompt);
+                self.prompt.clear();
+            }
+            return;
+        }
+        self.prompt.clear();
+        let images = std::mem::take(&mut self.images);
+        self.run_task(ctx, Some(prompt), images);
+    }
+
+    /// Run one request, or resume the interrupted one when there is no prompt.
+    fn run_task(&mut self, ctx: &egui::Context, prompt: Option<String>, images: Vec<PathBuf>) {
+        if self.work.is_some() || self.project.is_none() {
+            return;
+        }
+        let shown = prompt.clone().unwrap_or_else(|| "Resume".into());
+        let provider = self.provider;
+        self.say(Body::User(shown.clone()));
+        self.unfinished = false;
+        self.log("New instruction received");
+        if provider != Provider::Local {
+            self.run_agent(ctx, shown);
+            return;
+        }
+        if !self.sessions.iter().any(|known| known.id == self.session) {
+            self.sessions.insert(
+                0,
+                memory::DesktopSession {
+                    id: self.session.clone(),
+                    title: shown.chars().take(120).collect(),
+                    provider: provider.key().into(),
+                },
+            );
+        }
+        let model = self.preferences.model.clone();
+        if model.auto_start && !self.connected() && can_start(&model) {
+            self.start_server();
+        }
+        let starting = self.server.is_some() || self.starting.is_some();
+        let session = self.session.clone();
+        let grants = Arc::clone(&self.grants);
+        let processes = Arc::clone(&self.processes);
+        self.start(ctx, "Context ready", true, move |project, control, emit| {
+            let client = control.client.as_ref().expect("local task client");
+            local_agent::run(
+                project,
+                prompt.as_deref(),
+                &session,
+                &local_model::Run {
+                    cancelled: &control.cancelled,
+                    client,
+                    images: &images,
+                    settings: &model,
+                    starting,
+                    steering: &control.steering,
+                    processes: &processes,
+                    report: &|progress| report(project, emit, progress),
+                    approval: &|request| {
+                        let grant = (
+                            session.clone(),
+                            request.title.to_owned(),
+                            request.details.to_owned(),
+                        );
+                        if request.reusable && grants.lock().expect("grants lock").contains(&grant)
+                        {
+                            return Permission::Thread;
+                        }
+                        let decision = request_approval(
+                            control,
+                            emit,
+                            request.title,
+                            request.details,
+                            request.reusable,
+                        );
+                        if decision == Permission::Thread {
+                            grants.lock().expect("grants lock").insert(grant);
+                        }
+                        decision
+                    },
+                },
+            )
+            .map(Output::Answer)
+        });
+    }
+
+    fn run_agent(&mut self, ctx: &egui::Context, prompt: String) {
+        let provider = self.provider;
+        let session = self.session.clone();
+        self.start(ctx, "Request sent", false, move |project, control, emit| {
+            let result = agent_bridge::run(
+                provider.agent(),
+                project,
+                &session,
+                &prompt,
+                &agent_bridge::Turn {
+                    cancelled: &control.cancelled,
+                    delta: &|text| emit(Event::Delta(text.into())),
+                    activity: &|text| emit(Event::Activity("›", text.into(), Level::Normal)),
+                    output: &|text| emit(Event::Output(text.into())),
+                    approval: &|title, details| {
+                        request_approval(control, emit, &title, &details, false) != Permission::Deny
+                    },
+                },
+            );
+            emit_changes(project, emit);
+            let result = result?;
+            if let Some(id) = result.session.as_deref() {
+                let answer = &result.answer;
+                memory::record_agent_turn(project, provider.key(), id, &prompt, answer)?;
+            }
+            Ok(Output::Agent(result))
+        });
+    }
+
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        status: &str,
+        local: bool,
+        task: impl FnOnce(&Path, &Control, &dyn Fn(Event)) -> Result<Output, String> + Send + 'static,
+    ) {
+        let Some(project) = self.project.clone() else {
+            return;
+        };
+        if self.work.is_some() {
+            return;
+        }
+        self.log(status);
+        let (sender, receiver) = mpsc::channel();
+        let control = Arc::new(Control {
+            cancelled: AtomicBool::new(false),
+            client: local.then(local_model::client),
+            steering: Mutex::default(),
+        });
+        self.work = Some(Work {
+            receiver,
+            control: Arc::clone(&control),
+        });
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let emit = |event| {
+                if sender.send(event).is_ok() {
+                    ctx.request_repaint();
+                }
+            };
+            emit(Event::Done(task(&project, &control, &emit)));
+        });
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        while let Some(work) = &self.work {
+            match work.receiver.try_recv() {
+                Ok(Event::Done(result)) => self.finish(ctx, result),
+                Ok(event) => self.receive(event),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.finish(ctx, Err("The background task ended unexpectedly.".into()));
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
+        }
+        if !self.live.text.is_empty() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    fn receive(&mut self, event: Event) {
+        match event {
+            Event::Delta(text) => {
+                self.live.started.get_or_insert_with(Instant::now);
+                self.live.tokens += 1;
+                self.live.text.push_str(&text);
+            }
+            Event::Message(text) => {
+                self.live = Live::default();
+                self.say(Body::Text(text));
+            }
+            Event::User(text) => self.say(Body::User(text)),
+            Event::Step {
+                name,
+                reference,
+                arguments,
+            } => {
+                let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
+                self.note(">", label.chars().take(160).collect(), Level::Normal);
+                self.say(Body::Step {
+                    name,
+                    reference,
+                    arguments,
+                });
+            }
+            Event::Activity(glyph, text, level) => self.note(glyph, text, level),
+            Event::Output(text) => {
+                self.command_output.push_str(&text);
+                if self.command_output.len() > OUTPUT_LIMIT {
+                    let extra = self.command_output.len() - OUTPUT_LIMIT;
+                    let extra = self.command_output.ceil_char_boundary(extra);
+                    self.command_output.drain(..extra);
+                }
+            }
+            Event::Context(context) => {
+                self.context = Some(context);
+                let text = format!("Context {}/{} tokens", context.tokens, context.budget);
+                self.note("·", text, Level::Normal);
+            }
+            Event::Compacted(tokens) => {
+                self.say(Body::Note(format!(
+                    "CONTEXT COMPACTED · {tokens} estimated tokens"
+                )));
+                self.note("·", "Context compacted".into(), Level::Normal);
+            }
+            Event::Generated(tokens, seconds) => {
+                self.live = Live::default();
+                if tokens > 0 && seconds > 0.0 {
+                    self.rate = Some(tokens as f64 / seconds);
+                }
+                let text = format!("Reply ready · {tokens} text tokens · {seconds:.1} s");
+                self.log(text);
+            }
+            Event::Approval(approval) => {
+                self.say(Body::Note(format!(
+                    "PERMISSION REQUEST · {} · {}",
+                    approval.title,
+                    approval.details.lines().next().unwrap_or_default()
+                )));
+                self.approval = Some(approval);
+            }
+            Event::Withdrawn => {
+                if self.approval.take().is_some() {
+                    self.say(Body::Note("PERMISSION · Cancelled".into()));
+                }
+            }
+            Event::Changes(changes) => self.changes = changes,
+            Event::Done(_) => unreachable!("handled by poll"),
+        }
+    }
+
+    fn finish(&mut self, ctx: &egui::Context, result: Result<Output, String>) {
+        let work = self.work.take();
+        self.approval = None;
+        self.live = Live::default();
+        let task = work
+            .as_ref()
+            .is_some_and(|work| work.control.client.is_some());
+        match result {
+            Ok(Output::Answer(text)) => {
+                self.say(Body::Text(text));
+                let changed = self.changes.len();
+                self.log(format!("Idle · {changed} changed files"));
+            }
+            Ok(Output::Agent(result)) => {
+                self.say(Body::Text(result.answer));
+                if let Some(id) = result.session {
+                    self.remember_session(id);
+                }
+            }
+            Ok(Output::Search(text)) => self.preferences.archive = text,
+            Ok(Output::Opened {
+                sessions,
+                transcript,
+            }) => {
+                self.sessions = sessions;
+                if let Some(session) = self.sessions.first() {
+                    self.provider = Provider::from_key(&session.provider);
+                    self.session = session.id.clone();
+                    self.show(transcript);
+                } else {
+                    self.provider = Provider::Local;
+                    self.new_conversation();
+                }
+                self.log("Project ready");
+            }
+            Ok(Output::Transcript(transcript)) => self.show(transcript),
+            Ok(Output::Earlier(transcript)) => {
+                let newer = std::mem::take(&mut self.messages);
+                self.show(transcript);
+                self.messages.extend(newer);
+            }
+            Ok(Output::Decided(results)) => {
+                for result in results {
+                    self.log(result);
+                }
+            }
+            Err(error) => {
+                self.unfinished = task;
+                self.say(Body::Error(error.clone()));
+                self.note("!", error, Level::Error);
+            }
+        }
+        // An instruction that arrived after the last step still has to be answered.
+        let late = work.map_or_else(Vec::new, |work| {
+            std::mem::take(&mut *work.control.steering.lock().expect("steering lock"))
+        });
+        if !late.is_empty() {
+            self.run_task(ctx, Some(late.join("\n\n")), Vec::new());
+        }
+    }
+
+    fn remember_session(&mut self, id: String) {
+        let known = self
+            .sessions
+            .iter()
+            .any(|session| session.id == id && session.provider == self.provider.key());
+        if !known {
+            let title = self
+                .messages
+                .iter()
+                .find_map(|message| match &message.body {
+                    Body::User(text) => Some(text.chars().take(120).collect()),
+                    _ => None,
+                });
+            self.sessions.insert(
+                0,
+                memory::DesktopSession {
+                    id: id.clone(),
+                    title: title.unwrap_or_default(),
+                    provider: self.provider.key().into(),
+                },
+            );
+        }
+        self.session = id;
+    }
+
+    fn show(&mut self, transcript: Transcript) {
+        self.earlier = transcript.earlier;
+        self.unfinished |= transcript.unfinished;
+        self.messages = transcript
+            .entries
+            .into_iter()
+            .map(|entry| {
+                let body = match entry {
+                    Entry::User(text) => Body::User(text),
+                    Entry::Text(text) => Body::Text(text),
+                    Entry::Step {
+                        name,
+                        reference,
+                        arguments,
+                    } => Body::Step {
+                        name,
+                        reference,
+                        arguments,
+                    },
+                    Entry::Compacted => Body::Note("CONTEXT COMPACTED".into()),
+                };
+                Message::new(body, String::new())
+            })
+            .collect();
+    }
+
+    fn cancel(&mut self) {
+        if let Some(work) = &self.work {
+            work.control.cancelled.store(true, Ordering::Release);
+            if let Some(client) = &work.control.client {
+                client.clone().shutdown();
+            }
+            self.approval = None;
+            self.log("Stop requested");
+        }
+    }
+
+    fn answer(&mut self, decision: Permission) {
+        if let Some(approval) = self.approval.take() {
+            let text = match decision {
+                Permission::Once => "Allowed once",
+                Permission::Thread => "Allowed for thread",
+                Permission::Deny => "Denied",
+            };
+            self.say(Body::Note(format!("PERMISSION · {text}")));
+            let _ = approval.reply.send(decision);
+        }
+    }
+
+    fn decide(&mut self, ctx: &egui::Context, paths: Vec<String>, decision: file_review::Decision) {
+        let status = match decision {
+            file_review::Decision::Approve => "Approving changes",
+            file_review::Decision::Revert => "Reverting changes",
+        };
+        self.start(ctx, status, false, move |project, _, emit| {
+            let results = file_review::decide_files(project, &paths, decision);
+            emit_changes(project, emit);
+            Ok(Output::Decided(results))
+        });
+    }
+
+    fn confirmation(&mut self, ctx: &egui::Context) {
+        let Some(paths) = self.confirm.clone() else {
+            return;
+        };
+        let mut choice = None;
+        let modal = egui::Modal::new(egui::Id::new("confirm-revert"))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::CARD)
+                    .stroke(egui::Stroke::new(theme::LINE, theme::TEXT))
+                    .inner_margin(18),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(theme::pixel(
+                    format!("Revert {} file(s)?", paths.len()),
+                    24.0,
+                ));
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        for path in &paths {
+                            ui.label(theme::pixel(path, 19.0).color(theme::NOTICE));
+                        }
+                    });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if theme::button("Revert").primary(true).clicked(ui) {
+                        choice = Some(true);
+                    }
+                    if theme::button("Cancel").clicked(ui) {
+                        choice = Some(false);
+                    }
+                });
+            });
+        if modal.should_close() {
+            choice = choice.or(Some(false));
+        }
+        if let Some(revert) = choice {
+            self.confirm = None;
+            if revert {
+                self.decide(ctx, paths, file_review::Decision::Revert);
+            }
+        }
+    }
+
+    fn settings(&mut self, ctx: &egui::Context, left: f32) {
+        use settings::Action;
+        let managed = self.server.is_some() || self.starting.is_some();
+        let idle = self.work.is_none();
+        let available = settings::Available {
+            idle,
+            project: self.project.is_some(),
+            start: idle && !managed && !self.connected(),
+            stop: idle && self.server.is_some(),
+        };
+        let open = &mut self.settings_open;
+        match self.preferences.draw(ctx, open, left, &available) {
+            Some(Action::Save) => match self.preferences.model.save() {
+                Ok(()) => self.toast("Settings saved"),
+                Err(error) => self.fail(error),
+            },
+            Some(Action::Import) => match self.preferences.model.import_legacy() {
+                Ok(()) => self.toast("Prototype settings imported. Save to keep them."),
+                Err(error) => self.fail(error),
+            },
+            Some(Action::Start) => self.start_server(),
+            Some(Action::Stop) => self.stop_server(),
+            Some(Action::Terminal) => {
+                if let Some(project) = &self.project {
+                    let session = if self.session.trim().is_empty() {
+                        Session::New
+                    } else {
+                        Session::Resume(self.session.trim().into())
+                    };
+                    if let Err(error) = self.provider.agent().open_console(project, session, None) {
+                        self.fail(error);
+                    }
+                }
+            }
+            Some(Action::Search(query)) => {
+                self.start(ctx, "Searching memory", false, move |project, _, _| {
+                    memory::history(project, &query).map(Output::Search)
+                });
+            }
+            Some(Action::SearchSource(query)) => {
+                self.start(
+                    ctx,
+                    "Searching source",
+                    false,
+                    move |project, control, _| {
+                        crate::project_search::search(project, &query, &control.cancelled)
+                            .map(Output::Search)
+                    },
+                );
+            }
+            Some(Action::RebuildSource) => {
+                self.start(ctx, "Indexing project", false, |project, control, _| {
+                    crate::project_search::rebuild(project, &control.cancelled).map(Output::Search)
+                });
+            }
+            None => {}
+        }
+    }
+
+    fn show_toast(&mut self, ctx: &egui::Context, inspector: f32) {
+        const VISIBLE: Duration = Duration::from_millis(5500);
+        let Some((text, shown)) = &self.toast else {
+            return;
+        };
+        let Some(left) = VISIBLE.checked_sub(shown.elapsed()) else {
+            self.toast = None;
+            return;
+        };
+        ctx.request_repaint_after(left);
+        egui::Area::new(egui::Id::new("toast"))
+            .order(egui::Order::Tooltip)
+            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-inspector - 37.0, -22.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(53, 51, 52))
+                    .stroke(egui::Stroke::new(
+                        theme::LINE,
+                        egui::Color32::from_rgb(114, 84, 83),
+                    ))
+                    .inner_margin(egui::Margin::symmetric(16, 11))
+                    .show(ui, |ui| {
+                        ui.set_max_width(440.0);
+                        let text = theme::pixel(text, 19.0).color(egui::Color32::WHITE);
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+            });
+    }
+
+    fn say(&mut self, body: Body) {
+        self.messages.push(Message::new(body, clock()));
+    }
+
+    fn toast(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), Instant::now()));
+    }
+
+    fn fail(&mut self, error: impl Into<String>) {
+        let error = error.into();
+        self.toast(error.clone());
+        self.note("!", error, Level::Error);
+    }
+
+    fn log(&mut self, text: impl Into<String>) {
+        self.note("·", text.into(), Level::Normal);
+    }
+
+    fn note(&mut self, glyph: &'static str, text: String, level: Level) {
+        if self.activity.len() >= 500 {
+            self.activity.drain(..250);
+        }
+        self.activity.push(Activity {
+            glyph,
+            text,
+            time: clock(),
+            level,
+        });
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        self.cancel();
+        self.stop_server();
+        self.processes.stop_all();
+    }
+}
+
+fn can_start(model: &crate::model_settings::ModelSettings) -> bool {
+    !model.model_file.as_os_str().is_empty() || !model.hf_model.trim().is_empty()
+}
+
+fn read_transcript(project: &Path, session: &memory::DesktopSession) -> Result<Transcript, String> {
+    if Provider::from_key(&session.provider) == Provider::Local {
+        return local_agent::transcript(project, &session.id, None);
+    }
+    let turns = memory::agent_transcript(project, &session.provider, &session.id)?;
+    Ok(Transcript {
+        entries: turns
+            .into_iter()
+            .map(|(role, text)| match role.as_str() {
+                "user" => Entry::User(text),
+                _ => Entry::Text(text),
+            })
+            .collect(),
+        ..Transcript::default()
+    })
+}
+
+fn emit_changes(project: &Path, emit: &dyn Fn(Event)) {
+    match inspector::changes(project) {
+        Ok(changes) => emit(Event::Changes(changes)),
+        Err(error) => emit(Event::Activity("!", error, Level::Error)),
+    }
+}
+
+/// Turn the agent's progress into window events on the worker thread.
+fn report(project: &Path, emit: &dyn Fn(Event), progress: Progress<'_>) {
+    emit(match progress {
+        Progress::Delta(text) => Event::Delta(text.into()),
+        Progress::Message(text) => Event::Message(text.into()),
+        Progress::Steered(text) => Event::User(text.into()),
+        Progress::Action {
+            name,
+            reference,
+            arguments,
+        } => Event::Step {
+            name: name.into(),
+            reference: reference.into(),
+            arguments: local_agent::pretty(arguments),
+        },
+        Progress::Failed(text) => Event::Activity("!", text.into(), Level::Warning),
+        Progress::Activity(text) => Event::Activity("·", text.into(), Level::Normal),
+        Progress::Output(text) => Event::Output(text.into()),
+        Progress::Context {
+            tokens,
+            budget,
+            compactions,
+        } => Event::Context(Context {
+            tokens,
+            budget,
+            compactions,
+        }),
+        Progress::Compacted(tokens) => Event::Compacted(tokens),
+        Progress::Generated { tokens, seconds } => Event::Generated(tokens, seconds),
+        Progress::Edited => return emit_changes(project, emit),
+    });
+}
+
+/// Block the worker until the user answers, steers or stops the task, or time runs out.
+fn request_approval(
+    control: &Control,
+    emit: &dyn Fn(Event),
+    title: &str,
+    details: &str,
+    reusable: bool,
+) -> Permission {
+    let (reply, result) = mpsc::sync_channel(1);
+    emit(Event::Approval(Approval {
+        title: title.into(),
+        details: details.into(),
+        reusable,
+        reply,
+    }));
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while Instant::now() < deadline
+        && !control.cancelled.load(Ordering::Acquire)
+        && control.steering.lock().expect("steering lock").is_empty()
+    {
+        match result.recv_timeout(Duration::from_millis(100)) {
+            Ok(choice) => return choice,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Permission::Deny,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    emit(Event::Withdrawn);
+    Permission::Deny
+}
+
+fn clock() -> String {
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
+    let mut now = SYSTEMTIME::default();
+    // SAFETY: the call only writes the structure it is given.
+    unsafe { GetLocalTime(&mut now) };
+    format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
+}

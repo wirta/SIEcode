@@ -1,0 +1,391 @@
+mod agent;
+#[cfg(windows)]
+mod agent_bridge;
+mod agent_process;
+#[cfg(windows)]
+mod desktop;
+mod file_review;
+mod journal;
+mod local_agent;
+mod local_model;
+mod memory;
+mod model_settings;
+#[cfg(windows)]
+mod processes;
+mod project_search;
+mod review;
+mod source_tools;
+
+use agent::{Agent, Session};
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::{ExitCode, ExitStatus};
+
+const HELP: &str = "SIECode
+
+Usage:
+  siecode gui [--project DIR]
+  siecode codex [--project DIR] [--last | --resume ID] [-- PROMPT]
+  siecode claude [--project DIR] [--last | --resume ID] [-- PROMPT]
+  siecode local [--project DIR] [--last | --resume ID] [-- PROMPT]
+  siecode inspect-codex [--project DIR] [--last | --resume ID] -- PROMPT
+  siecode inspect-claude [--project DIR] [--last | --resume ID] -- PROMPT
+  siecode propose-codex [--project DIR] --file FILE [--file FILE ...] -- PROMPT
+  siecode propose-claude [--project DIR] --file FILE [--file FILE ...] -- PROMPT
+  siecode ask [--project DIR] [--resume SIEFORGE_TASK] -- PROMPT
+  siecode history [--project DIR] [-- SEARCH]
+  siecode source-search [--project DIR] -- QUERY
+  siecode reindex [--project DIR]
+  siecode changes [--project DIR]
+  siecode pending [--project DIR]
+  siecode preview [--project DIR] -- FILE
+  siecode approve [--project DIR] -- FILE
+  siecode revert [--project DIR] -- FILE
+
+The project defaults to the current directory.
+Install and authenticate Codex or Claude Code separately.
+The local command uses the local model configured in Codex.
+The ask command runs the local agent with llama-server on loopback.
+Its file edits are live. Review them with pending, preview, approve and revert.";
+
+enum Action {
+    Agent(Agent),
+    Inspect(Agent),
+    Propose(Agent),
+    Changes,
+    Ask,
+    History,
+    SourceSearch,
+    Reindex,
+    Pending,
+    Preview,
+    Decide(file_review::Decision),
+}
+
+fn main() -> ExitCode {
+    match run(env::args_os().skip(1)) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("siecode: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
+    let Some(action) = args.next() else {
+        #[cfg(windows)]
+        return open_desktop(None);
+        #[cfg(not(windows))]
+        {
+            println!("{HELP}");
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
+    let action = match action.to_str() {
+        Some("-h" | "--help" | "help") => {
+            println!("{HELP}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some("-V" | "--version") => {
+            println!("siecode {}", env!("CARGO_PKG_VERSION"));
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some("codex") => Action::Agent(Agent::Codex),
+        Some("claude") => Action::Agent(Agent::Claude),
+        Some("local") => Action::Agent(Agent::Local),
+        Some("inspect-codex") => Action::Inspect(Agent::Codex),
+        Some("inspect-claude") => Action::Inspect(Agent::Claude),
+        Some("propose-codex") => Action::Propose(Agent::Codex),
+        Some("propose-claude") => Action::Propose(Agent::Claude),
+        Some("changes") => Action::Changes,
+        Some("ask") => Action::Ask,
+        Some("history") => Action::History,
+        Some("source-search") => Action::SourceSearch,
+        Some("reindex") => Action::Reindex,
+        Some("pending") => Action::Pending,
+        Some("preview") => Action::Preview,
+        Some("approve") => Action::Decide(file_review::Decision::Approve),
+        Some("revert") => Action::Decide(file_review::Decision::Revert),
+        #[cfg(windows)]
+        Some("gui") => {
+            let project = match args.next() {
+                None => None,
+                Some(flag) if flag == "--project" => {
+                    let path = value(&mut args, "--project needs a directory")?;
+                    if args.next().is_some() {
+                        return Err("Usage: siecode gui [--project DIR]".into());
+                    }
+                    Some(project_directory(path.into())?)
+                }
+                Some(_) => return Err("Usage: siecode gui [--project DIR]".into()),
+            };
+            return open_desktop(project);
+        }
+        _ => return Err(format!("unknown command {action:?}. See --help.")),
+    };
+
+    let mut project = None;
+    let mut session = Session::New;
+    let mut prompt = None;
+    let mut files = Vec::new();
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--project") if project.is_none() => {
+                project = Some(PathBuf::from(value(
+                    &mut args,
+                    "--project needs a directory",
+                )?));
+            }
+            Some("--file") if matches!(action, Action::Propose(_)) => {
+                files.push(value(&mut args, "--file needs a project-relative path")?);
+            }
+            Some("--last")
+                if matches!(
+                    action,
+                    Action::Agent(_) | Action::Inspect(_) | Action::Propose(_)
+                ) && matches!(session, Session::New) =>
+            {
+                session = Session::Last;
+            }
+            Some("--resume")
+                if matches!(
+                    action,
+                    Action::Agent(_) | Action::Inspect(_) | Action::Propose(_) | Action::Ask
+                ) && matches!(session, Session::New) =>
+            {
+                let id = value(&mut args, "--resume needs a session ID or name")?;
+                session = Session::Resume(id);
+            }
+            Some("--")
+                if matches!(
+                    action,
+                    Action::Agent(_)
+                        | Action::Inspect(_)
+                        | Action::Propose(_)
+                        | Action::Ask
+                        | Action::History
+                        | Action::SourceSearch
+                        | Action::Decide(_)
+                        | Action::Preview
+                ) =>
+            {
+                prompt = Some(value(&mut args, "-- needs a prompt or file path")?);
+                if args.next().is_some() {
+                    return Err("pass the prompt or path as one quoted argument".into());
+                }
+                break;
+            }
+            _ => return Err(format!("unexpected argument {flag:?}. See --help.")),
+        }
+    }
+
+    let path = project
+        .map(Ok)
+        .unwrap_or_else(env::current_dir)
+        .map_err(|error| format!("cannot open project directory: {error}"))?;
+    let project = project_directory(path)?;
+    match action {
+        Action::Agent(agent) => Ok(process_exit(agent.run(
+            &project,
+            session,
+            prompt.as_deref(),
+        )?)),
+        Action::Changes => Ok(process_exit(review::print(&project)?)),
+        Action::Inspect(agent) => {
+            let prompt = prompt
+                .as_deref()
+                .and_then(OsStr::to_str)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or("inspect requires a nonempty UTF-8 prompt after --")?;
+            println!(
+                "{}",
+                agent.inspect(&project, session, prompt, None)?.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::Propose(agent) => {
+            let paths = files
+                .iter()
+                .map(|path| {
+                    path.to_str()
+                        .ok_or("propose requires UTF-8 project-relative paths")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let request = prompt
+                .as_deref()
+                .and_then(OsStr::to_str)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or("propose requires a nonempty UTF-8 prompt after --")?;
+            println!(
+                "{}",
+                agent.propose(&project, session, &paths, request, None)?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::Ask => {
+            let prompt = prompt
+                .as_deref()
+                .and_then(OsStr::to_str)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or("ask requires a nonempty UTF-8 prompt after --")?;
+            let task = match &session {
+                Session::Resume(id) => id.to_str().ok_or("Invalid UTF-8 task ID")?,
+                _ => "",
+            };
+            println!("{}", local_agent::ask(&project, prompt, task)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::History => {
+            let search = prompt
+                .as_deref()
+                .unwrap_or_default()
+                .to_str()
+                .ok_or("Invalid UTF-8 search query")?;
+            println!("{}", memory::history(&project, search)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::SourceSearch => {
+            let query = prompt
+                .as_deref()
+                .and_then(OsStr::to_str)
+                .ok_or("source-search requires a UTF-8 query")?;
+            println!(
+                "{}",
+                project_search::search(
+                    &project,
+                    query,
+                    &std::sync::atomic::AtomicBool::new(false)
+                )?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::Reindex => {
+            println!(
+                "{}",
+                project_search::rebuild(&project, &std::sync::atomic::AtomicBool::new(false))?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::Pending => {
+            println!("{}", file_review::pending(&project)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::Preview => {
+            let path = prompt
+                .as_deref()
+                .and_then(OsStr::to_str)
+                .ok_or("preview requires a project-relative path after --")?;
+            println!("{}", file_review::preview(&project, path)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::Decide(decision) => {
+            let path = prompt
+                .as_deref()
+                .and_then(OsStr::to_str)
+                .ok_or("approve and revert require a project-relative path after --")?;
+            println!("{}", file_review::decide(&project, path, decision)?);
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn open_desktop(project: Option<PathBuf>) -> Result<ExitCode, String> {
+    desktop::run(project)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn project_directory(path: PathBuf) -> Result<PathBuf, String> {
+    let project = path
+        .canonicalize()
+        .map_err(|error| format!("cannot open project directory: {error}"))?;
+    if !project.is_dir() {
+        return Err(format!("not a project directory: {}", project.display()));
+    }
+    // Win32 accepts ordinary drive and UNC paths across more CLI tools.
+    #[cfg(windows)]
+    let project = windows_path(project);
+    Ok(project)
+}
+
+fn value(args: &mut impl Iterator<Item = OsString>, message: &str) -> Result<OsString, String> {
+    args.next()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| message.to_owned())
+}
+
+#[cfg(windows)]
+fn windows_path(path: PathBuf) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let wide: Vec<_> = path.as_os_str().encode_wide().collect();
+    let verbatim: Vec<_> = OsStr::new(r"\\?\").encode_wide().collect();
+    let unc: Vec<_> = OsStr::new(r"\\?\UNC\").encode_wide().collect();
+    if let Some(tail) = wide.strip_prefix(unc.as_slice()) {
+        let mut normal = vec![u16::from(b'\\'); 2];
+        normal.extend_from_slice(tail);
+        return OsString::from_wide(&normal).into();
+    }
+    if let Some(tail) = wide.strip_prefix(verbatim.as_slice())
+        && tail.get(1) == Some(&u16::from(b':'))
+    {
+        return OsString::from_wide(tail).into();
+    }
+    path
+}
+
+pub(crate) fn executable(name: &str, setting: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(setting) = setting
+        && let Some(path) = env::var_os(setting).map(PathBuf::from)
+    {
+        if path.is_absolute() && is_executable(&path) {
+            return Ok(path);
+        }
+        return Err(format!(
+            "{setting} must be an absolute path to the {name} executable"
+        ));
+    }
+
+    let filename = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    let path = env::var_os("PATH").unwrap_or_default();
+    let from_path = env::split_paths(&path)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(&filename))
+        .find(|candidate| is_executable(candidate));
+    from_path.ok_or_else(|| match setting {
+        Some(key) => format!("cannot find {filename}. Install it on PATH or set {key}."),
+        None => format!("cannot find {filename} on PATH."),
+    })
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    return path
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(any(unix, windows)))]
+    true
+}
+
+fn process_exit(status: ExitStatus) -> ExitCode {
+    let code = status.code().filter(|&code| code != 0 || status.success());
+    ExitCode::from(code.and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
+}

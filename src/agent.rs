@@ -1,0 +1,311 @@
+use crate::{agent_process, executable, file_review};
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+use std::process::{Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub enum Agent {
+    Codex,
+    Claude,
+    Local,
+}
+
+pub enum Session {
+    New,
+    Last,
+    Resume(OsString),
+}
+
+pub struct Inspection {
+    pub answer: String,
+    pub session: Option<String>,
+}
+
+impl Inspection {
+    pub fn display(&self) -> String {
+        match &self.session {
+            Some(id) => format!("Session: {id}\n\n{}", self.answer),
+            None => self.answer.clone(),
+        }
+    }
+}
+
+impl Agent {
+    pub(crate) fn executable(&self) -> Result<Command, String> {
+        let (name, setting) = match self {
+            Self::Codex | Self::Local => ("codex", "SIECODE_CODEX"),
+            Self::Claude => ("claude", "SIECODE_CLAUDE"),
+        };
+        Ok(Command::new(executable(name, Some(setting))?))
+    }
+
+    pub fn inspect(
+        self,
+        project: &Path,
+        session: Session,
+        prompt: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Inspection, String> {
+        if let Session::Resume(id) = &session
+            && (id.is_empty() || id.as_encoded_bytes().starts_with(b"-"))
+        {
+            return Err("Invalid agent session ID or name".into());
+        }
+        if prompt.len() > 32 * 1024 {
+            return Err("The inspection prompt exceeds 32 KiB".into());
+        }
+        let mut command = self.executable()?;
+        match self {
+            Self::Codex | Self::Local => {
+                command.args([
+                    "exec",
+                    "--sandbox",
+                    "read-only",
+                    "--json",
+                    "--skip-git-repo-check",
+                ]);
+                if matches!(self, Self::Local) {
+                    command.arg("--oss");
+                }
+                match session {
+                    Session::New => {}
+                    Session::Last => {
+                        command.args(["resume", "--last"]);
+                    }
+                    Session::Resume(id) => {
+                        command.arg("resume").arg(id);
+                    }
+                }
+                command.arg("-");
+            }
+            Self::Claude => {
+                command.args([
+                    "--print",
+                    "--output-format",
+                    "json",
+                    "--permission-mode",
+                    "plan",
+                    "--tools",
+                    "Read,Glob,Grep",
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    "{\"mcpServers\":{}}",
+                ]);
+                match session {
+                    Session::New => {}
+                    Session::Last => {
+                        command.arg("--continue");
+                    }
+                    Session::Resume(id) => {
+                        command.arg("--resume").arg(id);
+                    }
+                }
+            }
+        }
+        let (status, output) = agent_process::capture(command, project, prompt, cancel)?;
+        let text = String::from_utf8_lossy(&output);
+        if matches!(self, Self::Claude) {
+            let response: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|_| format!("Claude Code did not return a JSON result ({status})"))?;
+            let result = response["result"].as_str().unwrap_or_default();
+            if !status.success() || response["is_error"] == true {
+                return Err(format!("Claude Code failed ({status}): {result}"));
+            }
+            return Ok(Inspection {
+                answer: result.into(),
+                session: response["session_id"].as_str().map(str::to_owned),
+            });
+        }
+        let mut session_id = None;
+        let mut answers = Vec::new();
+        let mut errors = Vec::new();
+        for event in text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        {
+            match event["type"].as_str() {
+                Some("thread.started") => {
+                    session_id = event["thread_id"].as_str().map(str::to_owned)
+                }
+                Some("item.completed") if event["item"]["type"] == "agent_message" => {
+                    if let Some(answer) = event["item"]["text"].as_str() {
+                        answers.push(answer.to_owned());
+                    }
+                }
+                Some("turn.failed" | "error") => {
+                    if let Some(error) = event
+                        .pointer("/error/message")
+                        .or_else(|| event.get("message"))
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        errors.push(error.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !status.success() || answers.is_empty() {
+            return Err(format!(
+                "Codex returned no successful result ({status}): {}",
+                errors.join("\n")
+            ));
+        }
+        Ok(Inspection {
+            answer: answers.join("\n\n"),
+            session: session_id,
+        })
+    }
+
+    pub fn propose(
+        self,
+        project: &Path,
+        session: Session,
+        paths: &[&str],
+        request: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<String, String> {
+        if paths.is_empty() || paths.len() > 16 {
+            return Err("Choose between one and sixteen project files".into());
+        }
+        let mut snapshots = std::collections::BTreeMap::new();
+        for &path in paths {
+            if snapshots
+                .keys()
+                .any(|name: &&str| name.eq_ignore_ascii_case(path))
+            {
+                return Err(format!("File listed more than once: {path}"));
+            }
+            snapshots.insert(path, file_review::snapshot(project, path)?);
+        }
+        let target = serde_json::to_string(paths).map_err(|error| error.to_string())?;
+        let format = if paths.len() == 1 {
+            "Return a JSON object with a single key, \"content\", containing the complete replacement text."
+        } else {
+            "Return a JSON object with a \"files\" array of objects containing \"path\" and \"content\". Only use the listed paths. Include the complete replacement text for each changed file."
+        };
+        let prompt = format!(
+            "Inspect the project and prepare edits for these project-relative UTF-8 files: {target}.\n{format}\n\
+             The app will display your proposal for approval. Do not write files yourself.\n\nUser request:\n{request}"
+        );
+        let result = self.inspect(project, session, &prompt, cancel)?;
+        let raw = result.answer.trim();
+        let raw = raw
+            .strip_prefix("```json")
+            .and_then(|text| text.strip_suffix("```"))
+            .unwrap_or(raw)
+            .trim();
+        let payload: serde_json::Value = serde_json::from_str(raw)
+            .map_err(|error| format!("The agent did not return a valid file proposal: {error}"))?;
+        let mut proposals = Vec::new();
+        if paths.len() == 1 {
+            let path = paths[0];
+            let content = payload["content"]
+                .as_str()
+                .ok_or("Agent response omitted the proposal content")?;
+            proposals.push((path, content, Some(snapshots[path].as_str())));
+        } else {
+            let files = payload["files"]
+                .as_array()
+                .ok_or("Agent response omitted the files array")?;
+            if files.is_empty() || files.len() > paths.len() {
+                return Err("Invalid number of files in the agent proposal".into());
+            }
+            for file in files {
+                let path = file["path"]
+                    .as_str()
+                    .ok_or("Agent response omitted a file path")?;
+                let base = snapshots
+                    .get(path)
+                    .ok_or_else(|| format!("Agent proposed an unselected file: {path}"))?;
+                let content = file["content"]
+                    .as_str()
+                    .ok_or("Agent response omitted a replacement")?;
+                proposals.push((path, content, Some(base.as_str())));
+            }
+        }
+        if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            return Err("Agent request cancelled.".into());
+        }
+        let answer = file_review::propose_batch(project, &proposals)?;
+        Ok(Inspection {
+            answer,
+            session: result.session,
+        }
+        .display())
+    }
+
+    pub fn run(
+        self,
+        project: &Path,
+        session: Session,
+        prompt: Option<&OsStr>,
+    ) -> Result<ExitStatus, String> {
+        self.command(project, session, prompt)?
+            .status()
+            .map_err(|error| format!("could not start agent: {error}"))
+    }
+
+    #[cfg(windows)]
+    pub fn open_console(
+        self,
+        project: &Path,
+        session: Session,
+        prompt: Option<&OsStr>,
+    ) -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+        self.command(project, session, prompt)?
+            .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("Agentti ei käynnistynyt: {error}"))
+    }
+
+    fn command(
+        self,
+        project: &Path,
+        session: Session,
+        prompt: Option<&OsStr>,
+    ) -> Result<Command, String> {
+        if let Session::Resume(id) = &session
+            && (id.is_empty() || id.as_encoded_bytes().starts_with(b"-"))
+        {
+            return Err("Invalid agent session ID or name".into());
+        }
+        if matches!(self, Self::Codex | Self::Local)
+            && matches!(session, Session::Last)
+            && prompt.is_some()
+        {
+            return Err("use --resume ID to give Codex a follow-up prompt at launch".into());
+        }
+        let mut command = self.executable()?;
+        command.current_dir(project);
+        match (&self, session) {
+            (Self::Codex | Self::Local, Session::New) => {}
+            (Self::Codex | Self::Local, Session::Last) => {
+                command.args(["resume", "--last"]);
+            }
+            (Self::Codex | Self::Local, Session::Resume(id)) => {
+                command.arg("resume").arg(id);
+            }
+            (Self::Claude, session) => {
+                command.args(["--permission-mode", "default"]);
+                match session {
+                    Session::New => {}
+                    Session::Last => {
+                        command.arg("--continue");
+                    }
+                    Session::Resume(id) => {
+                        command.arg("--resume").arg(id);
+                    }
+                }
+            }
+        }
+        if matches!(self, Self::Local) {
+            command.arg("--oss");
+        }
+        if let Some(prompt) = prompt {
+            command.arg("--").arg(prompt);
+        }
+        Ok(command)
+    }
+}

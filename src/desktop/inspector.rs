@@ -1,0 +1,419 @@
+//! The right-hand side: pending changes, activity and raw output.
+use super::theme::{self, button, pixel};
+use super::{Workspace, chat};
+use crate::file_review::{self, Decision};
+use crate::processes::View;
+use eframe::egui::{
+    self, Color32, Rect, Sense, Stroke, Ui, pos2,
+    text::{LayoutJob, TextFormat},
+    vec2,
+};
+use std::collections::HashSet;
+
+pub struct Change {
+    pub path: String,
+    pub status: &'static str,
+    pub diff: String,
+}
+
+/// Pending files with their differences, read outside the UI thread.
+pub fn changes(project: &std::path::Path) -> Result<Vec<Change>, String> {
+    Ok(file_review::pending_files(project)?
+        .into_iter()
+        .map(|file| {
+            let mut diff = file_review::preview(project, &file.path).unwrap_or_else(|error| error);
+            if diff.len() > 100_000 {
+                diff.truncate(diff.floor_char_boundary(100_000));
+                diff.push_str("\n… difference shortened");
+            }
+            Change {
+                path: file.path,
+                status: file.status,
+                diff,
+            }
+        })
+        .collect())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Normal,
+    Warning,
+    Error,
+}
+
+pub struct Activity {
+    pub glyph: &'static str,
+    pub text: String,
+    pub time: String,
+    pub level: Level,
+}
+
+#[derive(Default)]
+pub struct Inspector {
+    changes_closed: bool,
+    activity_closed: bool,
+    /// The process whose output is shown instead of everything.
+    process: Option<u64>,
+    open: HashSet<String>,
+}
+
+impl Workspace {
+    pub(super) fn inspector(&mut self, ui: &mut Ui, rect: Rect) {
+        theme::short_rule(ui, rect.left(), rect.top());
+        let right = if rect.width() > 300.0 {
+            theme::GAP
+        } else {
+            theme::SECTION
+        };
+        let inner = Rect::from_min_max(
+            pos2(rect.left() + theme::INSET, rect.top()),
+            pos2(rect.right() - right, rect.bottom()),
+        );
+        let head = Rect::from_min_size(inner.min, vec2(inner.width(), 73.0));
+        let count = self.changes.len().to_string();
+        let view = &mut self.inspector;
+        heading(ui, head, "CHANGES", &count, &mut view.changes_closed);
+        let body = inner.bottom() - head.bottom();
+        let changes = match (view.changes_closed, view.activity_closed) {
+            (true, _) => 0.0,
+            (false, true) => body - 60.0,
+            (false, false) => body / 2.0,
+        };
+        let split = head.bottom() + changes;
+        if changes > 0.0 {
+            let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
+            self.change_list(ui, rect);
+        }
+        theme::rule(ui, inner, split, theme::EDGE);
+        let head = Rect::from_min_size(pos2(inner.left(), split + 1.0), vec2(inner.width(), 59.0));
+        let closed = &mut self.inspector.activity_closed;
+        heading(ui, head, "ACTIVITY", "", closed);
+        if *closed {
+            return;
+        }
+        let terminal = ((inner.bottom() - split) * 0.4).max(105.0);
+        let top = (inner.bottom() - terminal).max(head.bottom());
+        let list = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), top));
+        self.activity_list(ui, list);
+        let output = Rect::from_min_max(pos2(inner.left(), top), inner.right_bottom());
+        self.output(ui, output);
+    }
+
+    fn change_list(&mut self, ui: &mut Ui, rect: Rect) {
+        let mut decision = None;
+        let idle = self.work.is_none();
+        let mut ui = theme::area(ui, rect, "changes", theme::column());
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        ui.horizontal_wrapped(|ui| {
+            let ready = idle && !self.changes.is_empty();
+            for (label, choice) in [
+                ("APPROVE ALL", Decision::Approve),
+                ("REJECT ALL", Decision::Revert),
+            ] {
+                if button(label)
+                    .size(18.0)
+                    .height(28.0)
+                    .primary(choice == Decision::Approve)
+                    .enabled(ready)
+                    .clicked(ui)
+                {
+                    let paths = self.changes.iter().map(|change| change.path.clone());
+                    decision = Some((paths.collect::<Vec<_>>(), choice));
+                }
+            }
+        });
+        ui.add_space(5.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(&mut ui, |ui| {
+                if self.changes.is_empty() {
+                    ui.add_space(13.0);
+                    let text = "No pending changes. Agent edits are live.";
+                    ui.add(egui::Label::new(pixel(text, 19.0).color(theme::NOTICE)).wrap());
+                }
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                for change in &self.changes {
+                    ui.push_id(&change.path, |ui| {
+                        if let Some(choice) = change_row(ui, change, idle) {
+                            decision = Some((vec![change.path.clone()], choice));
+                        }
+                        let open = self.inspector.open.contains(&change.path);
+                        if review_toggle(ui, open) {
+                            if open {
+                                self.inspector.open.remove(&change.path);
+                            } else {
+                                self.inspector.open.insert(change.path.clone());
+                            }
+                        }
+                        if open {
+                            ui.add_space(10.0);
+                            diff(ui, &change.diff);
+                        }
+                        ui.add_space(12.0);
+                        let size = vec2(ui.available_width(), theme::LINE);
+                        let (line, _) = ui.allocate_exact_size(size, Sense::hover());
+                        ui.painter().rect_filled(line, 0.0, theme::SLATE);
+                    });
+                }
+            });
+        if let Some((paths, choice)) = decision {
+            if choice == Decision::Revert {
+                self.confirm = Some(paths);
+            } else {
+                self.decide(ui.ctx(), paths, choice);
+            }
+        }
+    }
+
+    fn activity_list(&self, ui: &mut Ui, rect: Rect) {
+        let mut ui = theme::area(ui, rect, "activity", theme::column());
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(&mut ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                ui.add_space(3.0);
+                for entry in self.activity.iter().rev().take(70) {
+                    activity_row(ui, entry);
+                }
+            });
+    }
+
+    fn output(&mut self, ui: &mut Ui, rect: Rect) {
+        theme::rule(ui, rect, rect.top(), theme::EDGE);
+        let start = rect.min + vec2(0.0, theme::LINE);
+        let head = Rect::from_min_size(start, vec2(rect.width(), 29.0));
+        theme::text_at(
+            ui.painter(),
+            head.left_center(),
+            ">_  MODEL SERVER / COMMAND OUTPUT",
+            16.0,
+            Color32::from_rgb(169, 176, 185),
+        );
+        theme::rule(ui, head, head.bottom() - theme::LINE, theme::SLATE);
+        let mut body = Rect::from_min_max(head.left_bottom() + vec2(0.0, 7.0), rect.max);
+        let processes = self.processes.views(&self.session);
+        let mut shown = None;
+        if !processes.is_empty() {
+            let row = Rect::from_min_size(body.min, vec2(body.width(), 30.0));
+            body.min.y = row.bottom() + 7.0;
+            shown = self.process_row(ui, row, &processes);
+            if processes.iter().any(|process| process.running) {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
+        let mut ui = theme::area(ui, body, "output", theme::column());
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(&mut ui, |ui| {
+                let color = Color32::from_rgb(164, 176, 173);
+                if let Some(process) = shown {
+                    chat::output(ui, process.output.trim_end(), color);
+                    return;
+                }
+                if self.server_output.is_empty() && self.command_output.is_empty() {
+                    let text = "No output yet. Model server logs appear here when running.";
+                    chat::output(ui, text, color);
+                }
+                for text in [&self.server_output, &self.command_output] {
+                    if !text.is_empty() {
+                        chat::output(ui, text.trim_end(), color);
+                    }
+                }
+            });
+    }
+}
+
+impl Workspace {
+    /// Choose whose output is shown, and stop a running process.
+    fn process_row<'a>(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        processes: &'a [View],
+    ) -> Option<&'a View> {
+        let mut row = theme::area(ui, rect, "process", theme::row_right());
+        row.spacing_mut().item_spacing.x = 8.0;
+        let chosen = self.inspector.process;
+        let shown = processes.iter().find(|process| Some(process.id) == chosen);
+        let running = shown.is_some_and(|process| process.running);
+        if button("Stop")
+            .size(16.0)
+            .height(28.0)
+            .enabled(running)
+            .clicked(&mut row)
+            && let Some(process) = shown
+        {
+            let _ = self.processes.stop(&self.session, process.id);
+        }
+        let size = vec2(row.available_width(), 28.0);
+        let (select, response, color) = theme::framed(&mut row, size, true, "Process output");
+        let label = shown.map_or("Model server / all commands", |process| &process.label);
+        let galley = theme::single_line(row.painter(), label, 16.0, color, select.width() - 34.0);
+        let top = select.center().y - galley.size().y / 2.0;
+        row.painter()
+            .galley(pos2(select.left() + 8.0, top), galley, color);
+        theme::chevron(&row, select, color);
+        let popup = row.make_persistent_id("process-popup");
+        if response.clicked() {
+            row.memory_mut(|memory| memory.toggle_popup(popup));
+        }
+        egui::popup_below_widget(
+            &row,
+            popup,
+            &response,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if theme::option(ui, "Model server / all commands", shown.is_none()) {
+                    self.inspector.process = None;
+                }
+                for process in processes {
+                    if theme::option(ui, &process.label, Some(process.id) == chosen) {
+                        self.inspector.process = Some(process.id);
+                    }
+                }
+            },
+        );
+        shown
+    }
+}
+
+fn heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, closed: &mut bool) {
+    let at = rect.left_center() + vec2(0.0, 1.0);
+    let text = theme::text_at(ui.painter(), at, title, 27.0, theme::TEXT);
+    let at = text.right_center() + vec2(10.0, -1.0);
+    theme::text_at(ui.painter(), at, count, 19.0, theme::MUTED);
+    let mut corner = theme::area(ui, rect, title, theme::row_right());
+    let (mark, hint) = if *closed {
+        ("+", "Expand")
+    } else {
+        ("-", "Collapse")
+    };
+    if theme::text_button(&mut corner, mark, 26.0, true, hint).clicked() {
+        *closed = !*closed;
+    }
+}
+
+fn activity_row(ui: &mut Ui, entry: &Activity) {
+    let width = ui.available_width();
+    let color = match entry.level {
+        Level::Normal => theme::DETAIL,
+        Level::Warning => theme::WARNING,
+        Level::Error => theme::ERROR,
+    };
+    let font = theme::font(16.0);
+    let galley = ui
+        .painter()
+        .layout(entry.text.clone(), font.clone(), color, width - 100.0);
+    let size = vec2(width, galley.size().y.max(16.0) + 24.0);
+    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+    let top = row.top() + 11.0;
+    let painter = ui.painter();
+    painter.text(
+        pos2(row.left() + 4.0, top),
+        egui::Align2::LEFT_TOP,
+        entry.glyph,
+        font.clone(),
+        Color32::from_rgb(111, 139, 131),
+    );
+    painter.galley(pos2(row.left() + 29.0, top), galley, color);
+    painter.text(
+        pos2(row.right() - 4.0, top),
+        egui::Align2::RIGHT_TOP,
+        &entry.time,
+        font,
+        Color32::from_rgb(98, 106, 115),
+    );
+    theme::rule(ui, row, row.bottom() - theme::LINE, theme::RULE);
+}
+
+fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
+    let mut decision = None;
+    ui.add_space(10.0);
+    let kind = match change.status {
+        "conflict" => "external change",
+        "proposed" => "proposed",
+        _ => "modified",
+    };
+    let text = format!("{}  ·  {kind}", change.path);
+    let color = Color32::from_rgb(208, 214, 219);
+    let width = ui.available_width();
+    let galley = ui.painter().layout(
+        text,
+        theme::font(16.0),
+        color,
+        if width < 250.0 { width } else { width - 163.0 },
+    );
+    // A narrow inspector puts the buttons below the name.
+    let stacked = width < 250.0;
+    let height = if stacked {
+        galley.size().y + 35.0
+    } else {
+        galley.size().y.max(32.0)
+    };
+    let (mut row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let mut top = row.center().y - galley.size().y / 2.0;
+    if stacked {
+        top = row.top();
+        row = Rect::from_min_max(pos2(row.left(), row.bottom() - 31.0), row.max);
+    }
+    ui.painter().galley(pos2(row.left(), top), galley, color);
+    let mut buttons = theme::area(ui, row, "decide", theme::row_right());
+    buttons.spacing_mut().item_spacing.x = 8.0;
+    if button("Revert")
+        .height(29.0)
+        .enabled(idle && change.status != "conflict")
+        .clicked(&mut buttons)
+    {
+        decision = Some(Decision::Revert);
+    }
+    if button("Approve")
+        .height(29.0)
+        .primary(true)
+        .enabled(idle)
+        .clicked(&mut buttons)
+    {
+        decision = Some(Decision::Approve);
+    }
+    decision
+}
+
+fn review_toggle(ui: &mut Ui, open: bool) -> bool {
+    let text = if open { "v Hide diff" } else { "> Review diff" };
+    ui.add(egui::Label::new(pixel(text, 16.0).color(theme::MUTED)).sense(Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+fn diff(ui: &mut Ui, text: &str) {
+    let mut job = LayoutJob::default();
+    for line in text.split_inclusive('\n') {
+        let color = match line.as_bytes() {
+            [b'+', b'+', b'+', ..] | [b'-', b'-', b'-', ..] => theme::NOTICE,
+            [b'+', ..] => theme::GOOD,
+            [b'-', ..] => theme::ERROR,
+            _ => Color32::from_rgb(165, 182, 174),
+        };
+        let format = TextFormat {
+            line_height: Some(22.0),
+            ..TextFormat::simple(theme::font(16.0), color)
+        };
+        job.append(line, 0.0, format);
+    }
+    egui::Frame::new()
+        .fill(theme::DIFF)
+        .stroke(Stroke::new(theme::LINE, theme::SLATE))
+        .inner_margin(10)
+        .show(ui, |ui| {
+            egui::ScrollArea::both()
+                .max_height(300.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(job).selectable(true).extend());
+                    ui.add_space(8.0);
+                });
+        });
+}

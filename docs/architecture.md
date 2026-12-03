@@ -1,0 +1,33 @@
+# Arkkitehtuuri
+
+## Nykyinen Rust-koodi
+
+| Vastuu | Omistaja |
+| --- | --- |
+| Komentorivin jäsennys, projektipolku ja ohjelmien haku | [src/main.rs](../src/main.rs) |
+| Ikkunan tila, taustasäikeiden tapahtumat, lupapyyntöjen välitys ja mallipalvelimen käynnistys | [src/desktop.rs](../src/desktop.rs) |
+| Ikkunan piirto: keskustelu, viestikenttä, muutokset ja tapahtumat, kehys, asetukset sekä yhteiset värit ja painikkeet | [chat](../src/desktop/chat.rs) · [composer](../src/desktop/composer.rs) · [inspector](../src/desktop/inspector.rs) · [shell](../src/desktop/shell.rs) · [settings](../src/desktop/settings.rs) · [theme](../src/desktop/theme.rs) |
+| Paikallisagentin työkalut, luvat ja mallisilmukka | [src/local_agent.rs](../src/local_agent.rs) |
+| Paikallisagentin pysyvä työmuisti, arkisto ja kontekstin tiivistys | [src/journal.rs](../src/journal.rs) |
+| llama-server-yhteys, suoratoisto ja työkalukutsujen kokoaminen | [src/local_model.rs](../src/local_model.rs) |
+| Mallin asetukset ja prototyypin asetusten tuonti | [src/model_settings.rs](../src/model_settings.rs) |
+| Lähdekoodin listaus, sivutettu luku, rakenne ja tekstihaku agentille | [src/source_tools.rs](../src/source_tools.rs) |
+| Projektin tekstihakuindeksi | [src/project_search.rs](../src/project_search.rs) |
+| Projektitiedostojen rajaus, välittömät muokkaukset varmuuskopioineen, hyväksyntä ja palautus | [src/file_review.rs](../src/file_review.rs) |
+| Komennon ajo, tulosteen keruu, aikaraja ja lapsiprosessien rajaus | [src/agent_process.rs](../src/agent_process.rs) |
+| Keskustelun pitkäkestoiset prosessit, esimerkiksi kehityspalvelin | [src/processes.rs](../src/processes.rs) |
+| Codexin ja Claude Coden protokollat ikkunassa | [src/agent_bridge.rs](../src/agent_bridge.rs) |
+| Codexin ja Claude Coden terminaalikäynnistys ja istuntoargumentit | [src/agent.rs](../src/agent.rs) |
+| Keskusteluluettelo, tietokantayhteys ja vanhan SIEForge-arkiston luku | [src/memory.rs](../src/memory.rs) |
+| Komentorivin Git-tarkastelu | [src/review.rs](../src/review.rs) |
+
+## Vastuut Rust-siirrossa
+
+Työpöytäikkuna piirtää prototyypin kolmen paneelin rakenteen eframella ja Glow-renderöinnillä. Logo ja maskotti ovat kansiossa `assets` prototyypin SVG-tiedostojen kopioina. [VT323-fontti](../assets/VT323-Regular.ttf) on mukana [OFL-lisenssillä](../assets/VT323-OFL.txt). Windowsin kansiovalitsin käyttää järjestelmän omaa valintaikkunaa.
+
+- **Käyttöliittymä** esittää projektin ja keskustelun tilan. Se välittää käyttäjän toimet sovelluksen komentopolulle ja käyttää samaa polkua riippumatta valitusta agentista.
+- **Projektin käsittely** omistaa polkujen rajauksen, tiedosto-operaatiot ja muutosten tarkistuksen sekä palautuksen. Projektin tilaa muuttavat toiminnot käyttävät samaa omistajaa kaikista käyttöliittymän näkymistä.
+- **Keskustelu ja SIE-muisti** omistavat haun, tallennetut viestit, havainnot ja kontekstin tiivistyksen. Tallenna alkuperäisen aineiston viite, kun aktiivinen konteksti tiivistyy.
+- **Agentti-integraatiot** sovittavat Codexin, Claude Coden ja paikallisen mallin tapahtumat sovelluksen käyttötapauksiin. Pidä palvelukohtaiset protokollat niiden omissa sovittimissa. Yhdistä vain merkitykseltään yhtenevät tapahtumat. Säilytä agenttikohtaiset istuntotunnisteet ja lupapyyntöjen merkitys.
+
+Päivitä yllä oleva omistajuustaulukko oikeilla poluilla sitä mukaa, kun vastuut siirtyvät Rustiin. Pidä esityksen, tallennuksen ja agentin riippuvuudet yksisuuntaisina. Tee siirrettävän toiminnon virhe- ja keskeytyspolku näkyväksi kutsujalle.
