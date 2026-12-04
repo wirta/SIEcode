@@ -31,7 +31,7 @@ Vanha JSON-protokolla, vaihtoehtoiset moottoritilat ja upotusvektorit jätettiin
 - Lupapäätöksestä jää keskusteluun yksi rivi. Tulostealue näkyy vasta, kun tulostetta tai prosesseja on.
 - Ikkunalla on oma otsikkopalkki Windowsin palkin sijaan. Ikkunaa siirretään yläreunan tyhjästä alueesta ja sen kokoa muutetaan reunoista.
 - Muutokset ja tapahtumat ovat aluksi pienennettyinä. Otsikon laskuri kertoo rivien määrän.
-- `run` hyväksyy yksirivisen komennon lisäksi monirivisen PowerShell-skriptin, joka näkyy lupapyynnössä kokonaan.
+- `run` hyväksyy yksirivisen komennon lisäksi monirivisen PowerShell-skriptin, joka näkyy lupapyynnössä kokonaan. Yksirivisen komennon voi sallia keskustelun ajaksi. Skriptit ja pitkäkestoiset prosessit kysyvät luvan joka kerta.
 - Codexin ja Claude Coden pyyntö katkeaa vasta, kun agentti on ollut hiljaa 15 minuuttia. Luvan odotusta ei lasketa.
 - Uusi tiedosto säilyttää mallin antamat rivinvaihdot.
 

@@ -276,14 +276,14 @@ impl Settings {
 
     fn permissions(&mut self, ui: &mut Ui, available: &Available) -> Option<Action> {
         title(ui, "PERMISSIONS");
-        check(
-            ui,
-            &mut self.model.commands,
-            "Ask before every host command",
-        );
+        check(ui, &mut self.model.commands, "Ask before host commands");
         notice(
             ui,
             "When off, commands are blocked. This returns to off whenever SIECode restarts.",
+        );
+        notice(
+            ui,
+            "A command allowed in a conversation repeats there without asking until SIECode closes or this is turned off. It runs the project's current files, including the agent's edits.",
         );
         notice(
             ui,

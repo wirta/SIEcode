@@ -130,8 +130,9 @@ struct Work {
     control: Arc<Control>,
 }
 
-/// Reads outside the project that the user allowed for a conversation until exit.
-type Grants = Arc<Mutex<HashSet<(String, String, String)>>>;
+/// Exact commands and outside reads that the user allowed for one conversation until exit:
+/// the project, the conversation, and the title and details of the request.
+type Grants = Arc<Mutex<HashSet<(PathBuf, String, String, String)>>>;
 
 #[derive(Default)]
 struct Live {
@@ -616,6 +617,7 @@ impl Workspace {
                     report: &|progress| report(project, emit, progress),
                     approval: &|request| {
                         let grant = (
+                            project.to_path_buf(),
                             session.clone(),
                             request.title.to_owned(),
                             request.details.to_owned(),
@@ -910,7 +912,7 @@ impl Workspace {
     fn answer(&mut self, decision: Permission) {
         let outcome = match decision {
             Permission::Once => "ALLOWED ONCE",
-            Permission::Thread => "ALLOWED FOR THREAD",
+            Permission::Thread => "ALLOWED IN CONVERSATION",
             Permission::Deny => "DENIED",
         };
         if let Some(approval) = self.settle_approval(outcome) {
@@ -1001,7 +1003,12 @@ impl Workspace {
             stop: idle && self.server.is_some(),
         };
         let open = &mut self.settings_open;
-        match self.preferences.draw(ctx, open, left, &available) {
+        let commands = self.preferences.model.commands;
+        let action = self.preferences.draw(ctx, open, left, &available);
+        if commands && !self.preferences.model.commands {
+            self.grants.lock().expect("grants lock").clear();
+        }
+        match action {
             Some(Action::Save) => match self.preferences.model.save() {
                 Ok(()) => self.toast("Settings saved"),
                 Err(error) => self.fail(error),

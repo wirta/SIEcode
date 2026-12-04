@@ -653,27 +653,28 @@ fn execute(
         }
         "write" => file_review::write(project, &path()?, required("content")),
         "run" => {
-            let (process, command, title) = match (text("command"), text("script")) {
+            let (process, command, title, reusable) = match (text("command"), text("script")) {
                 (Some(command), None) => {
                     let command = checked_command(command)?;
                     (
                         agent_process::shell(command),
                         command.to_owned(),
                         "Run command".to_owned(),
+                        true,
                     )
                 }
                 (None, Some(script)) => {
                     let script = checked_script(script)?;
                     // The count tells when the request continues below the visible part.
                     let title = format!("Run script, {} lines", script.lines().count());
-                    (agent_process::script(&script), script, title)
+                    (agent_process::script(&script), script, title, false)
                 }
                 _ => return Err("Supply exactly one of command or script".into()),
             };
             if !run.settings.commands {
                 return Err("Terminal disabled in settings".into());
             }
-            approve(run, &title, &command, false)?;
+            approve(run, &title, &command, reusable)?;
             let timeout = number("timeout").unwrap_or(60).clamp(3, 600) as u64;
             agent_process::run_command(
                 project,
@@ -1061,6 +1062,8 @@ mod tests {
         result: Result<String, String>,
         requests: Vec<Value>,
         approvals: Vec<String>,
+        /// Whether each request could be allowed for the whole conversation.
+        reusable: Vec<bool>,
     }
 
     fn task(
@@ -1074,6 +1077,7 @@ mod tests {
         model.settings.commands = commands;
         model.settings.projector = "vision.gguf".into();
         let approvals = RefCell::new(Vec::new());
+        let reusable = RefCell::new(Vec::new());
         let result = run(
             project,
             (!prompt.is_empty()).then_some(prompt),
@@ -1090,6 +1094,7 @@ mod tests {
                 report: &|_| {},
                 approval: &|request| {
                     approvals.borrow_mut().push(request.details.to_owned());
+                    reusable.borrow_mut().push(request.reusable);
                     if allow {
                         Permission::Once
                     } else {
@@ -1102,6 +1107,7 @@ mod tests {
             result,
             requests: model.server.join().unwrap(),
             approvals: approvals.into_inner(),
+            reusable: reusable.into_inner(),
         }
     }
 
@@ -1206,6 +1212,7 @@ mod tests {
         let denied = task(&project, "Run it", script(), true, false);
         assert!(reply(&denied).contains("denied"));
         assert_eq!(denied.approvals, ["echo made> made.txt"]);
+        assert_eq!(denied.reusable, [true]);
         assert!(!made.exists());
         let allowed = task(&project, "Run it", script(), true, true);
         assert!(reply(&allowed).contains("\"exit_code\":0"));
@@ -1220,6 +1227,7 @@ mod tests {
             let outcome = task(&project, "Run it", replies, true, allow);
             let messages = outcome.requests[1]["messages"].as_array().unwrap();
             let reply = messages.last().unwrap()["content"].as_str().unwrap();
+            assert!(!outcome.reusable.contains(&true));
             (reply.to_owned(), outcome.approvals)
         };
         let script = "mkdir one\r\nmkdir two";
@@ -1259,7 +1267,7 @@ mod tests {
         assert_eq!(denied.approvals.len(), 1);
         assert!(result(&denied, 1).contains("denied"));
         let allowed = task(&project, "Serve", script(), true, true);
-        assert_eq!(allowed.approvals.len(), 1);
+        assert_eq!(allowed.reusable, [false]);
         assert!(result(&allowed, 2).contains("ready"));
     }
 

@@ -339,8 +339,12 @@ impl Workspace {
                     if button("Allow once").fill(theme::PRIMARY).clicked(ui) {
                         decision = Some(Permission::Once);
                     }
-                    if approval.reusable && button("Allow thread").clicked(ui) {
-                        decision = Some(Permission::Thread);
+                    if approval.reusable {
+                        let hint = "Do not ask again about exactly this request in this conversation, until SIECode closes";
+                        let allow = button("Allow in conversation").show(ui);
+                        if allow.on_hover_text(hint).clicked() {
+                            decision = Some(Permission::Thread);
+                        }
                     }
                     if button("Deny").clicked(ui) {
                         decision = Some(Permission::Deny);
