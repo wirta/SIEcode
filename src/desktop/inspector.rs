@@ -119,8 +119,8 @@ impl Workspace {
             ] {
                 if button(label)
                     .icon(icon)
-                    .size(18.0)
-                    .height(28.0)
+                    .size(DECISION_TEXT)
+                    .height(DECISION_HEIGHT)
                     .fill(fill)
                     .enabled(ready)
                     .clicked(ui)
@@ -131,9 +131,11 @@ impl Workspace {
             }
         });
         ui.add_space(5.0);
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(&mut ui, |ui| {
+        theme::scroll(
+            &mut ui,
+            "changes",
+            egui::ScrollArea::vertical().auto_shrink([false, false]),
+            |ui| {
                 if self.changes.is_empty() {
                     ui.add_space(13.0);
                     let text = "No pending changes. Agent edits are live.";
@@ -163,7 +165,8 @@ impl Workspace {
                         ui.painter().rect_filled(line, 0.0, theme::SLATE);
                     });
                 }
-            });
+            },
+        );
         if let Some((paths, choice)) = decision {
             if choice == Decision::Revert {
                 self.confirm = Some(paths);
@@ -175,15 +178,18 @@ impl Workspace {
 
     fn activity_list(&self, ui: &mut Ui, rect: Rect) {
         let mut ui = theme::area(ui, rect, "activity", theme::column());
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(&mut ui, |ui| {
+        theme::scroll(
+            &mut ui,
+            "activity",
+            egui::ScrollArea::vertical().auto_shrink([false, false]),
+            |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 ui.add_space(3.0);
                 for entry in self.activity.iter().rev().take(70) {
                     activity_row(ui, entry);
                 }
-            });
+            },
+        );
     }
 
     fn output(&mut self, ui: &mut Ui, rect: Rect, processes: &[View]) {
@@ -207,10 +213,13 @@ impl Workspace {
             }
         }
         let mut ui = theme::area(ui, body, "output", theme::column());
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .stick_to_bottom(true)
-            .show(&mut ui, |ui| {
+        theme::scroll(
+            &mut ui,
+            "output",
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .stick_to_bottom(true),
+            |ui| {
                 let color = theme::DETAIL;
                 if let Some(process) = shown {
                     chat::output(ui, process.output.trim_end(), color);
@@ -221,7 +230,8 @@ impl Workspace {
                         chat::output(ui, text.trim_end(), color);
                     }
                 }
-            });
+            },
+        );
     }
 }
 
@@ -340,6 +350,10 @@ fn activity_row(ui: &mut Ui, entry: &Activity) {
     theme::rule(ui, row, row.bottom() - theme::LINE, theme::RULE);
 }
 
+/// The approve and reject buttons, for one file and for all of them.
+const DECISION_TEXT: f32 = 16.0;
+const DECISION_HEIGHT: f32 = 26.0;
+
 fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
     let mut decision = None;
     ui.add_space(10.0);
@@ -355,7 +369,7 @@ fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
         text,
         theme::font(16.0),
         color,
-        if width < 250.0 { width } else { width - 163.0 },
+        if width < 250.0 { width } else { width - 147.0 },
     );
     // A narrow inspector puts the buttons below the name.
     let stacked = width < 250.0;
@@ -374,7 +388,8 @@ fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
     let mut buttons = theme::area(ui, row, "decide", theme::row_right());
     buttons.spacing_mut().item_spacing.x = 8.0;
     if button("Revert")
-        .height(29.0)
+        .size(DECISION_TEXT)
+        .height(DECISION_HEIGHT)
         .fill(theme::ACCENT)
         .enabled(idle && change.status != "conflict")
         .clicked(&mut buttons)
@@ -382,7 +397,8 @@ fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
         decision = Some(Decision::Revert);
     }
     if button("Approve")
-        .height(29.0)
+        .size(DECISION_TEXT)
+        .height(DECISION_HEIGHT)
         .fill(theme::ACCEPT)
         .enabled(idle)
         .clicked(&mut buttons)
@@ -419,12 +435,17 @@ fn diff(ui: &mut Ui, text: &str) {
         .stroke(Stroke::new(theme::LINE, theme::SLATE))
         .inner_margin(10)
         .show(ui, |ui| {
-            egui::ScrollArea::both()
-                .max_height(300.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
+            theme::scroll(
+                ui,
+                "diff",
+                egui::ScrollArea::both()
+                    .max_height(300.0)
+                    .min_scrolled_height(300.0)
+                    .auto_shrink([false, true]),
+                |ui| {
                     ui.add(egui::Label::new(job).selectable(true).extend());
                     ui.add_space(8.0);
-                });
+                },
+            );
         });
 }

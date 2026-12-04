@@ -222,13 +222,15 @@ fn block(ui: &mut Ui, margin: i8, add: impl FnOnce(&mut Ui)) {
 
 pub fn markdown(ui: &mut Ui, text: &str) {
     let mut lines = text.lines();
+    let mut blocks = 0;
     while let Some(line) = lines.next() {
         if line.trim_start().starts_with("```") {
             let code: Vec<_> = lines
                 .by_ref()
                 .take_while(|line| !line.trim_start().starts_with("```"))
                 .collect();
-            code_block(ui, &code.join("\n"));
+            code_block(ui, blocks, &code.join("\n"));
+            blocks += 1;
         } else if let Some((hashes, heading)) = line.split_once(' ')
             && (1..=6).contains(&hashes.len())
             && hashes.bytes().all(|byte| byte == b'#')
@@ -286,18 +288,24 @@ fn inline(ui: &mut Ui, mut input: &str, indent: f32, color: Color32) {
     ui.add(egui::Label::new(job).wrap().selectable(true));
 }
 
-fn code_block(ui: &mut Ui, code: &str) {
+/// The index tells the blocks of one message apart, so each scrolls by itself.
+fn code_block(ui: &mut Ui, index: usize, code: &str) {
     ui.add_space(6.0);
     block(ui, 12, |ui| {
         let top = ui.cursor().min;
         let width = ui.available_width();
-        egui::ScrollArea::both()
-            .max_height(416.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
+        theme::scroll(
+            ui,
+            ("code", index),
+            egui::ScrollArea::both()
+                .max_height(416.0)
+                .min_scrolled_height(416.0)
+                .auto_shrink([false, true]),
+            |ui| {
                 ui.add(egui::Label::new(highlight(code)).selectable(true).extend());
                 ui.add_space(8.0);
-            });
+            },
+        );
         let size = vec2(54.0, 34.0);
         let rect =
             egui::Rect::from_min_size(egui::pos2(top.x + width - size.x - 3.0, top.y + 3.0), size);

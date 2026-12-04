@@ -42,9 +42,11 @@ impl Workspace {
         );
         let mut ui = theme::area(ui, list, "threads", theme::column());
         let mut selected = None;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(&mut ui, |ui| {
+        theme::scroll(
+            &mut ui,
+            "conversations",
+            egui::ScrollArea::vertical().auto_shrink([false, false]),
+            |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 for (index, session) in self.sessions.iter().enumerate() {
                     let active =
@@ -54,7 +56,8 @@ impl Workspace {
                         selected = Some(index);
                     }
                 }
-            });
+            },
+        );
         if let Some(index) = selected {
             let session = &self.sessions[index];
             self.provider = Provider::from_key(&session.provider);
@@ -215,16 +218,25 @@ impl Workspace {
     }
 
     fn chat(&mut self, ui: &mut Ui, rect: Rect) {
-        let mut ui = theme::area(ui, rect, "chat", theme::column());
         if self.messages.is_empty() && self.live.text.is_empty() {
+            let mut ui = theme::area(ui, rect, "chat", theme::column());
             self.hero(&mut ui, rect);
             return;
         }
+        // The scroll bar is as wide as the inspector's divider and continues it downwards.
+        let divider = if self.inspector_hidden {
+            0.0
+        } else {
+            theme::LINE
+        };
+        let outer = Rect::from_min_max(rect.min, rect.max + vec2(divider, 0.0));
+        let mut ui = theme::area(ui, outer, "chat", theme::column());
         let mut earlier = false;
         let width = rect.width() - 46.0;
         let margin = egui::Margin {
             left: 23,
-            right: 23,
+            // The scroll bar takes the rest of the same margin.
+            right: 23 - theme::SCROLL_WIDTH + divider as i8,
             top: 16,
             bottom: 20,
         };
@@ -241,11 +253,13 @@ impl Workspace {
                 .started
                 .map_or(0, |started| started.elapsed().as_secs()),
         });
-        egui::ScrollArea::vertical()
-            .id_salt(&self.session)
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show(&mut ui, |ui| {
+        theme::scroll(
+            &mut ui,
+            &self.session,
+            egui::ScrollArea::vertical()
+                .stick_to_bottom(true)
+                .auto_shrink([false, false]),
+            |ui| {
                 egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                     ui.set_width(width);
                     if self.earlier.is_some() {
@@ -256,7 +270,8 @@ impl Workspace {
                     }
                     chat::messages(ui, agent, &mut self.messages, live);
                 });
-            });
+            },
+        );
         if earlier {
             self.load_earlier(ui.ctx());
         }
@@ -309,12 +324,15 @@ impl Workspace {
                 ui.spacing_mut().item_spacing = vec2(7.0, 9.0);
                 ui.label(pixel("Waiting for your permission", 19.0).color(theme::WARNING));
                 ui.label(pixel(&approval.title, 19.0).color(theme::NOTICE));
-                egui::ScrollArea::vertical()
-                    .max_height((limit - 190.0).max(40.0))
-                    .show(ui, |ui| {
+                theme::scroll(
+                    ui,
+                    "approval",
+                    egui::ScrollArea::vertical().max_height((limit - 190.0).max(40.0)),
+                    |ui| {
                         let details = pixel(&approval.details, 19.0);
                         ui.add(egui::Label::new(details).selectable(true).wrap());
-                    });
+                    },
+                );
                 ui.horizontal_wrapped(|ui| {
                     if button("Allow once").fill(theme::PRIMARY).clicked(ui) {
                         decision = Some(Permission::Once);
@@ -481,7 +499,7 @@ fn conversation(ui: &mut Ui, title: &str, provider: &str, active: bool, idle: bo
     let (row, response) = ui.allocate_exact_size(size, sense);
     let pointed = response.hovered() && idle || response.has_focus();
     let (prefix, color) = match (active, pointed) {
-        (true, _) => (">_ ", theme::TEXT),
+        (true, _) => (">_ ", theme::BODY),
         (false, true) => ("", theme::DETAIL),
         (false, false) => ("", theme::MUTED),
     };

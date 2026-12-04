@@ -29,7 +29,7 @@ cargo build --release --locked
 
 `changes` näyttää Git-tilan ja diffit sekä indeksissä olevista että työpuun muutoksista. Seurannan ulkopuoliset tiedostot näkyvät nimellä.
 
-Windowsissa sovellus avaa työpöytäikkunan myös ilman komentoriviargumentteja. Valitse projekti yläreunan **CHANGE**-painikkeesta tai käynnistä komennolla `siecode gui --project POLKU`. Valitse malli tai agentti alareunasta, kirjoita viesti ja lähetä se nuolella tai Ctrl+Enterillä.
+Windowsissa sovellus avaa työpöytäikkunan myös ilman komentoriviargumentteja. Valitse projekti yläreunan **CHANGE**-painikkeesta tai käynnistä komennolla `siecode gui --project POLKU`. Valitse malli tai agentti alareunasta, kirjoita viesti ja lähetä se nuolella tai Ctrl+Enterillä. F11 vaihtaa koko näytön tilaan ja takaisin.
 
 ### Paikallinen malli
 

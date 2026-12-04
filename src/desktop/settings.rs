@@ -74,10 +74,11 @@ impl Settings {
                     inner.max - vec2(6.0, 0.0),
                 );
                 let mut ui = theme::area(ui, content, "settings-page", theme::column());
-                egui::ScrollArea::vertical()
-                    .id_salt(self.page as u8)
-                    .auto_shrink([false, false])
-                    .show(&mut ui, |ui| {
+                theme::scroll(
+                    &mut ui,
+                    self.page as u8,
+                    egui::ScrollArea::vertical().auto_shrink([false, false]),
+                    |ui| {
                         ui.set_width(content.width() - 14.0);
                         ui.spacing_mut().item_spacing = vec2(7.0, 6.0);
                         ui.add_space(24.0);
@@ -88,7 +89,8 @@ impl Settings {
                             Page::Permissions => self.permissions(ui, available),
                         };
                         ui.add_space(20.0);
-                    });
+                    },
+                );
             });
         let outside = ctx.input(|input| {
             input.pointer.any_pressed()

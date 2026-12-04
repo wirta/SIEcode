@@ -957,13 +957,16 @@ impl Workspace {
                     format!("Revert {} file(s)?", paths.len()),
                     24.0,
                 ));
-                egui::ScrollArea::vertical()
-                    .max_height(180.0)
-                    .show(ui, |ui| {
+                theme::scroll(
+                    ui,
+                    "revert",
+                    egui::ScrollArea::vertical().max_height(180.0),
+                    |ui| {
                         for path in &paths {
                             ui.label(theme::pixel(path, 19.0).color(theme::NOTICE));
                         }
-                    });
+                    },
+                );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if theme::button("Revert").fill(theme::ACCENT).clicked(ui) {
@@ -1174,7 +1177,8 @@ fn report(project: &Path, emit: &dyn Fn(Event), progress: Progress<'_>) {
 /// Block the worker until the user answers, steers or stops the task, or time runs out.
 /// The new position of a dragged edge, or an inner `None` to restore the usual width.
 fn panel_edge(ui: &mut egui::Ui, screen: Rect, x: f32, id: &str) -> Option<Option<f32>> {
-    let strip = Rect::from_min_max(pos2(x - 4.0, screen.top()), pos2(x + 7.0, screen.bottom()));
+    // The chat's scroll bar ends where the strip begins.
+    let strip = Rect::from_min_max(pos2(x, screen.top()), pos2(x + 11.0, screen.bottom()));
     let response = ui
         .interact(strip, ui.id().with(id), egui::Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);

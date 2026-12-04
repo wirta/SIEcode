@@ -24,6 +24,8 @@ pub const HOVER: Color32 = Color32::from_rgb(50, 33, 23);
 pub const CARD: Color32 = Color32::from_rgb(33, 21, 15);
 pub const USER: Color32 = Color32::from_rgb(40, 27, 20);
 pub const CODE: Color32 = Color32::from_rgb(29, 18, 13);
+/// The room that a scroll bar takes beside the content.
+pub const SCROLL_WIDTH: i8 = 6;
 pub const BODY: Color32 = Color32::from_rgb(240, 223, 215);
 pub const LABEL: Color32 = Color32::from_rgb(184, 158, 143);
 pub const NOTICE: Color32 = Color32::from_rgb(163, 134, 117);
@@ -42,6 +44,8 @@ pub const LINE: f32 = 2.0;
 pub const GAP: f32 = 12.0;
 pub const SECTION: f32 = 24.0;
 pub const INSET: f32 = 26.0;
+/// The text size of the panel headings.
+const HEADING: f32 = 24.0;
 /// The box of every icon button in the header and the panel headings.
 pub const BOX: f32 = 32.0;
 /// The distance of the panel dividers from the panel's top.
@@ -98,6 +102,7 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.item_spacing = vec2(8.0, 6.0);
         style.spacing.scroll = egui::style::ScrollStyle::thin();
         style.spacing.scroll.bar_width = 7.0;
+        style.spacing.scroll.floating_allocated_width = f32::from(SCROLL_WIDTH);
     });
 }
 
@@ -173,6 +178,64 @@ pub fn area(ui: &mut Ui, rect: Rect, salt: &str, layout: egui::Layout) -> Ui {
     child
 }
 
+/// Show a scroll area whose bar appears while the content moves and then fades out. The
+/// bar also appears under the pointer, so it can be dragged.
+pub fn scroll<R>(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash,
+    area: egui::ScrollArea,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    const HOLD: f64 = 0.8;
+    const FADE: f64 = 0.4;
+    let key = ui.id().with(("scroll motion", &salt));
+    let now = ui.input(|input| input.time);
+    let last: Option<(Vec2, f64)> = ui.data(|data| data.get_temp(key));
+    let still = last.map_or(f64::INFINITY, |(_, moved)| now - moved);
+    let opacity = (1.0 - (still - HOLD) / FADE).clamp(0.0, 1.0) as f32;
+
+    let style = ui.style().clone();
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.dormant_handle_opacity = opacity;
+    scroll.active_handle_opacity = opacity;
+    scroll.interact_handle_opacity = 1.0;
+    scroll.dormant_background_opacity = 0.0;
+    scroll.active_background_opacity = 0.0;
+    scroll.interact_background_opacity = 0.0;
+    let widgets = &mut ui.visuals_mut().widgets;
+    for widget in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        widget.bg_fill = EDGE;
+    }
+    let content = style.clone();
+    let output = area.id_salt(salt).show(ui, |ui| {
+        ui.set_style(content);
+        add(ui)
+    });
+    ui.set_style(style);
+
+    let offset = output.state.offset;
+    if last.is_none_or(|(before, _)| before != offset) {
+        // The first position is not a movement.
+        let moved = if last.is_some() {
+            now
+        } else {
+            f64::NEG_INFINITY
+        };
+        ui.data_mut(|data| data.insert_temp(key, (offset, moved)));
+        ui.ctx().request_repaint();
+    } else if still < HOLD {
+        let wait = std::time::Duration::from_secs_f64(HOLD - still);
+        ui.ctx().request_repaint_after(wait);
+    } else if opacity > 0.0 {
+        ui.ctx().request_repaint();
+    }
+    output.inner
+}
+
 pub fn column() -> egui::Layout {
     egui::Layout::top_down(egui::Align::Min)
 }
@@ -232,6 +295,16 @@ fn sense(enabled: bool) -> Sense {
 /// Draw an icon around a point. The point snaps to whole pixels, so one icon looks the
 /// same everywhere.
 pub fn icon(painter: &Painter, icon: Icon, center: Pos2, color: Color32) {
+    draw_icon(painter, icon, center, color, HEADING);
+}
+
+/// A length of the plus and minus beside text of the given size. Even lengths keep the
+/// signs symmetric around their two-pixel lines.
+fn sign_length(length: f32, text: f32) -> f32 {
+    (length * text / HEADING / 2.0).round() * 2.0
+}
+
+fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, color: Color32, text: f32) {
     let center = center.round_to_pixels(painter.pixels_per_point());
     let at = |x: f32, y: f32| center + vec2(x, y);
     let stroke = Stroke::new(1.5_f32, color);
@@ -273,12 +346,12 @@ pub fn icon(painter: &Painter, icon: Icon, center: Pos2, color: Color32) {
                 line(at(0.0, 6.0), at(side, 2.5));
             }
         }
-        // The signs have the mockup's measures and the proportions of the lettering.
+        // The signs have the mockup's measures beside a heading and follow smaller text.
         Icon::Plus => {
-            block(10.0, LINE);
-            block(LINE, 14.0);
+            block(sign_length(10.0, text), LINE);
+            block(LINE, sign_length(14.0, text));
         }
-        Icon::Minus => block(14.0, LINE),
+        Icon::Minus => block(sign_length(14.0, text), LINE),
         Icon::Minimize => line(at(-5.0, 0.0), at(5.0, 0.0)),
         Icon::Maximize => outline(at(-5.0, -5.0), at(5.0, 5.0)),
         Icon::Restore => {
@@ -324,7 +397,7 @@ pub fn bare_icon_button(
 
 /// The title of a side panel section: conversations, changes or activity.
 pub fn heading(ui: &Ui, rect: Rect, title: &str) -> Rect {
-    text_at(ui.painter(), rect.left_center(), title, 24.0, TEXT)
+    text_at(ui.painter(), rect.left_center(), title, HEADING, TEXT)
 }
 
 pub struct Button<'a> {
@@ -384,8 +457,8 @@ impl Button<'_> {
 
     pub fn show(self, ui: &mut Ui) -> Response {
         const PAD: f32 = 11.0;
-        const SIGN: f32 = 14.0;
-        let before = if self.icon.is_some() { SIGN + 6.0 } else { 0.0 };
+        let sign = sign_length(14.0, self.size);
+        let before = if self.icon.is_some() { sign + 6.0 } else { 0.0 };
         let width = if self.compact {
             self.height
         } else {
@@ -397,9 +470,10 @@ impl Button<'_> {
             let x = if self.compact {
                 rect.center().x
             } else {
-                rect.left() + PAD + SIGN / 2.0
+                rect.left() + PAD + sign / 2.0
             };
-            icon(ui.painter(), kind, pos2(x, rect.center().y), color);
+            let center = pos2(x, rect.center().y);
+            draw_icon(ui.painter(), kind, center, color, self.size);
         }
         if !self.compact {
             let at = pos2(rect.left() + PAD + before, rect.center().y);

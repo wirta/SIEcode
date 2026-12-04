@@ -115,9 +115,11 @@ impl Workspace {
     /// The prompt field with the prototype's block cursor. Returns true for Ctrl+Enter.
     fn editor(&mut self, ui: &mut Ui, rect: Rect) -> bool {
         let mut child = theme::area(ui, rect, "prompt", theme::column());
-        let (submit, top) = egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(&mut child, |ui| {
+        let (submit, top) = theme::scroll(
+            &mut child,
+            "prompt",
+            egui::ScrollArea::vertical().auto_shrink([false, false]),
+            |ui| {
                 let width = ui.available_width() - 8.0;
                 ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
                 let id = egui::Id::new(EDITOR);
@@ -142,8 +144,8 @@ impl Workspace {
                 }
                 self.block_cursor(ui, &output);
                 (submit, output.galley_pos.y)
-            })
-            .inner;
+            },
+        );
         let sign = layout(ui, ">", 0.0, theme::TEXT, 20.0, 1);
         let beside = Rect::from_min_max(pos2(rect.left() - 30.0, rect.top()), rect.left_bottom());
         ui.painter().with_clip_rect(beside).galley(
