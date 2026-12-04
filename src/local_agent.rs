@@ -64,9 +64,13 @@ const SPECS: &[Spec] = &[
     ),
     (
         "run",
-        "Execute a single-line shell command in the project only with explicit permission. Host commands are not sandboxed or covered by edit backups. timeout is in seconds (3-600).",
-        &[("command", "string")],
-        &[("timeout", "integer")],
+        "Execute in the project only with explicit permission. Supply exactly one of command (a single line for the system shell, cmd.exe on Windows) or script (several lines, PowerShell 5.1 on Windows). Host commands are not sandboxed or covered by edit backups. timeout is in seconds (3-600).",
+        &[],
+        &[
+            ("command", "string"),
+            ("script", "string"),
+            ("timeout", "integer"),
+        ],
     ),
     (
         "process",
@@ -432,7 +436,7 @@ pub fn pretty(value: &Value) -> String {
 
 /// The argument that best identifies a call to a person.
 fn reference(arguments: &Map<String, Value>) -> &str {
-    ["path", "query", "command", "operation", "text"]
+    ["path", "query", "command", "script", "operation", "text"]
         .iter()
         .find_map(|key| arguments.get(*key)?.as_str())
         .unwrap_or_default()
@@ -649,15 +653,36 @@ fn execute(
         }
         "write" => file_review::write(project, &path()?, required("content")),
         "run" => {
-            let command = checked_command(required("command"))?;
+            let (process, command, title) = match (text("command"), text("script")) {
+                (Some(command), None) => {
+                    let command = checked_command(command)?;
+                    (
+                        agent_process::shell(command),
+                        command.to_owned(),
+                        "Run command".to_owned(),
+                    )
+                }
+                (None, Some(script)) => {
+                    let script = checked_script(script)?;
+                    // The count tells when the request continues below the visible part.
+                    let title = format!("Run script, {} lines", script.lines().count());
+                    (agent_process::script(&script), script, title)
+                }
+                _ => return Err("Supply exactly one of command or script".into()),
+            };
             if !run.settings.commands {
                 return Err("Terminal disabled in settings".into());
             }
-            approve(run, "Run command", command, false)?;
+            approve(run, &title, &command, false)?;
             let timeout = number("timeout").unwrap_or(60).clamp(3, 600) as u64;
-            agent_process::run_command(project, command, timeout, run.cancelled, &|text| {
-                (run.report)(Progress::Output(text));
-            })
+            agent_process::run_command(
+                project,
+                process,
+                &command,
+                timeout,
+                run.cancelled,
+                &|text| (run.report)(Progress::Output(text)),
+            )
         }
         #[cfg(windows)]
         "process" => manage_process(project, journal.task(), arguments, run),
@@ -824,6 +849,19 @@ fn checked_command(command: &str) -> Result<&str, String> {
         return Err("Use a single-line command of at most 3000 bytes".into());
     }
     Ok(command)
+}
+
+/// The user approves exactly the text that runs, so nothing in it may be invisible.
+fn checked_script(script: &str) -> Result<String, String> {
+    let script = script.replace("\r\n", "\n").trim().to_owned();
+    let hidden = |letter: char| {
+        letter.is_control() && !matches!(letter, '\n' | '\t')
+            || matches!(letter, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    if script.is_empty() || script.len() > 8000 || script.contains(hidden) {
+        return Err("Use a script of at most 8000 bytes without control characters".into());
+    }
+    Ok(script)
 }
 
 fn approve(run: &Run<'_>, title: &str, details: &str, reusable: bool) -> Result<(), String> {
@@ -1172,6 +1210,33 @@ mod tests {
         let allowed = task(&project, "Run it", script(), true, true);
         assert!(reply(&allowed).contains("\"exit_code\":0"));
         assert!(made.exists());
+    }
+
+    #[test]
+    fn scripts_are_shown_whole_and_cannot_hide_text() {
+        let (_root, project) = project();
+        let run = |arguments: Value, allow| {
+            let replies = vec![call("", &[("run", arguments)]), say("Finished.")];
+            let outcome = task(&project, "Run it", replies, true, allow);
+            let messages = outcome.requests[1]["messages"].as_array().unwrap();
+            let reply = messages.last().unwrap()["content"].as_str().unwrap();
+            (reply.to_owned(), outcome.approvals)
+        };
+        let script = "mkdir one\r\nmkdir two";
+        let (reply, approvals) = run(json!({"script":script}), false);
+        assert!(reply.contains("denied"));
+        assert_eq!(approvals, ["mkdir one\nmkdir two"]);
+        assert!(!project.join("one").exists());
+        let (reply, _) = run(json!({"script":script}), true);
+        assert!(reply.contains("\"exit_code\":0"));
+        assert!(project.join("one").exists() && project.join("two").exists());
+        for bad in [
+            json!({"script":"mkdir a\u{202e}b"}),
+            json!({"script":"mkdir a", "command":"mkdir a"}),
+            json!({}),
+        ] {
+            assert!(run(bad, true).1.is_empty());
+        }
     }
 
     #[cfg(windows)]

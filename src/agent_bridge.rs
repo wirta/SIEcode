@@ -408,7 +408,8 @@ struct Wire {
     child: Child,
     input: ChildStdin,
     output: Receiver<Result<Value, String>>,
-    started: Instant,
+    /// How long the agent may stay silent. Its own commands can take ten minutes.
+    silence: Duration,
     _job: Job,
 }
 
@@ -462,7 +463,7 @@ impl Wire {
             child,
             input,
             output,
-            started: Instant::now(),
+            silence: Duration::from_secs(900),
             _job: job,
         })
     }
@@ -475,13 +476,16 @@ impl Wire {
             .map_err(|error| error.to_string())
     }
 
+    /// Wait for the next message. Neither the length of the whole request nor the time that
+    /// the user takes to answer a permission request counts as silence.
     fn receive(&self, cancel: &AtomicBool) -> Result<Value, String> {
+        let waiting = Instant::now();
         loop {
             if cancel.load(Ordering::Acquire) {
                 return Err("Agent request cancelled.".into());
             }
-            if self.started.elapsed() > Duration::from_secs(900) {
-                return Err("Agent request timed out.".into());
+            if waiting.elapsed() > self.silence {
+                return Err("The agent stopped responding.".into());
             }
             match self.output.recv_timeout(Duration::from_millis(50)) {
                 Ok(message) => return message,
@@ -550,6 +554,24 @@ mod tests {
         assert_eq!(streamed.into_inner(), "hello");
         assert_eq!(result.answer, "hello");
         assert_eq!(result.session.as_deref(), Some("existing"));
+    }
+
+    #[test]
+    fn only_silence_ends_a_long_request() {
+        let root = tempfile::tempdir().unwrap();
+        let script = r#"
+            foreach ($n in 0..5) { [Console]::WriteLine("$n"); Start-Sleep -Milliseconds 500 }
+            Start-Sleep -Seconds 60
+        "#;
+        let mut wire = fixture(script, root.path());
+        let cancel = AtomicBool::new(false);
+        assert_eq!(wire.receive(&cancel).unwrap(), 0);
+        wire.silence = Duration::from_millis(1500);
+        for number in 1..=5 {
+            assert_eq!(wire.receive(&cancel).unwrap(), number);
+        }
+        let error = wire.receive(&cancel).unwrap_err();
+        assert_eq!(error, "The agent stopped responding.");
     }
 
     #[test]

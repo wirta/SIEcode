@@ -39,7 +39,7 @@ Jos tallennettuja asetuksia ei ole, oletukset luetaan muuttujista `SIECODE_LLAMA
 
 Paikallisagentti lukee projektia ja muokkaa tiedostoja suoraan. Jokainen muokkaus varmuuskopioidaan. Oikeassa reunassa näet diffin ja voit hyväksyä tai palauttaa tiedoston. Komentorivillä samat toiminnot ovat `pending`, `preview -- TIEDOSTO`, `approve -- TIEDOSTO` ja `revert -- TIEDOSTO`.
 
-Isäntäkomennot ovat estettyjä, kunnes sallit ne sivulla **PERMISSIONS**. Sen jälkeenkin jokainen komento kysyy luvan. Asetus palaa pois päältä, kun SIECode käynnistetään uudelleen. Komentoja ei eristetä, eikä niiden tekemiä muutoksia varmuuskopioida.
+Isäntäkomennot ovat estettyjä, kunnes sallit ne sivulla **PERMISSIONS**. Sen jälkeenkin jokainen komento kysyy luvan. Agentti voi ajaa myös monirivisen PowerShell-skriptin, ja lupapyyntö näyttää sen kokonaan. Asetus palaa pois päältä, kun SIECode käynnistetään uudelleen. Komentoja ei eristetä, eikä niiden tekemiä muutoksia varmuuskopioida.
 
 Voit lähettää uuden ohjeen agentin työskennellessä. Keskeytettyä tehtävää voi jatkaa. Keskustelut tallentuvat projektin kansioon `.siecode`. Vanhat SIEForge-keskustelut näkyvät samassa luettelossa, eikä niiden tietokantaa muuteta.
 

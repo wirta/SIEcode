@@ -327,7 +327,9 @@ impl Workspace {
                 theme::scroll(
                     ui,
                     "approval",
-                    egui::ScrollArea::vertical().max_height((limit - 190.0).max(40.0)),
+                    egui::ScrollArea::vertical()
+                        .max_height((limit - 190.0).max(40.0))
+                        .auto_shrink([false, true]),
                     |ui| {
                         let details = pixel(&approval.details, 19.0);
                         ui.add(egui::Label::new(details).selectable(true).wrap());

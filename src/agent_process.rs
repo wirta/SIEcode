@@ -115,22 +115,42 @@ pub(crate) fn shell(command: &str) -> Command {
 }
 
 #[cfg(not(windows))]
-fn shell(command: &str) -> Command {
+pub(crate) fn shell(command: &str) -> Command {
     let mut process = Command::new("/bin/sh");
     process.args(["-c", command]);
     process
 }
 
-/// Run an explicitly approved shell command with the user's own permissions.
+/// A script of several lines, passed as one argument so that no file is needed.
+#[cfg(windows)]
+pub(crate) fn script(text: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    // PowerShell itself reports only success or failure, so pass on a program's exit code.
+    let text =
+        format!("{text}\nif (!$?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; exit 1 }}");
+    let mut process = Command::new("powershell.exe");
+    process
+        .args(["-NoProfile", "-NonInteractive", "-Command", &text])
+        .creation_flags(0x08000000); // CREATE_NO_WINDOW
+    process
+}
+
+#[cfg(not(windows))]
+pub(crate) fn script(text: &str) -> Command {
+    shell(text)
+}
+
+/// Run an explicitly approved shell command or script with the user's own permissions.
 /// The project directory and timeout are conveniences, not confinement.
 pub fn run_command(
     project: &Path,
+    mut process: Command,
     command: &str,
     timeout: u64,
     cancel: &AtomicBool,
     output: &dyn Fn(&str),
 ) -> Result<Value, String> {
-    let mut child = shell(command)
+    let mut child = process
         .current_dir(project)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -274,7 +294,9 @@ mod tests {
     fn commands_report_output_exit_code_and_timeout() {
         let project = std::env::current_dir().unwrap();
         let cancel = AtomicBool::new(false);
-        let run = |command, timeout| run_command(&project, command, timeout, &cancel, &|_| {});
+        let run = |command, timeout| {
+            run_command(&project, shell(command), command, timeout, &cancel, &|_| {})
+        };
         let result = run(r#"echo "two words" & echo oops 1>&2 & exit 3"#, 20).unwrap();
         assert_eq!(result["exit_code"], 3);
         assert!(result["stdout"].as_str().unwrap().contains("two words"));
@@ -283,6 +305,20 @@ mod tests {
         let result = run("ping -n 30 127.0.0.1", 1).unwrap();
         assert_eq!(result["exit_code"], 124);
         assert!(started.elapsed() < Duration::from_secs(8));
+    }
+
+    #[test]
+    fn scripts_keep_their_lines_quotes_and_exit_code() {
+        let project = std::env::current_dir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let run = |text| run_command(&project, script(text), text, 60, &cancel, &|_| {}).unwrap();
+        let text = "$names = @(\"a b\", 'c\\')\nforeach ($name in $names) {\n\n    \"<$name>\"\n}\ncmd /c 'exit 3'";
+        let result = run(text);
+        let output = result["stdout"].as_str().unwrap().replace('\r', "");
+        assert_eq!(output, "<a b>\n<c\\>\n");
+        assert_eq!(result["exit_code"], 3);
+        assert_eq!(run("'fine' # comment")["exit_code"], 0);
+        assert_eq!(run("if (")["exit_code"], 1);
     }
 
     #[test]

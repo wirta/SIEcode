@@ -960,7 +960,9 @@ impl Workspace {
                 theme::scroll(
                     ui,
                     "revert",
-                    egui::ScrollArea::vertical().max_height(180.0),
+                    egui::ScrollArea::vertical()
+                        .max_height(180.0)
+                        .auto_shrink([false, true]),
                     |ui| {
                         for path in &paths {
                             ui.label(theme::pixel(path, 19.0).color(theme::NOTICE));
