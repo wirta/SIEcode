@@ -168,8 +168,8 @@ cover it?", each checked against the source.
 
 | | Correct | Tool calls | Cost |
 | --- | --- | --- | --- |
-| Haiku | 100% to 100% | 53 to **27** | $0.027 to **$0.013** |
-| Sonnet | 81% to **100%** | 28 to **15** | $0.273 to **$0.141** |
+| Haiku | 100% → 100% | 53 → **27** | $0.027 → **$0.013** |
+| Sonnet | 81% → **100%** | 28 → **15** | $0.273 → **$0.141** |
 
 **Making code changes.** Six real tasks: a rename, a signature change through every caller, a
 new feature, a parameter carried through to a server, and two bugs described only by their
@@ -182,9 +182,9 @@ starts with the map and its instruction attached. Without the instruction Codex 
 
 | | GPT-6-Luna | GPT-6.1-Sol |
 | --- | --- | --- |
-| Questions correct | 62% to **96%** | 86% to **96%** |
-| Code changes solved | 5/6 to 5/6 | 5/6 to **6/6** |
-| Continuing in a new session | 0/3 to **2/3** (resuming: 1/3) | 0/3 to **3/3** (resuming: 3/3) |
+| Questions correct | 62% → **96%** | 86% → **96%** |
+| Code changes solved | 5/6 → 5/6 | 5/6 → **6/6** |
+| Continuing in a new session | 0/3 → **2/3** (resuming: 1/3) | 0/3 → **3/3** (resuming: 3/3) |
 
 Codex uses the map alongside its own shell searches rather than instead of them, so with the map
 it made more tool calls, not fewer: the gain is in correct answers and finished work. SIECode
@@ -301,7 +301,7 @@ changes as proposals that take effect only when approved. `changes` shows Git st
 
 ### Local models
 
-Open **SETTINGS**, then **MODEL**, and give the path to llama-server and a GGUF file or Hugging Face
+Open **SETTINGS → MODEL** and give the path to llama-server and a GGUF file or Hugging Face
 model name. SIECode starts the server when needed. If a server is already running on the chosen
 port, SIECode uses it and shows **EXTERNAL**, and stopping affects only servers SIECode started.
 Images need a multimodal projector. On the command line these environment variables override the saved settings; without saved settings they are the defaults:
