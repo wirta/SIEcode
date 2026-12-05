@@ -1,146 +1,146 @@
-# Suorituskyvyn mittaaminen
+# Measuring performance
 
-Mittaa käyttäjän havaitsemat erot natiivin Rust-sovelluksen release-käännöksellä ja Python-prototyypillä samalla Windows-koneella. Käytä samaa projektin tilannekuvaa ja kirjaa tiedostojen lukumäärä sekä koko. Vertaa samaa toimintoa ja pidä mallin tila samana molemmissa ajoissa.
+Measure the differences a user notices with a release build of the native Rust application and with the Python prototype on the same Windows machine. Use the same project snapshot and record the number and size of its files. Compare the same action, and keep the model in the same state in both runs.
 
-| Mittari | Mittaus |
+| Metric | Measurement |
 | --- | --- |
-| Käynnistyminen | Prosessin käynnistyksestä siihen, kun ensimmäinen käyttönäkymä vastaanottaa syötettä. Raportoi kylmäkäynnistykset ja lämpimät käynnistykset erikseen. |
-| Muisti | Sovelluksen työjoukko tyhjäkäynnillä ja huippu projektin avaamisen sekä haun aikana. Ilmoita lapsiprosessien työjoukko erikseen. |
-| Suuren projektin vaste | Aika projektin avaamiseen, ensimmäiseen hakutulokseen ja uusintahakuun. Pidä hakulause ja projektin tila samana ja kirjaa mahdollinen indeksin käyttö. |
-| Agentin vaste | Aika pyynnöstä ensimmäiseen tapahtumaan ja ensimmäiseen näkyvään vastaukseen. Erota sovelluksen käsittely ja mallin vaste. |
+| Startup | From process start until the first view accepts input. Report cold and warm starts separately. |
+| Memory | The application's working set when idle, and its peak while opening a project and searching. Report child processes' working sets separately. |
+| Large-project response | Time to open the project, to the first search result and to a repeated search. Keep the query and the project state the same, and record whether an index was used. |
+| Agent response | Time from a request to the first event and to the first visible answer. Separate the application's processing from the model's response. |
 
-Kirjaa testikone, versiot, mittaustapa, toistomäärä ja mediaani sekä hajontaa kuvaava luku, kun otos riittää. Vertaa ennen ja jälkeen, jos muutos koskee kriittistä polkua. Jos tulos heikkenee, tarkista kustannuksen syy ja kirjaa hyväksytyn kompromissin peruste.
+Record the test machine, versions, method, number of repeats, and the median and a measure of spread when the sample allows it. Compare before and after when a change touches a critical path. If a result gets worse, find the cause of the cost and record why the trade-off was accepted.
 
-## Ensimmäisen Windows-käyttöliittymän käynnistysmittaus
+## First startup measurement of the Windows interface
 
-Windows 11 Home 10.0.26200, Intel Core i5-8250U, Python 3.12.10 ja Rustin release-käännös. Viisi vuoroteltua ajoa ilman projektia tai mallia. Rustin valmius tarkoittaa, että Windows tunnisti pääikkunan. Pythonin valmius tarkoittaa, että paikallinen TCP-portti hyväksyi yhteyden. Python-prototyypin selain käynnistettiin pois käytöstä. Prosessien työjoukko luettiin valmiushetkellä ilman lapsiprosesseja.
+Windows 11 Home 10.0.26200, Intel Core i5-8250U, Python 3.12.10 and a Rust release build. Five alternating runs without a project or a model. Rust is ready when Windows recognises its main window. Python is ready when its local TCP port accepts a connection. The Python prototype's browser was turned off. The working set was read at the moment of readiness, without child processes.
 
-| Prosessi | Käynnistys, mediaani (vaihteluväli) | Työjoukko, mediaani (vaihteluväli) |
+| Process | Startup, median (range) | Working set, median (range) |
 | --- | --- | --- |
-| Rustin työpöytäikkuna | 83 ms (73–110 ms) | 13,0 MiB (8,9–14,2 MiB) |
-| Pythonin HTTP-palvelin | 568 ms (564–1 630 ms) | 42,3 MiB (40,5–42,6 MiB) |
+| Rust desktop window | 83 ms (73–110 ms) | 13.0 MiB (8.9–14.2 MiB) |
+| Python HTTP server | 568 ms (564–1,630 ms) | 42.3 MiB (40.5–42.6 MiB) |
 
-Mittaus koskee kolmen paneelin eframe-käyttöliittymää edeltänyttä Windows-ikkunaa. Mittaus vertailee prosessien omia valmiuspisteitä. Selainkäyttöliittymän päästä päähän -käynnistystä, suurten projektien vasteita ja malliajon muistihuippua ei mitattu.
+The measurement concerns the Windows window that preceded the three-panel eframe interface. It compares each process's own point of readiness. End-to-end startup of the browser interface, large-project response and peak memory during a model run were not measured.
 
-## Prototyypin käyttöliittymän siirron jälkeen
+## After porting the prototype's interface
 
-Sama kone, release-käännös, ikkuna ilman projektia ja mallia. Viisi peräkkäistä ajoa kummallakin versiolla. Käynnistys on aika prosessin käynnistyksestä siihen, kun Windows näyttää pääikkunan. Työjoukko luettiin kolme sekuntia myöhemmin ja suoritinaika mitattiin sitä seuraavilta viideltä sekunnilta.
+Same machine, release build, window without a project or a model. Five consecutive runs of each version. Startup is the time from process start until Windows shows the main window. The working set was read three seconds later, and CPU time was measured over the following five seconds.
 
-| Versio | Käynnistys, mediaani (vaihteluväli) | Työjoukko, mediaani (vaihteluväli) | Suoritin tyhjäkäynnillä, yhden ytimen osuus |
+| Version | Startup, median (range) | Working set, median (range) | Idle CPU, share of one core |
 | --- | --- | --- | --- |
-| Ennen siirtoa | 735 ms (472–873 ms) | 95,6 MiB (95,4–103,2 MiB) | 0,3 % (0,0–3,1 %) |
-| Siirron jälkeen | 587 ms (414–724 ms) | 96,3 MiB (96,1–97,2 MiB) | 1,2 % (0,6–15,0 %) |
+| Before the port | 735 ms (472–873 ms) | 95.6 MiB (95.4–103.2 MiB) | 0.3% (0.0–3.1%) |
+| After the port | 587 ms (414–724 ms) | 96.3 MiB (96.1–97.2 MiB) | 1.2% (0.6–15.0%) |
 
-Uusi versio kysyy mallipalvelimen tilan kahden sekunnin välein. Tyhjäkäynnin kasvun syytä ei eritelty.
+The new version asks for the model server's state every two seconds. The cause of the higher idle use was not broken down.
 
-`tests/benchmark_native.py`, 2 001 tiedostoa ja 1,8 Mt: ensimmäinen indeksointi Rustilla 4,3 s ja Pythonilla 20,7 s. Haun mediaani oli Rustilla 153 ms ja Pythonilla 324 ms, prosessin käynnistys mukaan lukien. Indeksointi ajettiin kerran kummallakin.
+`tests/benchmark_native.py`, 2,001 files and 1.8 MB: the first indexing took 4.3 s with Rust and 20.7 s with Python. The median search took 153 ms with Rust and 324 ms with Python, including process startup. Indexing was run once with each.
 
-## Projektin kartan jälkeen
+## After the project map
 
-Intel Core i5-8250U, Windows 11 Home 10.0.26300, release-käännös 5.12.2026. Ajat sisältävät prosessin käynnistyksen. Muisti on prosessin työjoukon huippu yhdestä ajosta. Kysymysten ajat ovat viiden ajon mediaaneja.
+Intel Core i5-8250U, Windows 11 Home 10.0.26300, release build, 5 December 2026. Times include process startup. Memory is the peak working set from one run. Question times are medians of five runs.
 
-| Projekti | Kartan lähdekoodi | Ensimmäinen indeksointi | `explain` | Laaja `impact` | Muistin huippu | Tietokanta |
+| Project | Source in the map | First indexing | `explain` | Broad `impact` | Peak memory | Database |
 | --- | --- | --- | --- | --- | --- | --- |
-| SIECode ilman prototyyppiä | 19 000 riviä | 1,5 s | 208 ms | 229 ms | 15,5 MiB | 2,9 MiB |
-| Newtonsoft.Json (C#) | 197 000 riviä | 9,3 s | 1,7 s | 4,6 s | 32,9 MiB | 29 MiB |
+| SIECode without the prototype | 19,000 lines | 1.5 s | 208 ms | 229 ms | 15.5 MiB | 2.9 MiB |
+| Newtonsoft.Json (C#) | 197,000 lines | 9.3 s | 1.7 s | 4.6 s | 32.9 MiB | 29 MiB |
 
-`tests/benchmark_native.py`, 2 001 tiedostoa: ensimmäinen indeksointi Rustilla 7,7 s ja Pythonilla 20,3 s, haun mediaani 190 ms ja 332 ms. Ennen karttaa Rustin indeksointi kesti 4,3 s. Lisäaika kuluu määrittelyjen ja viittausten lukemiseen ja tallennukseen. Se maksetaan kerran, koska myöhemmin luetaan vain muuttuneet tiedostot.
+`tests/benchmark_native.py`, 2,001 files: the first indexing took 7.7 s with Rust and 20.3 s with Python, and the median search 190 ms and 332 ms. Before the map, Rust indexing took 4.3 s. The extra time goes to reading and storing definitions and references. It is paid once, because later only changed files are read.
 
-### Yhteyksien tarkkuus
+### Accuracy of connections
 
-`tests/map_accuracy.py` vertaa kartan funktioiden välisiä yhteyksiä Rust-kääntäjän MIR-tulosteeseen. SIECoden omassa koodissa kääntäjä näkee 1 671 yhteyttä 540 funktion välillä. Kartta löysi varmoina 1 630 (97,5 %) ja mahdollisina 19, ja 22 puuttui. Varmoista yhteyksistä 5 ja mahdollisista 11 ei ollut kääntäjän tulosteessa. Jäsennintä kehitettiin samalla koodilla, joten tulos voi olla muissa projekteissa heikompi. Muille kielille vastaavaa vertailua ei ole tehty.
+`tests/map_accuracy.py` compares the map's connections between functions with the Rust compiler's MIR output. In SIECode's own code the compiler sees 1,671 connections between 540 functions. The map found 1,630 (97.5%) as certain and 19 as possible, and 22 were missing. 5 of the certain connections and 11 of the possible ones were not in the compiler's output. The parser was developed on the same code, so the result may be weaker in other projects. No such comparison has been made for other languages.
 
-### Luettavan tekstin määrä
+### How much text there is to read
 
-Kymmenen kysymystä SIECodesta, esimerkiksi mitä Stop-painikkeesta tapahtuu ja miten viesti päätyy mallille. Kartan vastaukset olivat yhteensä 14 000 merkkiä, kun mukaan lasketaan väärin arvattujen nimien vastaukset. Kunkin kysymyksen ensimmäinen asiaan kuuluva tiedosto kokonaan luettuna olisi ollut yhteensä 269 000 merkkiä. Vertailu on karkea: agentti voi lukea tiedostosta vain osan, ja kartan jälkeenkin se lukee kohdat, joita se muuttaa. Oikean mallin kanssa säästöä ei ole mitattu.
+Ten questions about SIECode, such as what happens on the Stop button and how a message reaches the model. The map's answers came to 14,000 characters in total, counting the answers to wrongly guessed names. Reading in full the first relevant file for each question would have come to 269,000 characters. The comparison is rough: an agent can read part of a file, and even after the map it reads the places it changes. The saving with a real model was not measured here.
 
-### Pienemmät mallit kartan kanssa ja ilman
+### Smaller models with and without the map
 
-`tests/claude_benchmark.py` kysyy kahdeksan kysymystä SIECoden lähdekoodista sellaisena kuin se oli commitissa `df2bb90`. Jokaisen vastauksen oikeat nimet ja rivit on tarkistettu lähdekoodista. Ehdot: pelkät Read, Glob ja Grep (*ilman*), kartta MCP-työkaluna (*tarjottu*) ja kartta sekä SIECoden järjestelmäkehotteeseen lisäämä ohje (*kartta*). Claude Code 2.1.334, yksi ajo kustakin kysymyksestä, summat kahdeksasta kysymyksestä.
+`tests/claude_benchmark.py` asks eight questions about SIECode's source as it was at commit `df2bb90`. The right names and lines of every answer were checked against the source. Conditions: only Read, Glob and Grep (*without*), the map as an MCP tool (*offered*), and the map together with an instruction that SIECode adds to the system prompt (*map*). Claude Code 2.1.334, one run per question, totals over eight questions.
 
-| Malli ja ehto | Oikein | Työkalukutsut | Työkalujen tulos, merkkiä | Syötetokenit | Hinta | Aika |
+| Model and condition | Correct | Tool calls | Tool output, characters | Input tokens | Cost | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| Haiku, ilman | 100 % | 53 | 144 000 | 432 000 | 0,027 $ | 113 s |
-| Haiku, tarjottu | 100 % | 31 | 64 000 | 243 000 | 0,015 $ | 76 s |
-| Haiku, kartta ja `find` | 100 % | 27 | 36 000 | 256 000 | 0,013 $ | 72 s |
-| Sonnet, ilman | 81 % | 28 | 77 000 | 230 000 | 0,273 $ | 89 s |
-| Sonnet, tarjottu | 100 % | 17 | 24 000 | 153 000 | 0,164 $ | 66 s |
-| Sonnet, kartta ja `find` | 100 % | 15 | 20 000 | 135 000 | 0,141 $ | 58 s |
+| Haiku, without | 100% | 53 | 144,000 | 432,000 | $0.027 | 113 s |
+| Haiku, offered | 100% | 31 | 64,000 | 243,000 | $0.015 | 76 s |
+| Haiku, map and `find` | 100% | 27 | 36,000 | 256,000 | $0.013 | 72 s |
+| Sonnet, without | 81% | 28 | 77,000 | 230,000 | $0.273 | 89 s |
+| Sonnet, offered | 100% | 17 | 24,000 | 153,000 | $0.164 | 66 s |
+| Sonnet, map and `find` | 100% | 15 | 20,000 | 135,000 | $0.141 | 58 s |
 
-Kartta puolitti hinnan ja työkalukutsut kummallakin mallilla, ja syötetokenit vähenivät noin 40 %. Sonnet ilman karttaa antoi kahdessa kysymyksessä rivinumerot ilman funktioiden nimiä. Ne eivät olleet vääriä, mutta tarkistus vaatii nimet. Pienemmillä malleilla tarjottu kartta riitti: ne käyttivät sitä ilman järjestelmäkehotteen ohjetta.
+The map halved the cost and the tool calls with both models, and input tokens fell by about 40%. Sonnet without the map gave line numbers without function names in two questions. They were not wrong, but the check requires the names. For the smaller models the offered map was enough: they used it without the system prompt instruction.
 
-Ensimmäisessä ajossa kysymykset, joissa ei ollut koodin nimeä (Stop-painike, mallin asetukset), alkoivat yleiskuvalla ja jatkuivat tekstihaulla. Siksi kartta sai `find`-kysymyksen. Sen jälkeen Sonnet vastasi asetuskysymykseen yhdellä kutsulla neljän sijaan ja Stop-kysymykseen neljällä seitsemän sijaan. Haiku käy Stop-polun yhä läpi noin kymmenellä kutsulla, koska se lukee pysäytyksen toteutuksen. Ajo tuotti myös kaksi korjausta: kartta hyväksyy nimen, jonka edessä on määrittelyn laji (`method a::B::c`), ja testien apufunktiot eivät enää näy testeinä.
+In the first run, questions without a code name (the Stop button, the model settings) started with an overview and continued with text search. That is why the map got the `find` question. After that, Sonnet answered the settings question with one call instead of four, and the Stop question with four instead of seven. Haiku still goes through the Stop path in about ten calls, because it reads the implementation of stopping. The run also produced two fixes: the map accepts a name preceded by the kind of definition (`method a::B::c`), and test helper functions no longer show up as tests.
 
-### Paikallinen malli
+### A local model
 
-`tests/local_benchmark.py` ajaa samat kysymykset, koodaustehtävät ja kahden istunnon tehtävät SIECoden omalla agentilla. Malli: Qwen3.6-35B-A3B (unsloth UD-Q4_K_M), TurboQuant-llama-server, 178 072 tokenin konteksti, `--reasoning off`, lämpötila 0,6. SIECode käynnisti palvelimen itse tallennetuilla asetuksilla. Kone: RTX 3080 Ti 12 Gt, Ryzen 9 5900X, 32 Gt, Windows 10. Malli latautui 42 sekunnissa ja käytti 11,3 Gt näyttömuistia ja 12,8 Gt keskusmuistia. Yksi ajo kustakin tehtävästä, 5.12.2026. Kontekstitokenit ovat jokaisen mallikutsun kontekstin summa.
+`tests/local_benchmark.py` runs the same questions, coding tasks and two-session tasks with SIECode's own agent. Model: Qwen3.6-35B-A3B (unsloth UD-Q4_K_M), TurboQuant llama-server, a 178,072-token context, `--reasoning off`, temperature 0.6. SIECode started the server itself with the saved settings. Machine: RTX 3080 Ti 12 GB, Ryzen 9 5900X, 32 GB, Windows 10. The model loaded in 42 seconds and used 11.3 GB of video memory and 12.8 GB of main memory. One run per task, 5 December 2026. Context tokens are the sum of the context of every model call.
 
-Ensimmäinen ajo paljasti kolme vikaa, jotka korjattiin ennen toista ajoa: karttatyökalulle annettiin prosessityökalun operaatiot, paikallisagentin `history_search` haki vain nykyisestä tehtävästä, ja kehote neuvoi karttaa ylimalkaisesti. Toisessa ajossa kehote nimeää, mikä karttakysymys sopii mihinkin pyyntöön, ja käskee hakea aiemman keskustelun, kun käyttäjä viittaa siihen.
+The first run exposed three faults, fixed before the second run: the map tool was given the process tool's operations, the local agent's `history_search` searched only the current task, and the prompt gave vague advice about the map. In the second run the prompt names which map question fits which request, and tells the agent to look up the earlier conversation when the user refers to it.
 
-| Ehto | Kysymykset oikein | Koodaus ratkaistu | Kahden istunnon tehtävät | Työkalukutsut (kysymykset + koodaus) | Kontekstitokenit (kysymykset + koodaus) | Aika (kysymykset + koodaus) |
+| Condition | Questions correct | Coding solved | Two-session tasks | Tool calls (questions + coding) | Context tokens (questions + coding) | Time (questions + coding) |
 | --- | --- | --- | --- | --- | --- | --- |
-| Ilman karttaa | 86 % | 3/6 | 0/3 | 216 | 3 136 000 | 1 119 s |
-| Kartta, ensimmäinen ajo | 88 % | 4/6 | 0/3, korjauksen jälkeen 1/3 | 199 | 2 323 000 | 968 s |
-| Kartta, korjattu agentti | 88 % | 5/6 | 1/3 | 142 | 1 255 000 | 665 s |
-| Kartta, silmukkavahti, sisennyksen sieto ja historia ilman työvaiheita | 86 % | 5/6, 5/6, 4/6 | 2/3 | 122–168 | 1 007 000–1 753 000 | 630–869 s |
-| Ensimmäisen istunnon jatkaminen | | | 3/3 | | | |
+| Without the map | 86% | 3/6 | 0/3 | 216 | 3,136,000 | 1,119 s |
+| Map, first run | 88% | 4/6 | 0/3, 1/3 after the fix | 199 | 2,323,000 | 968 s |
+| Map, fixed agent | 88% | 5/6 | 1/3 | 142 | 1,255,000 | 665 s |
+| Map, loop guard, indentation tolerance and history without work steps | 86% | 5/6, 5/6, 4/6 | 2/3 | 122–168 | 1,007,000–1,753,000 | 630–869 s |
+| Continuing the first session | | | 3/3 | | | |
 
-Korjattu agentti ratkaisi koodaustehtävistä viisi kuudesta, kun ilman karttaa ratkesi kolme. Se luki 60 % vähemmän kontekstia ja käytti 41 % vähemmän aikaa. `path`-kysymykseen riitti yksi karttakutsu, kun ensimmäisessä ajossa kutsuja oli 24. Kahden istunnon tehtävissä jokainen toinen istunto haki nyt ensin aiemman keskustelun ja löysi vaatimukset. Kaksi kolmesta epäonnistui silti toteutukseen: malli jakoi nimen vain alaviivoista eikä `walk`-tehtävän toteutus täyttänyt kaikkia sääntöjä. Jatkettu istunto, jossa kaikki oli yhä kontekstissa, ratkaisi kaikki kolme. Paikallisella mallilla historia siis löytyy, mutta sen soveltaminen on heikompaa kuin Claudella.
+The fixed agent solved five of the six coding tasks, where three were solved without the map. It read 60% less context and took 41% less time. The `path` question needed one map call, where the first run made 24 calls. In the two-session tasks, every second session now looked up the earlier conversation first and found the requirements. Two of three still failed in the implementation: the model split the name only on underscores, and the `walk` task's implementation did not meet all the rules. The continued session, which still had everything in its context, solved all three. With a local model the history is found, but applying it is weaker than with Claude.
 
-Viimeisellä rivillä on kolme koodausajoa, ja kysymykset kerran. Ensimmäisessä koodausajossa (5/6) oli vasta silmukkavahti ja muokkausvihjeet, kahdessa muussa myös sisennyksen sieto. Samaan aikaan korjattiin kolme asiaa. Agentti kertoo mallille, kun täsmälleen sama kutsu epäonnistuu kolmannen kerran, ja pysähtyy viidennellä. Muokkaus, joka osuu yhteen kohtaan vain sisennystä lukuun ottamatta, tehdään siihen: malli oli kirjoittanut 18 välilyöntiä 17:n sijaan ja yrittänyt samaa viidesti vihjeestä huolimatta. Historiaan tulee paikallisagentin arkistosta vain keskustelu. Aiemmin uusi istunto luki edellistä viesti kerrallaan, työkalukutsu kerrallaan, eikä löytänyt sovittua ennen vertailun silmukkavahtia. `callers` epäonnistui kaikissa ajoissa.
+The last row has three coding runs and one run of the questions. The first coding run (5/6) had only the loop guard and the edit hints; the other two also had the indentation tolerance. Three things were fixed at the same time. The agent tells the model when exactly the same call fails a third time, and stops at the fifth. An edit that fits one place apart from indentation is made there: the model had written 18 spaces instead of 17 and tried the same thing five times despite the hint. From the local agent's archive, only the conversation enters the history. Before, a new session read the previous one message by message, tool call by tool call, and did not find what had been agreed before the benchmark's loop guard stopped it. `callers` failed in every run.
 
-#### Sama malli Claude Codessa
+#### The same model in Claude Code
 
-Claude Code ajettiin samaa llama-serveriä vasten (`ANTHROPIC_BASE_URL`, yksi ajo kerrallaan). Samat tehtävät, sama malli ja sama kone, joten ero tulee agentista.
+Claude Code was run against the same llama-server (`ANTHROPIC_BASE_URL`, one run at a time). The same tasks, the same model and the same machine, so the difference comes from the agent.
 
-| Agentti | Kysymykset oikein | Työkalukutsut | Koodaus ratkaistu | Kahden istunnon tehtävät |
+| Agent | Questions correct | Tool calls | Coding solved | Two-session tasks |
 | --- | --- | --- | --- | --- |
-| Claude Code ilman SIECodea | 63 % | 87 | 3/6 | 0/3 |
-| Claude Code ja SIECoden kartta ja historia | 89 % | 42 | 3/6 | 2/3 |
-| Claude Code, ensimmäinen istunto jatkuu | | | | 2/3 |
-| SIECoden oma agentti | 86 % | 55 | 5/6, 5/6, 4/6 | 2/3 |
+| Claude Code without SIECode | 63% | 87 | 3/6 | 0/3 |
+| Claude Code with SIECode's map and history | 89% | 42 | 3/6 | 2/3 |
+| Claude Code, the first session continued | | | | 2/3 |
+| SIECode's own agent | 86% | 55 | 5/6, 5/6, 4/6 | 2/3 |
 
-Kartta ja historia auttavat paikallista mallia Claude Codessakin: kysymyksistä oikein 63 %:sta 89 %:iin puolella kutsuista, ja uusi istunto jatkoi työtä yhtä hyvin kuin jatkettu istunto. Koodauksessa SIECoden oma agentti ratkaisi samalla mallilla enemmän kuin Claude Code. Ensimmäisten ajojen heikkous oli siis enemmän agentin kuin mallin. Claude Coden koodaus- ja istuntotulokset ovat yhdestä ajosta.
+The map and history help the local model in Claude Code too: questions answered correctly rose from 63% to 89% with half the calls, and a new session continued the work as well as the continued session. In coding, SIECode's own agent solved more than Claude Code with the same model. So the weakness of the first runs lay more in the agent than in the model. Claude Code's coding and session results are from one run.
 
-Kumpikaan ehto ei ratkaissut `database`-kysymystä: se pyytää 17 funktiota, ja malli luetteli niistä kolme. Ilman silmukkavahtia yksi ensimmäisen ajon kahden istunnon tehtävä jatkui 37 minuuttia ja 193 kutsua, koska rikkinäinen `history_get` epäonnistui 40 kertaa. Toisessa ajossa vahti pysäytti kaksi ajoa: toinen luki samaa tiedostoa kahdeksan kertaa, toinen yritti samaa epäonnistuvaa muokkausta viidesti.
+No condition solved the `database` question: it asks for 17 functions, and the model listed three of them. It searched the text for `memory::database`, and most calls are written without the module path. Since the text search adds the map's direct users of a code name, the question took one call instead of six and the model listed 12 of 17. It left out the six functions inside `memory.rs` itself, reading the question as calls from other modules. All eight questions went from 86% to 96% correct, with 33 tool calls instead of 55 (one run). Without the loop guard, one two-session task in the first run went on for 37 minutes and 193 calls, because the broken `history_get` failed 40 times. In the second run the guard stopped two runs: one read the same file eight times, the other tried the same failing edit five times.
 
-### Työn jatkaminen uudessa istunnossa
+### Continuing work in a new session
 
-`tests/claude_session_benchmark.py` jakaa kolme tehtävää kahteen istuntoon. Ensimmäisessä istunnossa käyttäjä antaa vaatimukset tai vikailmoituksen ja pyytää vain osan työstä. Toinen istunto saa pelkän jatkopyynnön, kuten "Make the fix we discussed last time". Tarvittava tieto on sanottu vain ensimmäisessä istunnossa, ei koodissa. Toisen istunnon ehdot: uusi istunto ilman SIECodea, uusi istunto SIECoden kartan ja keskusteluhistorian kanssa sekä ensimmäisen istunnon jatkaminen (`--resume`), jossa kaikki on yhä kontekstissa. Jokainen pari toimii omassa kopiossaan, ja tulos tarkistetaan piilotetulla testillä ja koko testisarjalla. Yksi ajo kustakin, luvut ovat toisen istunnon summia kolmesta tehtävästä.
+`tests/claude_session_benchmark.py` splits three tasks over two sessions. In the first session the user gives requirements or a bug report and asks for only part of the work. The second session gets only a request to continue, such as "Make the fix we discussed last time". The information needed was said only in the first session, not in the code. Conditions for the second session: a new session without SIECode, a new session with SIECode's map and conversation history, and continuing the first session (`--resume`), where everything is still in the context. Each pair works in its own copy, and the result is checked with a hidden test and the whole test suite. One run each; the figures are totals of the second session over three tasks.
 
-| Malli ja ehto | Ratkaistu | Työkalukutsut | Syötetokenit | Hinta | Aika |
+| Model and condition | Solved | Tool calls | Input tokens | Cost | Time |
 | --- | --- | --- | --- | --- | --- |
-| Haiku, uusi istunto | 0/3 | 32 | 353 000 | 0,026 $ | 82 s |
-| Haiku, uusi istunto ja SIECode | 3/3 | 22 | 270 000 | 0,020 $ | 74 s |
-| Haiku, jatkettu istunto | 3/3 | 14 | 311 000 | 0,027 $ | 78 s |
-| Sonnet, uusi istunto | 0/3 | 14 | 140 000 | 0,135 $ | 38 s |
-| Sonnet, uusi istunto ja SIECode | 3/3 | 22 | 187 000 | 0,189 $ | 57 s |
-| Sonnet, jatkettu istunto | 3/3 | 10 | 126 000 | 0,274 $ | 38 s |
+| Haiku, new session | 0/3 | 32 | 353,000 | $0.026 | 82 s |
+| Haiku, new session with SIECode | 3/3 | 22 | 270,000 | $0.020 | 74 s |
+| Haiku, continued session | 3/3 | 14 | 311,000 | $0.027 | 78 s |
+| Sonnet, new session | 0/3 | 14 | 140,000 | $0.135 | 38 s |
+| Sonnet, new session with SIECode | 3/3 | 22 | 187,000 | $0.189 | 57 s |
+| Sonnet, continued session | 3/3 | 10 | 126,000 | $0.274 | 38 s |
 
-Ilman historiaa kaksi tehtävää kolmesta päättyi kysymykseen, mitä käyttäjä tarkoittaa, ja kolmannessa malli teki vain osan vaatimuksista. Haikun ratkaisu ei myöskään kääntynyt. SIECoden kanssa jokainen istunto aloitti kysymällä `history` ja luki tarvittavat viestit sanatarkasti (`message`), ja jokainen ratkaisi tehtävän. Hinta oli pienempi kuin jatketulla istunnolla, koska vanhaa keskustelua ei luettu kokonaan uudelleen. Tämä osoittaa, että uuden istunnon voi aloittaa ennen kuin pitkä konteksti heikentää laatua, ilman että aiempi työ katoaa.
+Without history, two of three tasks ended with a question about what the user meant, and in the third the model did only part of the requirements. Haiku's solution also did not compile. With SIECode, every session started by asking `history` and read the messages it needed exactly (`message`), and every one solved its task. The cost was lower than with the continued session, because the old conversation was not read again in full. This shows that a new session can be started before a long context weakens quality, without losing earlier work.
 
-Historian ensimmäinen luku tämän projektin 48 Mt:n istuntotiedostosta kesti 0,7 s, ja sen jälkeen kysymys vei 0,2 s. Muistitietokanta kasvoi 5 Mt.
+The first history read of this project's 48 MB session file took 0.7 s, and after that a question took 0.2 s. The memory database grew by 5 MB.
 
-### Koodaustehtävät kartan kanssa ja ilman
+### Coding tasks with and without the map
 
-`tests/claude_coding_benchmark.py` antaa kuusi oikeaa tehtävää tuoreeseen kopioon tästä repositoriosta (commit `8a92793`): funktion uudelleennimeäminen, takaisinkutsun tyypin muutos kaikkiin kutsujiin, kartan uusi operaatio, Python-parametri palvelimelle asti sekä kaksi vikaa oireen kuvauksesta, toinen Rustissa ja toinen Pythonissa. Agentti saa vain lukea ja muokata. Sen jälkeen kopioon lisätään piilotettu testi, ja Rust-tehtävissä ajetaan koko testisarja. Python-tehtävä hyväksytään, kun piilotettu testi menee läpi eikä prototyypin valmiiksi epäonnistuvien testien määrä (13) kasva. Yksi ajo kustakin.
+`tests/claude_coding_benchmark.py` gives six real tasks in a fresh copy of this repository (commit `8a92793`): renaming a function, changing a callback's type through every caller, a new map operation, a Python parameter carried through to the server, and two bugs described by their symptoms, one in Rust and one in Python. The agent may only read and edit. Then a hidden test is added to the copy, and for the Rust tasks the whole test suite runs. The Python task passes when the hidden test passes and the number of the prototype's already failing tests (13) does not grow. One run each.
 
-| Malli ja ehto | Ratkaistu | Työkalukutsut | Työkalujen tulos, merkkiä | Syötetokenit | Hinta | Aika |
+| Model and condition | Solved | Tool calls | Tool output, characters | Input tokens | Cost | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| Haiku, ilman | 5/6 | 52 | 175 000 | 646 000 | 0,039 $ | 141 s |
-| Haiku, kartta | 6/6 | 68 | 101 000 | 667 000 | 0,037 $ | 153 s |
-| Sonnet, ilman | 6/6 | 49 | 71 000 | 322 000 | 0,395 $ | 124 s |
-| Sonnet, kartta | 6/6 | 45 | 67 000 | 306 000 | 0,389 $ | 118 s |
+| Haiku, without | 5/6 | 52 | 175,000 | 646,000 | $0.039 | 141 s |
+| Haiku, map | 6/6 | 68 | 101,000 | 667,000 | $0.037 | 153 s |
+| Sonnet, without | 6/6 | 49 | 71,000 | 322,000 | $0.395 | 124 s |
+| Sonnet, map | 6/6 | 45 | 67,000 | 306,000 | $0.389 | 118 s |
 
-Muokkaustehtävissä kartta ei juuri muuttanut hintaa. Tehtävät nimesivät muutettavan koodin, joten tekstihaku löysi sen yhtä nopeasti, ja Claude Code vaatii lukemaan tiedoston ennen sen muokkaamista. Kumpikin ehto luki tiedostoja riveittäin eikä kokonaan. Hinnan määrää lähinnä kierrosten määrä, koska jokainen työkalukutsu lukee keskustelun uudelleen. Kartta vähensi Haikun työkalujen tulosta 42 %, ja Haiku ratkaisi kartan kanssa kaikki tehtävät. Ilman karttaa sen `callers`-toteutus rikkoi olemassa olevan testin. Yhden ajon ero ei vielä todista luotettavuuden paranemista.
+In the editing tasks the map hardly changed the cost. The tasks named the code to change, so text search found it as fast, and Claude Code requires reading a file before editing it. Both conditions read files by line ranges rather than whole. The cost depends mostly on the number of turns, because every tool call reads the conversation again. The map cut Haiku's tool output by 42%, and with the map Haiku solved every task. Without the map its `callers` implementation broke an existing test. A difference in one run does not yet prove better reliability.
 
-### Claude Code kartan kanssa ja ilman
+### Claude Code with and without the map
 
-Claude Code 2.1.334, suunnittelutila, työkaluina Read, Glob ja Grep sekä kartta MCP:n kautta. Yksi ajo kustakin, joten tulokset ovat suuntaa antavia.
+Claude Code 2.1.334, plan mode, with Read, Glob and Grep as tools and the map through MCP. One run each, so the results are indicative.
 
-| Kysymys | Ilman karttaa | Kartta ja ohje järjestelmäkehotteessa |
+| Question | Without the map | Map and an instruction in the system prompt |
 | --- | --- | --- |
-| Mitä pitää muuttaa, jos `project_search::walk` antaa myös tiedoston koon? | 14 työkalukutsua, 30 700 merkkiä työkalujen tulosta, 0,23 $, 38 s | 4 kutsua, 8 600 merkkiä, 0,09 $, 18 s |
-| Mitä tapahtuu, kun käyttäjä painaa Stop? | 7 kutsua, 15 200 merkkiä, 0,14 $ | 10 kutsua, 21 900 merkkiä, 0,20 $ |
+| What must change if `project_search::walk` also returns the file size? | 14 tool calls, 30,700 characters of tool output, $0.23, 38 s | 4 calls, 8,600 characters, $0.09, 18 s |
+| What happens when the user presses Stop? | 7 calls, 15,200 characters, $0.14 | 10 calls, 21,900 characters, $0.20 |
 
-Muutoskysymyksessä kumpikin vastaus nimesi samat neljä muutettavaa kohtaa. Vastaus ilman karttaa sisälsi lisäksi muutaman sivuhuomion. Stop-kysymys alkaa sanasta, joka ei ole koodissa nimenä. Claude kysyi kartalta vain yleiskuvan ja haki loput tekstihaulla. Kartta auttaa siis, kun kysymys koskee nimettyä koodia, mutta ei korvaa tekstihakua. Ilman järjestelmäkehotteen ohjetta Claude ei käyttänyt karttaa lainkaan, ja kustannus oli sama kuin ilman karttaa.
+In the change question, both answers named the same four places to change. The answer without the map also had a few side remarks. The Stop question starts from a word that is not a name in the code. Claude asked the map only for an overview and found the rest with text search. So the map helps when a question concerns named code, but it does not replace text search. Without the system prompt instruction, Claude did not use the map at all, and the cost was the same as without the map.

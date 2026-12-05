@@ -1,39 +1,39 @@
-# Siirto Pythonista Rustiin
+# Porting from Python to Rust
 
-Käytä Python-prototyyppiä käyttäytymisen vertailukohtana. Päivitä rivi vasta, kun Rust-ominaisuus on saatavilla normaalista käyttöpisteestä ja rivin käyttötapaus on tarkistettu.
+Use the Python prototype as the reference for behaviour. Update a row only when the Rust feature is available from its normal entry point and the row's use case has been checked.
 
-Paikallisagentti on tarkistettu käsikirjoitetulla mallipalvelimella. Oikealla GGUF-mallilla sitä ei ole ajettu, joten vastausten laatu ja työkalujen käyttö oikean mallin kanssa ovat varmistamatta.
+The local agent has been checked with a scripted model server and run with a real GGUF model (Qwen3.6-35B-A3B, see the [performance notes](performance.md)).
 
-| Ominaisuus | Vertailukohta | Nykytila Rustissa ja hyväksymisnäyttö |
+| Feature | Reference | Current state in Rust and acceptance evidence |
 | --- | --- | --- |
-| Natiivi käyttöliittymä | [index.html](../SIECodePythonProto/static/index.html) | [Ikkuna](../src/desktop.rs) noudattaa prototyypin asettelua, värejä ja toimintoja: keskustelut, suoratoistettu vastaus, työkaluvaiheet, lupapyyntö, kuvaliitteet, muutokset ja diffit, tapahtumat, komentotuloste ja asetussivut. Näkymiä on verrattu prototyypin kuvakaappauksiin. |
-| Paikallisagentti | [native_agent.py](../SIECodePythonProto/native_agent.py) · [native_loop.py](../SIECodePythonProto/native_loop.py) | [Rust-agentti](../src/local_agent.rs) listaa, lukee, hakee, muokkaa, ajaa komentoja, hallitsee prosesseja, katsoo kuvia ja käyttää muistia. Ajon aikana voi lähettää uuden ohjeen, ja keskeytynyttä tehtävää voi jatkaa. Testit kattavat nämä polut. |
-| SIE-muisti | [memory_engine.py](../SIECodePythonProto/memory_engine.py) | [Työmuisti](../src/journal.rs) lisää viestejä muuttamatta aiempia, tiivistää vasta tokenirajalla ja säilyttää alkuperäisen aineiston haettavana. Vanhaa SIEForge-keskustelua voi jatkaa, ja sen tietokanta avataan vain lukemista varten. |
-| Symbolien suhdeverkko | [project_index.py](../SIECodePythonProto/project_index.py) | [Kartta](../src/code_map.rs) kertoo paikallisagentin `map`-työkalulla ja komennolla `map` projektin rakenteen, määrittelyn yhteydet, muutoksen vaikutukset ja kutsuketjut. Se kattaa Rustin, C#:n, JavaScriptin, TypeScriptin ja Pythonin. Rust-yhteyksiä on verrattu kääntäjän tulosteeseen. Muut kielet on tarkistettu testeillä, ja C#:n ja TypeScriptin vastauksia on lisäksi katsottu julkisissa projekteissa. |
-| Muutosten tarkistus ja palautus | [live_workspace.py](../SIECodePythonProto/live_workspace.py) | [Muokkaukset](../src/file_review.rs) ovat heti voimassa ja varmuuskopioituja. Hyväksyntä ja palautus tarkistavat ulkoiset muutokset. Isäntäkomentojen tekemiä muutoksia ei varmuuskopioida, kuten ei prototyypissäkään. |
-| Pitkäkestoiset prosessit | [process_runtime.py](../SIECodePythonProto/process_runtime.py) | [Prosessit](../src/processes.rs) kuuluvat keskusteluun ja päättyvät ikkunan mukana. Käynnistys, syöte ja uudelleenkäynnistys vaativat aina luvan. |
-| Mallipalvelin | [model_runtime.py](../SIECodePythonProto/model_runtime.py) | Ikkuna tunnistaa käynnissä olevan palvelimen ja voi käynnistää ja pysäyttää omansa. Käynnistys oikealla llama-serverillä on varmistamatta. |
-| Codex ja Claude Code | Codexin app-server ja Claude Coden stream-json | [Sovitin](../src/agent_bridge.rs) välittää vastaukset, lupapyynnöt ja istunnon jatkamisen ikkunaan. Testit käyttävät testiprosesseja. Kirjautuneet istunnot ovat varmistamatta. |
+| Native user interface | [index.html](../SIECodePythonProto/static/index.html) | The [window](../src/desktop.rs) follows the prototype's layout, colours and functions: conversations, a streamed answer, tool steps, permission requests, image attachments, changes and diffs, events, command output and settings pages. The views have been compared with screenshots of the prototype. |
+| Local agent | [native_agent.py](../SIECodePythonProto/native_agent.py) · [native_loop.py](../SIECodePythonProto/native_loop.py) | The [Rust agent](../src/local_agent.rs) lists, reads, searches, edits, runs commands, manages processes, looks at images and uses memory. A new instruction can be sent while it runs, and an interrupted task can be continued. Tests cover these paths, and benchmarks with a real model cover questions, code changes and continuing work in a new session. |
+| SIE memory | [memory_engine.py](../SIECodePythonProto/memory_engine.py) | The [working memory](../src/journal.rs) adds messages without changing earlier ones, compacts only at the token limit and keeps the original material searchable. An old SIEForge conversation can be continued, and its database is opened read-only. |
+| Symbol relation graph | [project_index.py](../SIECodePythonProto/project_index.py) | The [map](../src/code_map.rs) gives the project's structure, a definition's connections, a change's impact and call chains, through the local agent's `map` tool and the `map` command. It covers Rust, C#, JavaScript, TypeScript and Python. Rust connections have been compared with the compiler's output. The other languages are checked with tests, and C# and TypeScript answers have also been reviewed on public projects. |
+| Reviewing and reverting changes | [live_workspace.py](../SIECodePythonProto/live_workspace.py) | [Edits](../src/file_review.rs) take effect immediately and are backed up. Approval and revert check for outside changes. Changes made by host commands are not backed up, as in the prototype. |
+| Long-running processes | [process_runtime.py](../SIECodePythonProto/process_runtime.py) | [Processes](../src/processes.rs) belong to a conversation and end with the window. Starting, input and restarting always need permission. |
+| Model server | [model_runtime.py](../SIECodePythonProto/model_runtime.py) | The window detects a running server and can start and stop its own. `siecode model` and `siecode ask` start it too. Starting a real llama-server, and stopping it with SIECode, have been checked on Windows. |
+| Codex and Claude Code | Codex's app-server and Claude Code's stream-json | The [adapter](../src/agent_bridge.rs) passes answers, permission requests and session continuation to the window. Tests use test processes. Logged-in sessions are unverified. |
 
-## Siirtämättä
+## Not ported
 
-- `diagnostics`: staattinen syntaksitarkistus. Agentti voi ajaa projektin oman kääntäjän tai tarkistimen `run`-työkalulla.
-- `browser` ja `desktop`: selaimen ja työpöydän ohjaus.
-- `semantic_link`: agentin itse kirjaamat yhteydet ja tarkoitukset.
-- Diagnostiikan vienti, generointijäljet ja komentojen täydet lokitiedostot.
+- `diagnostics`: static syntax checking. The agent can run the project's own compiler or checker with the `run` tool.
+- `browser` and `desktop`: controlling a browser and the desktop.
+- `semantic_link`: connections and purposes recorded by the agent itself.
+- Exporting diagnostics, generation traces and full command log files.
 
-Vanha JSON-protokolla, vaihtoehtoiset moottoritilat ja upotusvektorit jätettiin tarkoituksella pois.
+The old JSON protocol, alternative engine modes and embedding vectors were left out on purpose.
 
-## Tietoiset erot
+## Deliberate differences
 
-- Ikkunassa ei ole Git-diff-painiketta, polkukenttää eikä Codexin ja Claude Coden ehdotuspainiketta, koska prototyypissä ei ole niitä. Komennot `changes`, `preview`, `propose-codex` ja `propose-claude` toimivat komentorivillä.
-- Painikkeiden täytöt, ikonit, keskusteluluettelo ja lämpimät sävyt noudattavat alkuperäistä [suunnitelmaa](SIECode.pdf) prototyypin sijaan. Himmeä teksti on suunnitelmaa vaaleampi, jotta se on luettavissa.
-- Sivupaneelien leveyttä voi muuttaa vetämällä paneelien välistä reunaa. Kaksoisnapsautus palauttaa oletusleveyden. Leveyksiä ei tallenneta.
-- Lupapäätöksestä jää keskusteluun yksi rivi. Tulostealue näkyy vasta, kun tulostetta tai prosesseja on.
-- Ikkunalla on oma otsikkopalkki Windowsin palkin sijaan. Ikkunaa siirretään yläreunan tyhjästä alueesta ja sen kokoa muutetaan reunoista.
-- Muutokset ja tapahtumat ovat aluksi pienennettyinä. Otsikon laskuri kertoo rivien määrän.
-- `run` hyväksyy yksirivisen komennon lisäksi monirivisen PowerShell-skriptin, joka näkyy lupapyynnössä kokonaan. Yksirivisen komennon voi sallia keskustelun ajaksi. Skriptit ja pitkäkestoiset prosessit kysyvät luvan joka kerta.
-- Codexin ja Claude Coden pyyntö katkeaa vasta, kun agentti on ollut hiljaa 15 minuuttia. Luvan odotusta ei lasketa.
-- Uusi tiedosto säilyttää mallin antamat rivinvaihdot.
+- The window has no Git diff button, path field or Codex and Claude Code proposal button, because the prototype has none. The commands `changes`, `preview`, `propose-codex` and `propose-claude` work on the command line.
+- Button fills, icons, the conversation list and the warm tones follow the original [design](SIECode.pdf) instead of the prototype. Dim text is lighter than in the design, so that it is readable.
+- The side panels can be resized by dragging the edge between panels. A double click restores the default width. Widths are not saved.
+- A permission decision leaves one line in the conversation. The output area appears only when there is output or there are processes.
+- The window has its own title bar instead of the Windows one. The window is moved by the empty area at the top and resized from its edges.
+- Changes and events start collapsed. The counter in the heading gives the number of rows.
+- Besides a one-line command, `run` accepts a multi-line PowerShell script, which is shown in full in the permission request. A one-line command can be allowed for the rest of the conversation. Scripts and long-running processes ask for permission every time.
+- A Codex or Claude Code request is cut off only when the agent has been silent for 15 minutes. Time spent waiting for permission does not count.
+- A new file keeps the line endings the model gave.
 
-Alkuperäinen projektidata säilytetään siirron ajan. Käytä migraation varmistuksessa kopiota. Jos prototyypin käyttäytyminen muuttuu perustellusti, kirjaa muutos ja sen vaikutus tähän.
+The original project data is kept during the port. Use a copy to check a migration. If the prototype's behaviour changes for a good reason, record the change and its effect here.

@@ -1,19 +1,19 @@
-# Kehitys ja tarkistus
+# Development and checks
 
-## Ennen muutosta
+## Before a change
 
-Etsi nykyinen omistaja [arkkitehtuurista](architecture.md). Etsi `rg`:llä toteutus, sen kutsujat ja ominaisuuteen liittyvät testit. Siirrossa tarkista myös [Python-vastine](migration.md). Vertaa samoja käyttötapauksia, tallennusmuotoja ja virhetilanteita ennen kuin yhdistät toteutuksia.
+Find the current owner in the [architecture](architecture.md). Use `rg` to find the implementation, its callers and the tests for the feature. When porting, also check the [Python counterpart](migration.md). Compare the same use cases, storage formats and error cases before you merge implementations.
 
-## Muutoksen aikana
+## During a change
 
-- Käytä olemassa olevia tietotyyppejä, virheitä ja palvelurajoja, kun niiden merkitys vastaa käyttötapausta.
-- Jos kaksi kutsujaa tarvitsevat saman säännön, toteuta sääntö sen tilan omistajassa ja kutsu sitä molemmista. Samannäköinen koodi voi kuulua eri moduuleihin, jos se toteuttaa eri säännön.
-- Jos yhteensopivuussovitin tarvitaan, pidä se sen rajapinnan lähellä, jonka vanhaa muotoa se lukee. Kirjaa yhteensopivuuden syy ja ehto sovittimen poistolle.
-- Lisää testi, kun nykyinen sarja ei kata konkreettista regressiota. Käytä ominaisuuden normaalia käynnistys- tai kutsupolkua. Tarkista tallennuksen muutoksissa myös vanha data ja keskeytyksen jälkeinen tila.
+- Use the existing data types, errors and service boundaries when their meaning fits the use case.
+- If two callers need the same rule, implement the rule in the owner of that state and call it from both. Code that looks the same can belong to different modules if it implements a different rule.
+- If a compatibility adapter is needed, keep it close to the interface whose old format it reads. Record why compatibility is needed and when the adapter can be removed.
+- Add a test when the current suite does not cover a concrete regression. Use the feature's normal startup or call path. For storage changes, also check old data and the state after an interruption.
 
-## Ennen luovutusta
+## Before handing over
 
-Rust-käännös käyttää SQLitea staattisesti. Asenna Rust-kohteeseen sopiva C-kääntäjä ja varmista, että se löytyy PATHista. Windowsin GNU-kohteella tarvitaan MinGW-w64:n GCC. MSVC-kohteella käytä Visual C++ Build Tools -ympäristöä.
+The Rust build links SQLite statically. Install a C compiler that fits the Rust target and make sure it is on PATH. The Windows GNU target needs GCC from MinGW-w64. For the MSVC target, use the Visual C++ Build Tools environment.
 
 ```powershell
 cargo fmt --check
@@ -24,10 +24,10 @@ python tests/local_model_smoke.py
 python tests/legacy_review_smoke.py
 ```
 
-Paikallismallin Windows-savukoe käyttää Pythonia testipalvelimena. Se tarkistaa Rustin release-binäärin suoratoiston, keskustelun jatkumisen, virhevastauksen, suuren tiedoston lukemisen, muokkaamisen ja palautuksen, komentojen eston sekä vanhan SQLite-arkiston lukemisen. Se ei kerro oikean mallin laadusta.
+The Windows smoke test for the local model uses Python as a test server. It checks the Rust release binary's streaming, continuing a conversation, an error response, reading, editing and reverting a large file, blocked commands, and reading an old SQLite archive. It says nothing about the quality of a real model.
 
-Oikean mallin laadun mittaa `tests/local_benchmark.py`. Se ajaa samat kysymykset, koodaustehtävät ja kahden istunnon tehtävät kuin Claude Coden vertailut, ilman karttaa (`SIECODE_NO_MAP=1`) ja kartan kanssa, ja tarkistaa tulokset piilotetuilla testeillä. Malli on SIECoden tallentamien asetusten mukainen, ja skripti käynnistää sen komennolla `siecode model`. Silmukkavahti pysäyttää ajon, joka saa saman virheen kahdeksasti tai ylittää 120 kutsua tai 20 minuuttia. Saman kutsun toistoa se ei laske, koska edistymisrivi näyttää vain tiedoston: saman tiedoston eri rivien luku näyttäisi toistolta. Pysäytetty ajo lasketaan epäonnistuneeksi syineen. Agentilla on oma vahtinsa (ks. arkkitehtuuri), joten vertailun vahti pysäyttää vain sen ohi päässeet ajot. Samat Claude Coden vertailut voi ajaa paikallista mallia vasten: aseta `ANTHROPIC_BASE_URL` llama-serverin osoitteeseen, anna mallin nimi ja ajo kerrallaan (`BENCH_WORKERS=1`). Näin sama malli mitataan kahdella agentilla. Vertailujen kopiot jakavat yhden Cargo-käännöskansion, joten tarkistus päivittää kopion lähdetiedostojen ajat ennen testejä. Muuten Cargo voisi käyttää toisen kopion testibinääriä.
+`tests/local_benchmark.py` measures a real model. It runs the same questions, coding tasks and two-session tasks as the Claude Code benchmarks, without the map (`SIECODE_NO_MAP=1`) and with it, and checks the results with hidden tests. The model follows SIECode's saved settings, and the script starts it with `siecode model`. A loop guard stops a run that gets the same error eight times or goes past 120 calls or 20 minutes. It does not count repeats of the same call, because a progress line shows only the file: reading different lines of one file would look like a repeat. A stopped run counts as failed, with its reason. The agent has its own guard (see the architecture), so the benchmark's guard only stops runs that get past it. The same Claude Code benchmarks can run against a local model: set `ANTHROPIC_BASE_URL` to the llama-server address, give the model's name, and run one at a time (`BENCH_WORKERS=1`). That measures the same model with two agents. The benchmark copies share one Cargo build folder, so verification updates the times of a copy's source files before testing. Otherwise Cargo could reuse another copy's test binary.
 
-Älä kutsu eguin `Context`- tai `Response`-metodeja `data_mut`-, `memory_mut`- tai `input`-sulkeumien sisällä. Kontekstin lukko jumittaa silloin ikkunan.
+Do not call egui `Context` or `Response` methods inside `data_mut`, `memory_mut` or `input` closures. The context lock then freezes the window.
 
-Tarkista muutettuun ominaisuuteen kuuluva käyttötapaus Windowsissa. Agentin käynnistystesti voi varmistaa ohjelmapolun ja argumentit testiprosessilla. Todellinen keskustelun jatkaminen, lupakehote ja keskeytys tarkistetaan kyseisen agentin omalla CLI:llä. Katso siirron hyväksymisnäytöt [siirtotaulukosta](migration.md). Kerro tuloksissa, mitä ajoit ja mikä jäi varmistamatta.
+Check the use case of the changed feature on Windows. An agent startup test can check the program path and arguments with a test process. Actually continuing a conversation, the permission prompt and interruption are checked with that agent's own CLI. See the port's acceptance evidence in the [migration table](migration.md). In the results, say what you ran and what was left unverified.

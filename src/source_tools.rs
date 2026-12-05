@@ -303,6 +303,13 @@ pub fn search(
     if !structural.is_empty() {
         result["structural_matches"] = json!(structural);
     }
+    // Searching a name usually means "where is this used"; the map knows more than the text.
+    if !regex
+        && offset == 0
+        && let Some(users) = crate::code_map::direct_users(project, query.trim(), cancel)
+    {
+        result["map"] = users;
+    }
     if !regex
         && offset == 0
         && (mode == "semantic" || (mode == "hybrid" && result["matches"] == json!([])))
@@ -772,8 +779,8 @@ mod tests {
         );
         // Multi-byte text must not break byte positions.
         assert_eq!(
-            names("a.js", "// ääö\nconst työ = 'ä';\nfunction ok(){}\n")[0].0,
-            "työ"
+            names("a.js", "// ñüé\nconst café = 'é';\nfunction ok(){}\n")[0].0,
+            "café"
         );
     }
 

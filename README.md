@@ -13,7 +13,7 @@ session at any time and still know your project and what was decided in it.
 > **Status: early development.** SIECode works and is measured on Windows today. Windows, Linux
 > and macOS are all targets. See [Platforms](#platforms).
 
-[Developer documentation (Finnish)](docs/README.md) · [Instructions for coding agents](AGENTS.md)
+[Developer documentation](docs/README.md) · [Instructions for coding agents](AGENTS.md)
 
 ## What it does
 
@@ -73,7 +73,7 @@ Nothing leaves your machine except what your chosen agent sends to its own provi
 
 Real Claude Code runs (version 2.1.334) on SIECode's own source. These are early results from
 one run per task. The scripts are in [tests](tests) so anyone can repeat them, and details are
-in the [performance notes](docs/performance.md) (Finnish).
+in the [performance notes](docs/performance.md).
 
 **Continuing work in a new session.** In session 1 the user gives requirements or a bug report
 and asks for part of the work. Session 2 is told only to continue ("Make the fix we discussed
@@ -117,7 +117,9 @@ harness. Each coding figure for SIECode's agent is one run of the six tasks.
 The map and history help a local model as much as they help Claude. The model itself was less of
 a limit than it first seemed: the first runs exposed faults in SIECode's agent, and fixing them
 took it from 3/6 to 5/6. Small models miscount indentation and repeat failing calls, so the agent
-now applies an edit that is off only in indentation and stops a call that keeps failing.
+now applies an edit that is off only in indentation and stops a call that keeps failing. They
+also search text before they ask the map, so a search for a code name now includes the map's list
+of everything that uses it: the agent then answered 96% of the questions with 33 calls.
 
 **Map accuracy.** Compared with the Rust compiler's own call graph of SIECode, the map found
 97.5% of 1,671 calls as certain connections; 5 of its connections were wrong.
@@ -218,3 +220,10 @@ SIECode is a native Rust port of the Python prototype in
 [SIECodePythonProto](SIECodePythonProto/README.md), which remains the functional reference. Its
 ideas about evidence come from the Semantic Intelligence Engine (SIE): every claim carries its
 source, certain and possible are kept apart, and nothing original is thrown away.
+
+## License
+
+SIECode is free software under the [GNU Affero General Public License, version 3 only](LICENSE)
+(AGPL-3.0-only). You may use, study, change and share it. If you distribute it, or offer a
+changed version to others over a network, you must make the complete source of that version
+available under the same license. That keeps SIECode and every version built on it open.

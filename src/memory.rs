@@ -221,7 +221,7 @@ pub fn history(project: &Path, query: &str) -> Result<String, String> {
             .map_err(db_error)?;
         if !turns.is_empty() {
             sections.push(format!(
-                "Paikallinen Rust-keskustelu\n\n{}",
+                "Local conversation\n\n{}",
                 turns.into_iter().rev().collect::<Vec<_>>().join("\n\n")
             ));
         }
@@ -253,16 +253,16 @@ pub fn history(project: &Path, query: &str) -> Result<String, String> {
             .map_err(db_error)?;
         if !turns.is_empty() {
             sections.push(format!(
-                "Python-arkisto\n\n{}",
+                "Python archive\n\n{}",
                 turns.into_iter().rev().collect::<Vec<_>>().join("\n\n")
             ));
         }
     }
     Ok(if sections.is_empty() {
         if query.is_empty() {
-            "Projektissa ei ole tallennettua keskustelua.".into()
+            "The project has no saved conversation.".into()
         } else {
-            "Hakuehtoa vastaavia viestejä ei löytynyt.".into()
+            "No messages matched the search.".into()
         }
     } else {
         sections.join("\n\n")

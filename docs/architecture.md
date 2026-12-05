@@ -1,53 +1,55 @@
-# Arkkitehtuuri
+# Architecture
 
-## Nykyinen Rust-koodi
+## Current Rust code
 
-| Vastuu | Omistaja |
+| Responsibility | Owner |
 | --- | --- |
-| Komentorivin jäsennys, projektipolku ja ohjelmien haku | [src/main.rs](../src/main.rs) |
-| Ikkunan tila, taustasäikeiden tapahtumat, lupapyyntöjen välitys ja mallipalvelimen käynnistys | [src/desktop.rs](../src/desktop.rs) |
-| Ikkunan piirto: keskustelu, viestikenttä, muutokset ja tapahtumat, kehys, asetukset, ikkunan oma otsikkopalkki sekä yhteiset värit, painikkeet ja vierityspalkit | [chat](../src/desktop/chat.rs) · [composer](../src/desktop/composer.rs) · [inspector](../src/desktop/inspector.rs) · [shell](../src/desktop/shell.rs) · [settings](../src/desktop/settings.rs) · [titlebar](../src/desktop/titlebar.rs) · [theme](../src/desktop/theme.rs) |
-| Paikallisagentin työkalut, luvat ja mallisilmukka | [src/local_agent.rs](../src/local_agent.rs) |
-| Paikallisagentin pysyvä työmuisti, arkisto ja kontekstin tiivistys | [src/journal.rs](../src/journal.rs) |
-| llama-server-yhteys, suoratoisto ja työkalukutsujen kokoaminen | [src/local_model.rs](../src/local_model.rs) |
-| Mallin asetukset ja prototyypin asetusten tuonti | [src/model_settings.rs](../src/model_settings.rs) |
-| Lähdekoodin listaus, sivutettu luku, rakenne ja tekstihaku agentille | [src/source_tools.rs](../src/source_tools.rs) |
-| Projektin indeksi: muuttuneiden tiedostojen tunnistus ja tekstihaku | [src/project_search.rs](../src/project_search.rs) |
-| Projektin kartta: määrittelyt, niiden yhteydet ja kysymyksiin vastaaminen | [src/code_map.rs](../src/code_map.rs) |
-| Kartan tarjoaminen muille agenteille MCP-palvelimena | [src/mcp.rs](../src/mcp.rs) |
-| Agenttien aiemmat keskustelut: Claude Coden istuntotiedostojen ja paikallisagentin arkiston haku ja sanatarkka luku | [src/agent_history.rs](../src/agent_history.rs) |
-| Lähdekoodin jäsennys määrittelyiksi ja viittauksiksi | [src/code_parser.rs](../src/code_parser.rs) · [tokens](../src/code_parser/tokens.rs) · [rust](../src/code_parser/rust.rs) · [typed](../src/code_parser/typed.rs) (C#) · [script](../src/code_parser/script.rs) (JS ja TS) · [python](../src/code_parser/python.rs) |
-| Projektitiedostojen rajaus, välittömät muokkaukset varmuuskopioineen, hyväksyntä ja palautus | [src/file_review.rs](../src/file_review.rs) |
-| Komennon ajo, tulosteen keruu, aikaraja ja lapsiprosessien rajaus | [src/agent_process.rs](../src/agent_process.rs) |
-| Keskustelun pitkäkestoiset prosessit, esimerkiksi kehityspalvelin | [src/processes.rs](../src/processes.rs) |
-| Codexin ja Claude Coden protokollat ikkunassa | [src/agent_bridge.rs](../src/agent_bridge.rs) |
-| Codexin ja Claude Coden terminaalikäynnistys ja istuntoargumentit | [src/agent.rs](../src/agent.rs) |
-| Keskusteluluettelo, tietokantayhteys ja vanhan SIEForge-arkiston luku | [src/memory.rs](../src/memory.rs) |
-| Komentorivin Git-tarkastelu | [src/review.rs](../src/review.rs) |
+| Command-line parsing, the project path and finding programs | [src/main.rs](../src/main.rs) |
+| Window state, background thread events, passing on permission requests and starting the model server | [src/desktop.rs](../src/desktop.rs) |
+| Drawing the window: conversation, message field, changes and events, frame, settings, the window's own title bar, and the shared colours, buttons and scroll bars | [chat](../src/desktop/chat.rs) · [composer](../src/desktop/composer.rs) · [inspector](../src/desktop/inspector.rs) · [shell](../src/desktop/shell.rs) · [settings](../src/desktop/settings.rs) · [titlebar](../src/desktop/titlebar.rs) · [theme](../src/desktop/theme.rs) |
+| The local agent's tools, permissions and model loop | [src/local_agent.rs](../src/local_agent.rs) |
+| The local agent's persistent working memory, archive and context compaction | [src/journal.rs](../src/journal.rs) |
+| The llama-server connection, streaming and assembling tool calls | [src/local_model.rs](../src/local_model.rs) |
+| Model settings and importing the prototype's settings | [src/model_settings.rs](../src/model_settings.rs) |
+| Listing source code, paged reading, structure and text search for the agent | [src/source_tools.rs](../src/source_tools.rs) |
+| The project index: detecting changed files and text search | [src/project_search.rs](../src/project_search.rs) |
+| The project map: definitions, their connections and answering questions | [src/code_map.rs](../src/code_map.rs) |
+| Offering the map to other agents as an MCP server | [src/mcp.rs](../src/mcp.rs) |
+| Agents' earlier conversations: searching and exactly reading Claude Code's session files and the local agent's archive | [src/agent_history.rs](../src/agent_history.rs) |
+| Parsing source code into definitions and references | [src/code_parser.rs](../src/code_parser.rs) · [tokens](../src/code_parser/tokens.rs) · [rust](../src/code_parser/rust.rs) · [typed](../src/code_parser/typed.rs) (C#) · [script](../src/code_parser/script.rs) (JS and TS) · [python](../src/code_parser/python.rs) |
+| Confining paths to the project, immediate edits with backups, approval and revert | [src/file_review.rs](../src/file_review.rs) |
+| Running a command, collecting output, time limits and containing child processes | [src/agent_process.rs](../src/agent_process.rs) |
+| A conversation's long-running processes, such as a development server | [src/processes.rs](../src/processes.rs) |
+| The Codex and Claude Code protocols in the window | [src/agent_bridge.rs](../src/agent_bridge.rs) |
+| Starting Codex and Claude Code in a terminal, and their session arguments | [src/agent.rs](../src/agent.rs) |
+| The conversation list, the database connection and reading the old SIEForge archive | [src/memory.rs](../src/memory.rs) |
+| Git review on the command line | [src/review.rs](../src/review.rs) |
 
-## Vastuut Rust-siirrossa
+## Responsibilities in the Rust port
 
-Työpöytäikkuna piirtää prototyypin kolmen paneelin rakenteen eframella ja Glow-renderöinnillä. Logo ja maskotti ovat kansiossa `assets` prototyypin SVG-tiedostojen kopioina. [VT323-fontti](../assets/VT323-Regular.ttf) on mukana [OFL-lisenssillä](../assets/VT323-OFL.txt). Windowsin kansiovalitsin käyttää järjestelmän omaa valintaikkunaa.
+The desktop window draws the prototype's three-panel layout with eframe and Glow rendering. The logo and mascot are in `assets` as copies of the prototype's SVG files. The [VT323 font](../assets/VT323-Regular.ttf) is included under the [OFL license](../assets/VT323-OFL.txt). The Windows folder picker uses the system's own dialog.
 
-- **Käyttöliittymä** esittää projektin ja keskustelun tilan. Se välittää käyttäjän toimet sovelluksen komentopolulle ja käyttää samaa polkua riippumatta valitusta agentista.
-- **Projektin käsittely** omistaa polkujen rajauksen, tiedosto-operaatiot ja muutosten tarkistuksen sekä palautuksen. Projektin tilaa muuttavat toiminnot käyttävät samaa omistajaa kaikista käyttöliittymän näkymistä.
-- **Keskustelu ja SIE-muisti** omistavat haun, tallennetut viestit, havainnot ja kontekstin tiivistyksen. Tallenna alkuperäisen aineiston viite, kun aktiivinen konteksti tiivistyy.
-- **Agentti-integraatiot** sovittavat Codexin, Claude Coden ja paikallisen mallin tapahtumat sovelluksen käyttötapauksiin. Pidä palvelukohtaiset protokollat niiden omissa sovittimissa. Yhdistä vain merkitykseltään yhtenevät tapahtumat. Säilytä agenttikohtaiset istuntotunnisteet ja lupapyyntöjen merkitys.
+- **The user interface** shows the state of the project and the conversation. It passes the user's actions to the application's command path and uses the same path whichever agent is chosen.
+- **Project handling** owns confining paths, file operations, and checking and reverting changes. Every view of the interface uses this same owner for actions that change the project.
+- **Conversation and SIE memory** own search, saved messages, observations and context compaction. Keep a reference to the original material when the active context is compacted.
+- **Agent integrations** adapt the events of Codex, Claude Code and the local model to the application's use cases. Keep each service's protocol in its own adapter. Merge only events that mean the same thing. Keep each agent's session IDs and the meaning of its permission requests.
 
-## Projektin kartta
+## The project map
 
-Tietokanta sisältää vain sen, mitä kukin tiedosto itse sanoo: määrittelyt, tuonnit ja kirjoitetut viittaukset. Tiedostojen väliset yhteydet selvitetään vasta kysyttäessä. Siksi tiedoston muuttuessa riittää lukea se uudelleen, eikä vanhentuneita yhteyksiä jää. `project_search::sync` ajetaan ennen jokaista hakua ja karttakysymystä, joten muokkaajien ei tarvitse ilmoittaa muutoksistaan.
+The database holds only what each file says itself: definitions, imports and written references. Connections between files are worked out when a question is asked. So when a file changes, reading that file again is enough, and no stale connections remain. `project_search::sync` runs before every search and map question, so editors do not need to report their changes.
 
-Jäsennin on oma, eikä se käytä kääntäjää tai ulkoista kirjastoa. Kielet jakavat merkkien luvun, lausekkeet ja nimien seurannan. Uusi kieli tarvitsee rivin `LANGUAGES`-taulukkoon ja oman määrittelyjen lukijan. Kun jäsentimen tulos muuttuu, kasvata vakiota `code_parser::VERSION`, jotta vanhat indeksit luetaan uudelleen.
+The parser is SIECode's own and uses no compiler or external library. The languages share character reading, expressions and name tracking. A new language needs a row in the `LANGUAGES` table and its own reader for definitions. When the parser's output changes, increase the constant `code_parser::VERSION` so that old indexes are read again.
 
-Yhteys on varma, kun nimi tai arvon tyyppi johtaa määrittelyyn. Jos arvon tyyppiä ei tunneta, harvinainen nimi antaa mahdollisen yhteyden. Yleiset nimet, kuten `get`, jätetään silloin pois. C#:n ylikuormitukset käsitellään yhtenä, koska argumenttien tyyppejä ei päätellä.
+A connection is certain when a name or a value's type leads to a definition. If a value's type is unknown, a rare name gives a possible connection. Common names such as `get` are then left out. C# overloads are treated as one, because argument types are not inferred.
 
-Sanoista koodiin vievä `find` käyttää indeksin tekstihakua (`project_search::best_files`) ja nimeää jokaisen osuman ympäröivän määrittelyn. Kartan kuvaus agentille on vakiossa `code_map::DESCRIPTION`. Paikallisagentti ja MCP-palvelin käyttävät samaa kuvausta. `Agent::attach_map` liittää palvelimen Claude Coden ja Codexin käynnistyksiin.
+`find`, which leads from words to code, uses the index's text search (`project_search::best_files`) and names the definition around each hit. The map's description for agents is in the constant `code_map::DESCRIPTION`. The local agent and the MCP server use the same description. `Agent::attach_map` attaches the server when Claude Code and Codex start.
 
-Kartan operaatiot `history` ja `message` kuuluvat `agent_history`-moduulille, ja `code_map::query` ohjaa ne sille ennen koodi-indeksin päivitystä. Moduuli lukee Claude Coden istuntotiedostot (JSON-rivejä) vain lukien ja paikallisagentin `agent_archive`-taulun yhteen tekstihakuun projektin muistitietokannassa (`.siecode/local.sqlite`). Hakemisto on johdettu tieto: alkuperäiset tiedostot pysyvät lähteenä. Jokainen kysymys lukee ensin tiedostoihin lisätyt kokonaiset rivit. Jos tiedosto on lyhentynyt, se luetaan alusta. Claude Coden tiedostomuoto ei ole dokumentoitu rajapinta, joten sen tulkinta on yhdessä funktiossa (`claude_messages`), ja testi kuvaa odotetun muodon. Codexin istuntoja ei vielä lueta. Paikallisagentin työkalut `history_search` ja `history_get` käyttävät samaa hakemistoa, joten paikallisagentti löytää myös aiemmat tehtävänsä ja Claude Coden istunnot. Paikallisagentin arkistosta hakemistoon tulee vain käyttäjän ja agentin kirjoittama teksti, ei työkalukutsuja tuloksineen, jotta uusi istunto lukee keskustelun eikä työvaiheita. Työmuisti (`journal`) omistaa vain aktiivisen ikkunan, arkiston kirjoittamisen ja tiivistyksen.
+The local agent's text search adds the map's answer when the query is a code name: `code_map::direct_users` lists the definitions that use it directly and counts the tests. Most calls are written without the module path, so the text alone finds only some of them. Small models search before they ask the map, and listed 3 of 17 callers before this.
 
-Paikallisagentin mallisilmukka (`local_agent::work`) seuraa samoja työkalukutsuja (`Repeats`). Kun täsmälleen sama kutsu epäonnistuu kolmannen kerran, mallille kerrotaan, ettei sitä pidä toistaa, ja viidennellä kerralla tehtävä pysähtyy virheeseen. Saman lukukutsun toistosta muistutetaan, mutta laskuri nollautuu, kun jokin tiedosto muuttuu, koska uudelleenluku on silloin oikein. Jos muokkauksen vanha teksti ei osu mihinkään mutta vastaa rivi riviltä yhtä kohtaa sisennystä ja rivien lopun välilyöntejä lukuun ottamatta, `file_review::edit` tekee muokkauksen siihen, siirtää uuden tekstin sisennyksen samalla tavalla ja kertoo tästä tuloksessa. Muuten virhe kertoo, missä teksti on: osumien rivit tai lähimmät rivit numeroituina. Paikalliset mallit toistivat aiemmin epäonnistunutta muokkausta tai hakua jopa tunnin.
+The map operations `history` and `message` belong to the `agent_history` module, and `code_map::query` routes them there before updating the code index. The module reads Claude Code's session files (JSON lines) read-only, and the local agent's `agent_archive` table, into one text search in the project's memory database (`.siecode/local.sqlite`). The index is derived data: the original files remain the source. Every question first reads the complete lines added to the files. If a file has shrunk, it is read from the start. Claude Code's file format is not a documented interface, so its interpretation is in one function (`claude_messages`), and a test describes the expected format. Codex sessions are not read yet. The local agent's tools `history_search` and `history_get` use the same index, so the local agent also finds its earlier tasks and Claude Code's sessions. From the local agent's archive, only the text the user and the agent wrote enters the index, not tool calls and their results, so a new session reads the conversation rather than the work steps. The working memory (`journal`) owns only the active window, writing the archive and compaction.
 
-`local_model` omistaa llama-serverin elinkaaren. Palvelin liitetään Windowsin job-objektiin, joten se päättyy SIECoden mukana. `siecode model` ja `siecode ask` käynnistävät sen tallennetuilla asetuksilla samalla funktiolla kuin työpöytäsovellus (`start_server`), ja `ModelSettings::can_start` kertoo kaikille, voiko mallin käynnistää.
+The local agent's model loop (`local_agent::work`) tracks identical tool calls (`Repeats`). When exactly the same call fails a third time, the model is told not to repeat it, and on the fifth time the task stops with an error. Repeating the same read gets a reminder, but the count resets when a file changes, because reading again is then right. If an edit's old text matches nothing but matches one place line by line apart from indentation and trailing spaces, `file_review::edit` makes the edit there, shifts the new text's indentation the same way, and says so in the result. Otherwise the error says where the text is: the lines of the matches, or the closest lines, numbered. Local models used to repeat a failing edit or search for up to an hour.
 
-Päivitä yllä oleva omistajuustaulukko oikeilla poluilla sitä mukaa, kun vastuut siirtyvät Rustiin. Pidä esityksen, tallennuksen ja agentin riippuvuudet yksisuuntaisina. Tee siirrettävän toiminnon virhe- ja keskeytyspolku näkyväksi kutsujalle.
+`local_model` owns the llama-server lifecycle. The server is attached to a Windows job object, so it ends with SIECode. `siecode model` and `siecode ask` start it with the saved settings through the same function as the desktop app (`start_server`), and `ModelSettings::can_start` tells everyone whether the model can be started.
+
+Update the ownership table above with the right paths as responsibilities move to Rust. Keep the dependencies between presentation, storage and agents one-directional. Make the error and interruption path of a ported feature visible to its caller.

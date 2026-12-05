@@ -7,6 +7,7 @@
 use crate::code_parser::{self, EXTERNAL, RELATIVE, join, last};
 use crate::{agent_history, project_search};
 use rusqlite::{Connection, Row, params};
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -218,6 +219,48 @@ pub fn query(
         );
     }
     Ok(answer.trim_end().to_owned())
+}
+
+/// Who uses one definition directly, for a text search of its name. Most calls are written
+/// without the module path, so the text alone misses them; the map follows imports. None when
+/// the query is not a code name, or names nothing or several things.
+pub fn direct_users(project: &Path, name: &str, cancel: &AtomicBool) -> Option<Value> {
+    let code_like = name.len() <= 200
+        && name.chars().any(char::is_alphabetic)
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '.'));
+    if !code_like {
+        return None;
+    }
+    let index = project_search::sync(project, cancel).ok()?;
+    let map = Map::new(&index.db, cancel).ok()?;
+    let found = map.find(name).ok()?;
+    if found.is_empty() || found.iter().any(|symbol| symbol.full() != found[0].full()) {
+        return None;
+    }
+    let mut users = BTreeMap::new();
+    let mut tests = 0;
+    for part in &found {
+        for user in map.users(part).ok()? {
+            if map.is_test(&user) {
+                tests += 1;
+            } else {
+                users.insert(user.label(), ());
+            }
+        }
+    }
+    let users: Vec<String> = users.into_keys().collect();
+    let shown = &users[..users.len().min(40)];
+    Some(json!({
+        "definition": format!("{} {}  {}", found[0].kind, found[0].label(), found[0].place()),
+        "used_directly_by": shown,
+        "more": users.len() - shown.len(),
+        "tests": tests,
+        "note": "From the project map, which follows imports, so it includes calls that do not \
+                 contain the searched text. Ask map impact for what these lead to and which \
+                 tests cover them."
+    }))
 }
 
 /// The command line's form: the operation followed by its targets.
@@ -1987,6 +2030,34 @@ mod tests {
 
     fn ask(root: &tempfile::TempDir, question: &str) -> String {
         command(root.path(), question).unwrap()
+    }
+
+    #[test]
+    fn a_searched_name_lists_users_the_text_does_not_show() {
+        let root = project(&[
+            (
+                "src/main.rs",
+                "mod store;\nmod app;\nfn main() { app::run(); }\n",
+            ),
+            (
+                "src/store.rs",
+                "pub fn open_db() {}\n#[test]\nfn opens() { open_db(); }\n",
+            ),
+            (
+                "src/app.rs",
+                "use crate::store::open_db;\npub fn run() { open_db(); }\npub fn load() { crate::store::open_db(); }\n",
+            ),
+        ]);
+        let cancel = AtomicBool::new(false);
+        let users = direct_users(root.path(), "store::open_db", &cancel).unwrap();
+        assert_eq!(
+            users["used_directly_by"],
+            json!(["app::load  src/app.rs:3", "app::run  src/app.rs:2"])
+        );
+        assert_eq!(users["tests"], 1);
+        // Words and unknown names are left to the text search.
+        assert!(direct_users(root.path(), "open the db", &cancel).is_none());
+        assert!(direct_users(root.path(), "store::missing", &cancel).is_none());
     }
 
     #[test]

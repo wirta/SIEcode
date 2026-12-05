@@ -1,12 +1,12 @@
-# SIECoden kehittäjädokumentaatio
+# SIECode developer documentation
 
-Agenttien yhteiset työohjeet ovat juuressa [AGENTS.md](../AGENTS.md). [CLAUDE.md](../CLAUDE.md) tuo ne Claude Codeen yhdestä lähteestä.
+The working instructions shared by all agents are in [AGENTS.md](../AGENTS.md) at the root. [CLAUDE.md](../CLAUDE.md) brings them into Claude Code from that single source.
 
-| Dokumentti | Milloin avata |
+| Document | When to open it |
 | --- | --- |
-| [Arkkitehtuuri](architecture.md) | Ennen kuin muutat moduulirajaa, lisäät omistajan tai etsit uudelleenkäytettävää toteutusta |
-| [Kehitys ja tarkistus](development.md) | Kun teet koodimuutoksen tai varmistat sen ennen luovutusta |
-| [Rust-siirto](migration.md) | Kun vertaat Rustin toimintaa Python-prototyyppiin tai siirrät ominaisuuden |
-| [Suorituskyky](performance.md) | Kun muutat käynnistystä, muistinkäyttöä tai tavallista käyttötapausta suurissa projekteissa |
+| [Architecture](architecture.md) | Before you change a module boundary, add an owner or look for an implementation to reuse |
+| [Development and checks](development.md) | When you make a code change or verify it before handing it over |
+| [Rust port](migration.md) | When you compare Rust behaviour with the Python prototype or port a feature |
+| [Performance](performance.md) | When you change startup, memory use or a common use case in large projects |
 
-Päivitä vain muuttunutta tietoa omassa dokumentissaan. Linkitä siihen muista dokumenteista. Käyttökomennot löytyvät [projektin README:stä](../README.md).
+Update only the information that changed, in the document that owns it. Link to it from other documents. Commands for users are in the [project README](../README.md).

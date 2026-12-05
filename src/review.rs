@@ -3,12 +3,15 @@ use std::path::Path;
 use std::process::{Command, ExitStatus};
 
 const VIEWS: [(&str, &[&str]); 3] = [
-    ("Git-tila", &["status", "--short", "--untracked-files=all"]),
     (
-        "Indeksi",
+        "Git status",
+        &["status", "--short", "--untracked-files=all"],
+    ),
+    (
+        "Index",
         &["diff", "--no-ext-diff", "--no-textconv", "--cached"],
     ),
-    ("Työpuu", &["diff", "--no-ext-diff", "--no-textconv"]),
+    ("Working tree", &["diff", "--no-ext-diff", "--no-textconv"]),
 ];
 
 fn commands(project: &Path) -> Result<impl Iterator<Item = (&'static str, Command)> + '_, String> {

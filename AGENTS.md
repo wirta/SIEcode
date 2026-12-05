@@ -1,11 +1,11 @@
 # SIECode
 
-Kehitä SIECodea natiivina Rust-sovelluksena. [Dokumentaation hakemisto](docs/README.md) ohjaa muutoksen kannalta oikeisiin ohjeisiin.
+Develop SIECode as a native Rust application. The [documentation index](docs/README.md) points to the instructions that matter for a change.
 
-1. Lue [arkkitehtuuri](docs/architecture.md) ja etsi nykyiset toteutukset, kutsujat ja testit ennen muutosta. Hae sekä ominaisuuden nimellä että sen käsittelemän datan tai rajapinnan nimellä.
-2. Pidä kullakin toiminnolla yksi omistava moduuli. Laajenna olemassa olevaa toteutusta. Jos korvaat sen, siirrä kutsujat ja poista vanha tuotantopolku samassa muutoksessa, kun yhteensopivuus sen sallii.
-3. Pidä käyttöliittymässä esitys ja syötteen käsittely. Anna projektin, tallennuksen, lupien ja agenttien omistajille päätösvalta omasta tilastaan. Säilytä virheiden, keskeytyksen ja uudelleenyrityksen merkitys moduulirajojen yli.
-4. Suosi suoria kutsuja ja selkeitä tyyppejä. Perustele uusi riippuvuus, rinnakkainen toteutus tai uusi abstraktio sillä konkreettisella tarpeella, jonka se ratkaisee.
-5. Tarvittaessa päivitä [siirtotaulukko](docs/migration.md) ja arkkitehtuurin omistajuuskartta. Tarkista toteutus [kehitysohjeen](docs/development.md) mukaan. Käytä [mittausohjetta](docs/performance.md), kun muutos vaikuttaa käynnistykseen, muistiin, indeksointiin tai käyttöliittymän vasteeseen.
+1. Read the [architecture](docs/architecture.md) and find the current implementations, callers and tests before a change. Search both by the feature's name and by the name of the data or interface it handles.
+2. Give each function one owning module. Extend the existing implementation. If you replace it, move its callers and remove the old production path in the same change, when compatibility allows.
+3. Keep presentation and input handling in the user interface. Let the owners of the project, storage, permissions and agents decide about their own state. Keep the meaning of errors, interruption and retries across module boundaries.
+4. Prefer direct calls and clear types. Justify a new dependency, a parallel implementation or a new abstraction by the concrete need it solves.
+5. When needed, update the [migration table](docs/migration.md) and the architecture's ownership map. Check the implementation against the [development guide](docs/development.md). Use the [measurement guide](docs/performance.md) when a change affects startup, memory, indexing or interface response.
 
-`SIECodePythonProto/` on toiminnallinen vertailukohta. Kansiossa työskentelyyn pätee lisäksi sen oma `AGENTS.md`.
+`SIECodePythonProto/` is the functional reference. Work in that folder also follows its own `AGENTS.md`.

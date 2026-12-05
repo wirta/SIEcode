@@ -294,7 +294,7 @@ impl Agent {
             .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
             .spawn()
             .map(|_| ())
-            .map_err(|error| format!("Agentti ei käynnistynyt: {error}"))
+            .map_err(|error| format!("The agent did not start: {error}"))
     }
 
     fn command(
