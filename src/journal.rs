@@ -455,61 +455,6 @@ impl Journal {
         }))
     }
 
-    pub fn history_search(&self, query: &str) -> Result<Value, String> {
-        let terms = terms(query);
-        let mut statement = self
-            .db
-            .prepare(
-                "SELECT id, kind, messages FROM agent_archive
-                 WHERE task = ?1 AND kind != 'compaction' ORDER BY id DESC LIMIT 8000",
-            )
-            .map_err(error)?;
-        let rows = statement
-            .query_map([&self.task], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(error)?;
-        let mut scored = Vec::new();
-        for row in rows {
-            let (id, kind, messages) = row.map_err(error)?;
-            let text = readable(&messages);
-            let score = score(&terms, &text);
-            if score > 0 {
-                let preview: String = text.chars().take(700).collect();
-                scored.push((score, json!({"id":id, "kind":kind, "preview":preview})));
-            }
-        }
-        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        if scored.is_empty() {
-            // Other conversations and the Python archive remain searchable as excerpts.
-            return Ok(
-                json!({"matches":[], "other_conversations":memory::history(&self.project, query)?}),
-            );
-        }
-        Ok(
-            json!({"matches":scored.into_iter().take(12).map(|(_, value)| value).collect::<Vec<_>>()}),
-        )
-    }
-
-    pub fn history_get(&self, id: i64, offset: usize) -> Result<Value, String> {
-        let (kind, messages): (String, String) = self
-            .db
-            .query_row(
-                "SELECT kind, messages FROM agent_archive WHERE task = ?1 AND id = ?2",
-                params![self.task, id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(error)?
-            .ok_or("Archived message not found. Use an ID returned by history_search.")?;
-        let (content, next) = slice(&readable(&messages), offset, 12_000);
-        Ok(json!({"kind":kind, "content":content, "next_offset":next}))
-    }
-
     pub fn pin(&self, text: &str, source: Option<i64>) -> Result<Value, String> {
         if text.trim().is_empty() || text.len() > 16_000 {
             return Err("A pin must contain between 1 and 16,000 bytes".into());
@@ -731,11 +676,16 @@ mod tests {
         }
         // The dropped beginning is still exact in the archive, also after reopening.
         let journal = Journal::open(&project, "local:t", 1000).unwrap();
-        let found = journal.history_search("old answer").unwrap();
-        let id = found["matches"][0]["id"].as_i64().unwrap();
+        let found = crate::agent_history::search(&project, "old answer").unwrap();
+        let id = found
+            .split('#')
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
         assert!(
-            journal.history_get(id, 0).unwrap()["content"]
-                .as_str()
+            crate::agent_history::message(&project, id)
                 .unwrap()
                 .contains("old answer")
         );

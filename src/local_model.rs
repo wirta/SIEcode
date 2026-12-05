@@ -91,6 +91,8 @@ const SERVER_LOG_LIMIT: usize = 64 * 1024;
 pub struct Server {
     child: std::process::Child,
     output: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>,
+    /// The server ends with SIECode, even when SIECode does not end cleanly.
+    _job: Option<crate::agent_process::Job>,
 }
 
 #[cfg(windows)]
@@ -197,7 +199,50 @@ pub fn start_server(settings: &ModelSettings) -> Result<Server, String> {
         child.stderr.take().expect("model stderr pipe"),
         output.clone(),
     );
-    Ok(Server { child, output })
+    let job = crate::agent_process::Job::attach(&child).ok();
+    Ok(Server {
+        child,
+        output,
+        _job: job,
+    })
+}
+
+/// Start the model with the saved settings and keep it running until SIECode is stopped,
+/// so that several tasks share one loaded model.
+#[cfg(windows)]
+pub fn serve(settings: &ModelSettings) -> Result<(), String> {
+    if let Some(models) = available(settings.port) {
+        return Err(format!(
+            "A model server already answers on port {}: {}",
+            settings.port,
+            models.join(", ")
+        ));
+    }
+    if !settings.can_start() {
+        return Err("Choose a GGUF file or a Hugging Face model in Settings first".into());
+    }
+    let mut server = start_server(settings)?;
+    eprintln!("Starting llama-server on port {}", settings.port);
+    let mut ready = false;
+    loop {
+        if let Some(status) = server.status().map_err(|error| error.to_string())? {
+            let log = server.output();
+            let tail: Vec<&str> = log.lines().rev().take(20).collect();
+            let tail: Vec<&str> = tail.into_iter().rev().collect();
+            return Err(format!(
+                "llama-server ended ({status}):\n{}",
+                tail.join("\n")
+            ));
+        }
+        if !ready && available(settings.port).is_some() {
+            println!(
+                "Model ready at http://127.0.0.1:{}/v1. Stop it with Ctrl+C.",
+                settings.port
+            );
+            ready = true;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// Ask the executable itself; a file name does not prove TurboQuant support.

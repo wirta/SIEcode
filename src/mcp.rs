@@ -71,7 +71,7 @@ fn answer(project: &Path, line: &str) -> Option<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "operation": {"type": "string", "enum": ["find", "explain", "impact", "path", "overview", "history", "message"]},
+                    "operation": {"type": "string", "enum": code_map::OPERATIONS},
                     "target": {"type": "string"},
                     "to": {"type": "string"},
                 },

@@ -71,6 +71,23 @@ Kartta puolitti hinnan ja työkalukutsut kummallakin mallilla, ja syötetokenit 
 
 Ensimmäisessä ajossa kysymykset, joissa ei ollut koodin nimeä (Stop-painike, mallin asetukset), alkoivat yleiskuvalla ja jatkuivat tekstihaulla. Siksi kartta sai `find`-kysymyksen. Sen jälkeen Sonnet vastasi asetuskysymykseen yhdellä kutsulla neljän sijaan ja Stop-kysymykseen neljällä seitsemän sijaan. Haiku käy Stop-polun yhä läpi noin kymmenellä kutsulla, koska se lukee pysäytyksen toteutuksen. Ajo tuotti myös kaksi korjausta: kartta hyväksyy nimen, jonka edessä on määrittelyn laji (`method a::B::c`), ja testien apufunktiot eivät enää näy testeinä.
 
+### Paikallinen malli
+
+`tests/local_benchmark.py` ajaa samat kysymykset, koodaustehtävät ja kahden istunnon tehtävät SIECoden omalla agentilla. Malli: Qwen3.6-35B-A3B (unsloth UD-Q4_K_M), TurboQuant-llama-server, 178 072 tokenin konteksti, `--reasoning off`, lämpötila 0,6. SIECode käynnisti palvelimen itse tallennetuilla asetuksilla. Kone: RTX 3080 Ti 12 Gt, Ryzen 9 5900X, 32 Gt, Windows 10. Malli latautui 42 sekunnissa ja käytti 11,3 Gt näyttömuistia ja 12,8 Gt keskusmuistia. Yksi ajo kustakin tehtävästä, 5.12.2026. Kontekstitokenit ovat jokaisen mallikutsun kontekstin summa.
+
+Ensimmäinen ajo paljasti kolme vikaa, jotka korjattiin ennen toista ajoa: karttatyökalulle annettiin prosessityökalun operaatiot, paikallisagentin `history_search` haki vain nykyisestä tehtävästä, ja kehote neuvoi karttaa ylimalkaisesti. Toisessa ajossa kehote nimeää, mikä karttakysymys sopii mihinkin pyyntöön, ja käskee hakea aiemman keskustelun, kun käyttäjä viittaa siihen.
+
+| Ehto | Kysymykset oikein | Koodaus ratkaistu | Kahden istunnon tehtävät | Työkalukutsut (kysymykset + koodaus) | Kontekstitokenit (kysymykset + koodaus) | Aika (kysymykset + koodaus) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Ilman karttaa | 86 % | 3/6 | 0/3 | 216 | 3 136 000 | 1 119 s |
+| Kartta, ensimmäinen ajo | 88 % | 4/6 | 0/3, korjauksen jälkeen 1/3 | 199 | 2 323 000 | 968 s |
+| Kartta, korjattu agentti | 88 % | 5/6 | 1/3 | 142 | 1 255 000 | 665 s |
+| Ensimmäisen istunnon jatkaminen | | | 3/3 | | | |
+
+Korjattu agentti ratkaisi koodaustehtävistä viisi kuudesta, kun ilman karttaa ratkesi kolme. Se luki 60 % vähemmän kontekstia ja käytti 41 % vähemmän aikaa. `path`-kysymykseen riitti yksi karttakutsu, kun ensimmäisessä ajossa kutsuja oli 24. Kahden istunnon tehtävissä jokainen toinen istunto haki nyt ensin aiemman keskustelun ja löysi vaatimukset. Kaksi kolmesta epäonnistui silti toteutukseen: malli jakoi nimen vain alaviivoista eikä `walk`-tehtävän toteutus täyttänyt kaikkia sääntöjä. Jatkettu istunto, jossa kaikki oli yhä kontekstissa, ratkaisi kaikki kolme. Paikallisella mallilla historia siis löytyy, mutta sen soveltaminen on heikompaa kuin Claudella.
+
+Kumpikaan ehto ei ratkaissut `database`-kysymystä: se pyytää 17 funktiota, ja malli luetteli niistä kolme. Ilman silmukkavahtia yksi ensimmäisen ajon kahden istunnon tehtävä jatkui 37 minuuttia ja 193 kutsua, koska rikkinäinen `history_get` epäonnistui 40 kertaa. Toisessa ajossa vahti pysäytti kaksi ajoa: toinen luki samaa tiedostoa kahdeksan kertaa, toinen yritti samaa epäonnistuvaa muokkausta viidesti.
+
 ### Työn jatkaminen uudessa istunnossa
 
 `tests/claude_session_benchmark.py` jakaa kolme tehtävää kahteen istuntoon. Ensimmäisessä istunnossa käyttäjä antaa vaatimukset tai vikailmoituksen ja pyytää vain osan työstä. Toinen istunto saa pelkän jatkopyynnön, kuten "Make the fix we discussed last time". Tarvittava tieto on sanottu vain ensimmäisessä istunnossa, ei koodissa. Toisen istunnon ehdot: uusi istunto ilman SIECodea, uusi istunto SIECoden kartan ja keskusteluhistorian kanssa sekä ensimmäisen istunnon jatkaminen (`--resume`), jossa kaikki on yhä kontekstissa. Jokainen pari toimii omassa kopiossaan, ja tulos tarkistetaan piilotetulla testillä ja koko testisarjalla. Yksi ajo kustakin, luvut ovat toisen istunnon summia kolmesta tehtävästä.

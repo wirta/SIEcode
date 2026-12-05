@@ -41,6 +41,7 @@ Usage:
   siecode history [--project DIR] [-- SEARCH]
   siecode map [--project DIR] [-- QUESTION]
   siecode mcp [--project DIR]
+  siecode model
   siecode source-search [--project DIR] -- QUERY
   siecode reindex [--project DIR]
   siecode changes [--project DIR]
@@ -56,7 +57,8 @@ History covers this project's Claude Code sessions and the local agent's archive
 mcp offers the map to Claude Code, Codex and other MCP clients on standard input and output.
 Install and authenticate Codex or Claude Code separately.
 The local command uses the local model configured in Codex.
-The ask command runs the local agent with llama-server on loopback.
+The ask command runs the local agent with llama-server on loopback, and starts the model from
+the saved settings when none answers. model starts it and keeps it running until stopped.
 Its file edits are live. Review them with pending, preview, approve and revert.";
 
 enum Action {
@@ -122,6 +124,14 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         Some("preview") => Action::Preview,
         Some("approve") => Action::Decide(file_review::Decision::Approve),
         Some("revert") => Action::Decide(file_review::Decision::Revert),
+        #[cfg(windows)]
+        Some("model") => {
+            if args.next().is_some() {
+                return Err("Usage: siecode model".into());
+            }
+            local_model::serve(&model_settings::ModelSettings::load()?.with_environment()?)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         #[cfg(windows)]
         Some("gui") => {
             let project = match args.next() {

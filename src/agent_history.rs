@@ -57,7 +57,8 @@ pub fn search(project: &Path, words: &str) -> Result<String, String> {
         ));
     }
     Ok(format!(
-        "Earlier messages, most relevant first. Read one exactly with message NUMBER.\n{}\n",
+        "Earlier messages, most relevant first. Read one exactly by its number (map message \
+         NUMBER, or history_get).\n{}\n",
         rows.join("\n")
     ))
 }
@@ -161,7 +162,8 @@ fn sessions(db: &Connection) -> Result<String, String> {
         return Ok("No earlier conversation is recorded for this project.\n".into());
     }
     let mut answer = String::from(
-        "Latest sessions, newest first. Read any message exactly with message NUMBER; \
+        "Latest sessions, newest first. Read any message exactly by its number (map message \
+         NUMBER, or history_get); \
          search them with history WORDS.\n",
     );
     for (session, agent, start, end, count) in found {

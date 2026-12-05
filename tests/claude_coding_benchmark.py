@@ -250,6 +250,11 @@ def verify_one(folder, spec, target):
         if left:
             return False, f"still named in {left}"
     if spec["language"] == "rust":
+        # Copies share one build folder, and Cargo rebuilds only sources newer than its last build.
+        # Without this, a copy whose files are older is judged by another copy's test binary.
+        now = time.time()
+        for path in (folder / "src").rglob("*.rs"):
+            os.utime(path, (now, now))
         if spec["test"]:
             (folder / "src" / "hidden_check.rs").write_text(RUST_PREAMBLE + spec["test"], encoding="utf8")
             main = folder / "src" / "main.rs"

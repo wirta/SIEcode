@@ -64,7 +64,9 @@ with tempfile.TemporaryDirectory(prefix="siecode-smoke-") as scratch:
     db.executescript("CREATE TABLE conversation_archive(id INTEGER PRIMARY KEY, task_id TEXT, role TEXT, content TEXT); INSERT INTO conversation_archive VALUES (1, 'legacy', 'user', 'earlier history');")
     db.close()
     digest = hashlib.sha256(legacy.read_bytes()).digest()
-    env = dict(os.environ, SIECODE_LLAMA_PORT=str(server.server_port))
+    # Saved model settings live under LOCALAPPDATA; an empty one keeps the user's out of the test.
+    settings = tempfile.TemporaryDirectory(prefix="siecode-smoke-settings-")
+    env = dict(os.environ, SIECODE_LLAMA_PORT=str(server.server_port), LOCALAPPDATA=settings.name)
     env.pop("SIECODE_LLAMA_MODEL", None)
 
     def run(action, prompt=None, *, ok=True, task=None, script=()):

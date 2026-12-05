@@ -167,6 +167,11 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
 /// How an agent should use the map. Every agent that is offered the map gets this text.
 pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript and Python. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions and the functions whose source mentions them. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. history: earlier conversations of every agent in this project, this one included from before it was compacted; target is words, or empty for the latest sessions and where each stopped. message: one of them exactly; target is its number, optionally followed by an offset. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
 
+/// The questions the map answers, as agents are told them.
+pub const OPERATIONS: &[&str] = &[
+    "find", "explain", "impact", "path", "overview", "history", "message",
+];
+
 /// Answer one question about the project as it is on disk now.
 pub fn query(
     project: &Path,

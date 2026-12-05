@@ -160,6 +160,7 @@ siecode local  [--project DIR]
 siecode ask    [--project DIR] [--resume TASK] -- PROMPT
 siecode map    [--project DIR] -- QUESTION
 siecode mcp    [--project DIR]
+siecode model
 siecode history [--project DIR] [-- SEARCH]
 siecode changes | pending [--project DIR]
 siecode preview | approve | revert [--project DIR] -- FILE
@@ -178,8 +179,14 @@ changes as proposals that take effect only when approved. `changes` shows Git st
 Open **SETTINGS → MODEL** and give the path to llama-server and a GGUF file or Hugging Face
 model name. SIECode starts the server when needed. If a server is already running on the chosen
 port, SIECode uses it and shows **EXTERNAL**, and stopping affects only servers SIECode started.
-Images need a multimodal projector. Without saved settings, defaults come from
+Images need a multimodal projector. On the command line these environment variables override the saved settings; without saved settings they are the defaults:
 `SIECODE_LLAMA_PORT`, `SIECODE_LLAMA_MODEL`, `SIECODE_LLAMA_SERVER` and `SIECODE_LLAMA_GGUF`.
+llama-server always ends with SIECode, even if SIECode does not exit cleanly.
+
+On the command line, `siecode ask` starts the model from the saved settings when nothing answers
+and stops it with the answer. `siecode model` starts it and keeps it running until you stop it,
+so that several questions share one loaded model. `ask` continues the project's default
+conversation; `--resume NAME` continues a named one, and a new name starts a new conversation.
 `local` instead runs Codex in its `--oss` mode with the local model configured in Codex.
 
 The local agent edits files directly and backs up every edit. Review the diff on the right and

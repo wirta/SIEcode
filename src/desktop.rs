@@ -510,13 +510,7 @@ impl Workspace {
     fn new_conversation(&mut self) {
         self.clear_conversation();
         self.session = match self.provider {
-            Provider::Local => {
-                let stamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos();
-                format!("local:{}:{stamp}", std::process::id())
-            }
+            Provider::Local => local_agent::new_task(),
             // Codex and Claude Code name their own sessions.
             Provider::Codex | Provider::Claude => String::new(),
         };
@@ -593,7 +587,7 @@ impl Workspace {
             );
         }
         let model = self.preferences.model.clone();
-        if model.auto_start && !self.connected() && can_start(&model) {
+        if model.auto_start && !self.connected() && model.can_start() {
             self.start_server();
         }
         let starting = self.server.is_some() || self.starting.is_some();
@@ -1120,10 +1114,6 @@ impl Drop for Workspace {
         self.stop_server();
         self.processes.stop_all();
     }
-}
-
-fn can_start(model: &crate::model_settings::ModelSettings) -> bool {
-    !model.model_file.as_os_str().is_empty() || !model.hf_model.trim().is_empty()
 }
 
 fn read_transcript(project: &Path, session: &memory::DesktopSession) -> Result<Transcript, String> {

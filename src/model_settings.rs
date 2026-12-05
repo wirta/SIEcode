@@ -47,26 +47,38 @@ impl Default for ModelSettings {
 
 impl ModelSettings {
     pub fn from_environment() -> Result<Self, String> {
-        let port = match std::env::var("SIECODE_LLAMA_PORT") {
-            Ok(value) => value
-                .parse::<u16>()
-                .ok()
-                .filter(|port| *port > 0)
-                .ok_or("SIECODE_LLAMA_PORT must be a valid nonzero port")?,
-            Err(std::env::VarError::NotPresent) => 8080,
+        Self::default().with_environment()
+    }
+
+    /// These settings with every SIECODE_LLAMA_* variable that is set taking their place. The
+    /// command line uses it, so a script or test can point SIECode at another server.
+    pub fn with_environment(mut self) -> Result<Self, String> {
+        match std::env::var("SIECODE_LLAMA_PORT") {
+            Ok(value) => {
+                self.port = value
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|port| *port > 0)
+                    .ok_or("SIECODE_LLAMA_PORT must be a valid nonzero port")?;
+            }
+            Err(std::env::VarError::NotPresent) => {}
             Err(error) => return Err(error.to_string()),
-        };
-        Ok(Self {
-            port,
-            alias: std::env::var("SIECODE_LLAMA_MODEL").unwrap_or_default(),
-            executable: std::env::var_os("SIECODE_LLAMA_SERVER")
-                .map(PathBuf::from)
-                .unwrap_or_default(),
-            model_file: std::env::var_os("SIECODE_LLAMA_GGUF")
-                .map(PathBuf::from)
-                .unwrap_or_default(),
-            ..Self::default()
-        })
+        }
+        if let Ok(alias) = std::env::var("SIECODE_LLAMA_MODEL") {
+            self.alias = alias;
+        }
+        if let Some(executable) = std::env::var_os("SIECODE_LLAMA_SERVER") {
+            self.executable = PathBuf::from(executable);
+        }
+        if let Some(model_file) = std::env::var_os("SIECODE_LLAMA_GGUF") {
+            self.model_file = PathBuf::from(model_file);
+        }
+        Ok(self)
+    }
+
+    /// Whether a model is chosen that SIECode can start itself.
+    pub fn can_start(&self) -> bool {
+        !self.model_file.as_os_str().is_empty() || !self.hf_model.trim().is_empty()
     }
 
     pub fn validate(&self) -> Result<(), String> {
