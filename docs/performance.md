@@ -82,9 +82,25 @@ Ensimmäinen ajo paljasti kolme vikaa, jotka korjattiin ennen toista ajoa: kartt
 | Ilman karttaa | 86 % | 3/6 | 0/3 | 216 | 3 136 000 | 1 119 s |
 | Kartta, ensimmäinen ajo | 88 % | 4/6 | 0/3, korjauksen jälkeen 1/3 | 199 | 2 323 000 | 968 s |
 | Kartta, korjattu agentti | 88 % | 5/6 | 1/3 | 142 | 1 255 000 | 665 s |
+| Kartta, silmukkavahti, sisennyksen sieto ja historia ilman työvaiheita | 86 % | 5/6, 5/6, 4/6 | 2/3 | 122–168 | 1 007 000–1 753 000 | 630–869 s |
 | Ensimmäisen istunnon jatkaminen | | | 3/3 | | | |
 
 Korjattu agentti ratkaisi koodaustehtävistä viisi kuudesta, kun ilman karttaa ratkesi kolme. Se luki 60 % vähemmän kontekstia ja käytti 41 % vähemmän aikaa. `path`-kysymykseen riitti yksi karttakutsu, kun ensimmäisessä ajossa kutsuja oli 24. Kahden istunnon tehtävissä jokainen toinen istunto haki nyt ensin aiemman keskustelun ja löysi vaatimukset. Kaksi kolmesta epäonnistui silti toteutukseen: malli jakoi nimen vain alaviivoista eikä `walk`-tehtävän toteutus täyttänyt kaikkia sääntöjä. Jatkettu istunto, jossa kaikki oli yhä kontekstissa, ratkaisi kaikki kolme. Paikallisella mallilla historia siis löytyy, mutta sen soveltaminen on heikompaa kuin Claudella.
+
+Viimeisellä rivillä on kolme koodausajoa, ja kysymykset kerran. Ensimmäisessä koodausajossa (5/6) oli vasta silmukkavahti ja muokkausvihjeet, kahdessa muussa myös sisennyksen sieto. Samaan aikaan korjattiin kolme asiaa. Agentti kertoo mallille, kun täsmälleen sama kutsu epäonnistuu kolmannen kerran, ja pysähtyy viidennellä. Muokkaus, joka osuu yhteen kohtaan vain sisennystä lukuun ottamatta, tehdään siihen: malli oli kirjoittanut 18 välilyöntiä 17:n sijaan ja yrittänyt samaa viidesti vihjeestä huolimatta. Historiaan tulee paikallisagentin arkistosta vain keskustelu. Aiemmin uusi istunto luki edellistä viesti kerrallaan, työkalukutsu kerrallaan, eikä löytänyt sovittua ennen vertailun silmukkavahtia. `callers` epäonnistui kaikissa ajoissa.
+
+#### Sama malli Claude Codessa
+
+Claude Code ajettiin samaa llama-serveriä vasten (`ANTHROPIC_BASE_URL`, yksi ajo kerrallaan). Samat tehtävät, sama malli ja sama kone, joten ero tulee agentista.
+
+| Agentti | Kysymykset oikein | Työkalukutsut | Koodaus ratkaistu | Kahden istunnon tehtävät |
+| --- | --- | --- | --- | --- |
+| Claude Code ilman SIECodea | 63 % | 87 | 3/6 | 0/3 |
+| Claude Code ja SIECoden kartta ja historia | 89 % | 42 | 3/6 | 2/3 |
+| Claude Code, ensimmäinen istunto jatkuu | | | | 2/3 |
+| SIECoden oma agentti | 86 % | 55 | 5/6, 5/6, 4/6 | 2/3 |
+
+Kartta ja historia auttavat paikallista mallia Claude Codessakin: kysymyksistä oikein 63 %:sta 89 %:iin puolella kutsuista, ja uusi istunto jatkoi työtä yhtä hyvin kuin jatkettu istunto. Koodauksessa SIECoden oma agentti ratkaisi samalla mallilla enemmän kuin Claude Code. Ensimmäisten ajojen heikkous oli siis enemmän agentin kuin mallin. Claude Coden koodaus- ja istuntotulokset ovat yhdestä ajosta.
 
 Kumpikaan ehto ei ratkaissut `database`-kysymystä: se pyytää 17 funktiota, ja malli luetteli niistä kolme. Ilman silmukkavahtia yksi ensimmäisen ajon kahden istunnon tehtävä jatkui 37 minuuttia ja 193 kutsua, koska rikkinäinen `history_get` epäonnistui 40 kertaa. Toisessa ajossa vahti pysäytti kaksi ajoa: toinen luki samaa tiedostoa kahdeksan kertaa, toinen yritti samaa epäonnistuvaa muokkausta viidesti.
 

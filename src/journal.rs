@@ -576,25 +576,6 @@ fn without_images(message: &Value) -> Value {
     message
 }
 
-pub(crate) fn readable(messages: &str) -> String {
-    let messages: Vec<Value> = serde_json::from_str(messages).unwrap_or_default();
-    messages
-        .iter()
-        .map(|message| {
-            let mut text = match &message["content"] {
-                Value::String(text) => text.clone(),
-                Value::Null => String::new(),
-                other => other.to_string(),
-            };
-            if let Some(calls) = message.get("tool_calls") {
-                text.push_str(&calls.to_string());
-            }
-            format!("{}: {text}", message["role"].as_str().unwrap_or_default())
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn terms(query: &str) -> Vec<String> {
     query
         .to_lowercase()
@@ -689,6 +670,9 @@ mod tests {
                 .unwrap()
                 .contains("old answer")
         );
+        // Tool steps are not conversation: a later session reads only what was said.
+        let steps = crate::agent_history::search(&project, "c13").unwrap();
+        assert!(!steps.contains("tool_call"), "{steps}");
         assert_eq!(
             journal
                 .memory_search("read a.rs")

@@ -403,7 +403,13 @@ fn result_text(content: &Value) -> String {
     }
 }
 
-/// SIECode's own agent archives every turn in the same memory; index what it added.
+/// The source name of SIECode's own archive. Before it, the archive was indexed as 'siecode' with
+/// every tool call as a message of its own; those rows are dropped and indexed again.
+const OWN: &str = "siecode-dialogue";
+
+/// SIECode's own agent archives every turn in the same memory; index what it added. Only what the
+/// user and the agent said is kept: tool calls and results are steps, and paging through them
+/// one by one cost a fresh session more than the conversation itself.
 fn read_own_archive(tx: &Transaction) -> Result<(), String> {
     let exists: bool = tx
         .query_row(
@@ -416,10 +422,15 @@ fn read_own_archive(tx: &Transaction) -> Result<(), String> {
     if !exists {
         return Ok(());
     }
+    tx.execute_batch(
+        "DELETE FROM history_entries WHERE source = 'siecode';
+         DELETE FROM history_sources WHERE source = 'siecode';",
+    )
+    .map_err(error)?;
     let read: i64 = tx
         .query_row(
-            "SELECT read FROM history_sources WHERE source = 'siecode'",
-            [],
+            "SELECT read FROM history_sources WHERE source = ?1",
+            [OWN],
             |row| row.get(0),
         )
         .optional()
@@ -450,23 +461,35 @@ fn read_own_archive(tx: &Transaction) -> Result<(), String> {
     };
     for (_, task, kind, messages) in rows {
         let role = if kind == "user" { "user" } else { "assistant" };
-        insert(
-            tx,
-            "siecode",
-            "siecode",
-            &task,
-            "",
-            role,
-            &journal::readable(&messages),
-        )?;
+        let text = spoken(&messages);
+        if !text.trim().is_empty() {
+            insert(tx, OWN, "siecode", &task, "", role, &text)?;
+        }
     }
     tx.execute(
-        "INSERT INTO history_sources(source, read) VALUES ('siecode', ?1)
+        "INSERT INTO history_sources(source, read) VALUES (?1, ?2)
          ON CONFLICT(source) DO UPDATE SET read = excluded.read",
-        [last],
+        params![OWN, last],
     )
     .map_err(error)?;
     Ok(())
+}
+
+/// The text the user and the agent wrote in one archived turn, without tool calls and results.
+fn spoken(messages: &str) -> String {
+    let messages: Vec<Value> = serde_json::from_str(messages).unwrap_or_default();
+    messages
+        .iter()
+        .filter(|message| matches!(message["role"].as_str(), Some("user" | "assistant")))
+        .filter_map(|message| match &message["content"] {
+            Value::String(text) if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        )
 }
 
 fn insert(

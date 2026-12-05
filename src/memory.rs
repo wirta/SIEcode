@@ -149,6 +149,10 @@ fn legacy_context(
     limit: usize,
 ) -> Result<Vec<Value>, String> {
     let archive = project.join(".sieforge/memory.sqlite");
+    if !archive.exists() {
+        // A name with no earlier history starts a new conversation.
+        return Ok(Vec::new());
+    }
     ensure_contained(project, &archive)?;
     let db = read_only(&archive)?;
     let tagged: bool = db.query_row(
@@ -164,7 +168,7 @@ fn legacy_context(
         )
         .map_err(db_error)?;
     if !valid {
-        return Err(format!("No archived SIEForge task found: {task}"));
+        return Ok(Vec::new());
     }
     let sql = if tagged {
         "SELECT role, content FROM conversation_archive WHERE task_id = ?1 AND dialogue = 1

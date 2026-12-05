@@ -436,8 +436,9 @@ pub fn read_lossy(project: &Path, name: &str) -> Result<String, String> {
 pub fn edit(project: &Path, name: &str, edits: &[(&str, &str)]) -> Result<Value, String> {
     let before = read_bytes(&target(project, name)?)?.ok_or("Project file does not exist")?;
     let mut text = String::from_utf8(before.clone()).map_err(|_| "Project file is not UTF-8")?;
+    let mut loose = Vec::new();
     for (index, (old, new)) in edits.iter().enumerate() {
-        let (old, new) = (normalized(old), normalized(new));
+        let (mut old, mut new) = (normalized(old), normalized(new));
         let number = index + 1;
         if old.is_empty() {
             return Err(format!(
@@ -445,10 +446,22 @@ pub fn edit(project: &Path, name: &str, edits: &[(&str, &str)]) -> Result<Value,
             ));
         }
         let source = normalized(&text);
-        let count = source.matches(&old).count();
+        let mut count = source.matches(&old).count();
+        if count == 0 {
+            // Small models miscount spaces. One place that matches line by line, apart from
+            // indentation and trailing spaces, is taken as meant, and the new text is indented
+            // as the file is.
+            if let Some((first, lines, actual)) = loose_match(&source, &old) {
+                new = reindented(&new, &old, &actual);
+                old = actual;
+                count = 1;
+                loose.push(format!("{number} (lines {first}-{})", first + lines - 1));
+            }
+        }
         if count != 1 {
             return Err(format!(
-                "Edit {number}: expected exactly one matching block, found {count}. No changes applied."
+                "Edit {number}: expected exactly one matching block, found {count}. No changes applied.{}",
+                near_miss(&source, &old)
             ));
         }
         let start = source.find(&old).expect("counted match");
@@ -466,7 +479,119 @@ pub fn edit(project: &Path, name: &str, edits: &[(&str, &str)]) -> Result<Value,
     }
     let mut result = write_live(project, name, Some(before), text.into_bytes())?;
     result["edit_count"] = json!(edits.len());
+    if !loose.is_empty() {
+        result["notice"] = json!(format!(
+            "Edit {} matched only when indentation was ignored; it was applied there. Read the lines if indentation matters.",
+            loose.join(", ")
+        ));
+    }
     Ok(result)
+}
+
+/// The one place whose lines equal the fragment's lines apart from surrounding spaces: its first
+/// line number, its line count and its exact text. None when there is no such place or several.
+fn loose_match(source: &str, old: &str) -> Option<(usize, usize, String)> {
+    let wanted: Vec<&str> = old
+        .trim_end_matches('\n')
+        .split('\n')
+        .map(str::trim)
+        .collect();
+    let lines: Vec<&str> = source.split('\n').collect();
+    let same = |start: usize| {
+        lines.len() >= start + wanted.len()
+            && wanted
+                .iter()
+                .zip(&lines[start..])
+                .all(|(want, line)| *want == line.trim())
+    };
+    let mut starts = (0..lines.len()).filter(|&start| same(start));
+    let start = starts.next()?;
+    if starts.next().is_some() || wanted.iter().all(|line| line.is_empty()) {
+        return None;
+    }
+    let mut actual = lines[start..start + wanted.len()].join("\n");
+    if old.ends_with('\n') {
+        actual.push('\n');
+    }
+    Some((start + 1, wanted.len(), actual))
+}
+
+/// The new text shifted by the indentation the old fragment lacked or had too much of.
+fn reindented(new: &str, old: &str, actual: &str) -> String {
+    let indent = |text: &str| -> String {
+        let line = text
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("");
+        line[..line.len() - line.trim_start().len()].to_owned()
+    };
+    let (meant, wrote) = (indent(actual), indent(old));
+    let shift = |line: &str| -> String {
+        if line.trim().is_empty() {
+            line.to_owned()
+        } else if let Some(extra) = meant.strip_prefix(wrote.as_str()) {
+            format!("{extra}{line}")
+        } else if let Some(extra) = wrote.strip_prefix(meant.as_str()) {
+            line.strip_prefix(extra).unwrap_or(line).to_owned()
+        } else {
+            line.to_owned()
+        }
+    };
+    new.split('\n').map(shift).collect::<Vec<_>>().join("\n")
+}
+
+/// Where an old fragment that matched no block or several almost is, so the next edit can hit it.
+fn near_miss(source: &str, old: &str) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let wanted: Vec<&str> = old.lines().map(str::trim).collect();
+    let line_of = |offset: usize| source[..offset].matches('\n').count() + 1;
+    let found: Vec<usize> = source
+        .match_indices(old)
+        .map(|(at, _)| line_of(at))
+        .collect();
+    if found.len() > 1 {
+        let places: Vec<String> = found.iter().take(8).map(usize::to_string).collect();
+        return format!(
+            " It occurs at lines {}. Include more surrounding lines to choose one.",
+            places.join(", ")
+        );
+    }
+    // The lines that share most words with the fragment's first line.
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let Some(first) = wanted.iter().find(|line| !line.is_empty()) else {
+        return String::new();
+    };
+    let first = words(first);
+    let best = lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let have = words(line);
+            (
+                first.iter().filter(|word| have.contains(word)).count(),
+                index,
+            )
+        })
+        .max_by_key(|(shared, index)| (*shared, std::cmp::Reverse(*index)));
+    match best {
+        Some((shared, index)) if shared * 2 >= first.len().max(1) => {
+            let end = (index + wanted.len() + 2).min(lines.len()).min(index + 15);
+            let shown: Vec<String> = (index..end)
+                .map(|at| format!("{}: {}", at + 1, lines[at]))
+                .collect();
+            format!(
+                " The closest text is at line {}. Read it again before the next edit:\n{}",
+                index + 1,
+                shown.join("\n")
+            )
+        }
+        _ => " Nothing similar was found; read the file again.".into(),
+    }
 }
 
 pub fn write(project: &Path, name: &str, content: &str) -> Result<Value, String> {
@@ -873,6 +998,41 @@ fn error(message: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_off_only_in_indentation_is_applied_where_it_fits() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        let path = project.join("a.py");
+        fs::write(
+            &path,
+            "def f():\r\n    if x:\r\n        y()\r\n    return 1\r\n",
+        )
+        .unwrap();
+        // Written without the function's indentation: the new lines get it.
+        let edits = [("if x:\n    y()", "if x:\n    z()\n    w()")];
+        let result = edit(project, "a.py", &edits).unwrap();
+        assert!(result["notice"].as_str().unwrap().contains("lines 2-3"));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "def f():\r\n    if x:\r\n        z()\r\n        w()\r\n    return 1\r\n"
+        );
+        // Several places that fit loosely are not guessed between.
+        fs::write(&path, "  a\n b\n  a\n b\n").unwrap();
+        assert!(edit(project, "a.py", &[("a\nb", "c")]).is_err());
+    }
+
+    #[test]
+    fn a_missed_edit_shows_where_the_text_is() {
+        let source =
+            "fn one() {\n    let a = 1;\n    let b = 2;\n}\nfn two() {\n    let a = 1;\n}\n";
+        // Several matches: where they are.
+        assert!(near_miss(source, "    let a = 1;").contains("lines 2, 6"));
+        // A changed word: the closest lines, numbered.
+        let hint = near_miss(source, "    let b = 3;");
+        assert!(hint.contains("closest text is at line 3"), "{hint}");
+        assert!(near_miss(source, "nothing like this").contains("Nothing similar"));
+    }
 
     #[test]
     #[cfg(windows)]

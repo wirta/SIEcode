@@ -38,8 +38,10 @@ import claude_session_benchmark as sessions  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 SIECODE = ROOT / "target" / "release" / "siecode.exe"
 PORT = 8080
-# A run that goes in circles is stopped instead of waited out, and counts as failed.
-LIMITS = {"calls": 120, "same_call": 8, "same_failure": 5, "seconds": 20 * 60}
+# A backstop for a run that goes in circles: it is stopped instead of waited out, and counts as
+# failed. The agent stops repeated identical calls itself; progress lines show only a call's path,
+# so reads of different lines of one file look the same here and are not counted as repeats.
+LIMITS = {"calls": 120, "same_failure": 8, "seconds": 20 * 60}
 # The agent's tool names, as its progress lines report them.
 TOOLS = set(re.findall(r'^\s+\(\s*\n\s+"([a-z_]+)",', (ROOT / "src" / "local_agent.rs").read_text(encoding="utf8"),
                        re.M))
@@ -86,12 +88,12 @@ def ask(folder, prompt, condition, task=None):
         line = line.rstrip("\n")
         progress.append(line)
         words = line.split()
-        if words and words[0] in TOOLS:
+        if words and words[0] in TOOLS and " failed: " in line:
+            seen[line] += 1
+            if seen[line] >= LIMITS["same_failure"]:
+                stopped = f"same_failure: {line[:120]}"
+        elif words and words[0] in TOOLS:
             seen["calls"] += 1
-            key = "same_failure" if " failed: " in line else "same_call"
-            seen[(key, line)] += 1
-            if seen[(key, line)] >= LIMITS[key]:
-                stopped = f"{key}: {line[:120]}"
         if seen["calls"] > LIMITS["calls"]:
             stopped = f"more than {LIMITS['calls']} tool calls"
         if time.time() - start > LIMITS["seconds"]:

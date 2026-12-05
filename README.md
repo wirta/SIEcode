@@ -103,6 +103,22 @@ symptoms. With the map, Haiku solved 6/6 instead of 5/6 and read 42% less tool o
 solved 6/6 either way at the same cost. When a task already names the code to change, plain
 text search is about as good, and the benefit is mainly fewer mistakes.
 
+**A local model.** The same tasks with Qwen3.6-35B-A3B (4-bit) on one RTX 3080 Ti, through
+Claude Code and through SIECode's own agent. Same model, same machine, so the difference is the
+harness. Each coding figure for SIECode's agent is one run of the six tasks.
+
+| | Questions correct, tool calls | Code changes solved | Continuing in a new session |
+| --- | --- | --- | --- |
+| Claude Code | 63%, 87 calls | 3/6 | 0/3 |
+| Claude Code with SIECode | **89%**, 42 calls | 3/6 | **2/3** |
+| Claude Code, first session resumed | | | 2/3 |
+| SIECode's own agent | 86%, 55 calls | **5/6, 5/6, 4/6** | **2/3** |
+
+The map and history help a local model as much as they help Claude. The model itself was less of
+a limit than it first seemed: the first runs exposed faults in SIECode's agent, and fixing them
+took it from 3/6 to 5/6. Small models miscount indentation and repeat failing calls, so the agent
+now applies an edit that is off only in indentation and stops a call that keeps failing.
+
 **Map accuracy.** Compared with the Rust compiler's own call graph of SIECode, the map found
 97.5% of 1,671 calls as certain connections; 5 of its connections were wrong.
 

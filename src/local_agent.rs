@@ -208,6 +208,12 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
             #[cfg(windows)]
             processes: &Default::default(),
             report: &|progress| match progress {
+                // A call without a path or query, such as history_get, shows its arguments.
+                Progress::Action {
+                    name,
+                    reference: "",
+                    arguments,
+                } => eprintln!("{name} {arguments}"),
                 Progress::Action {
                     name, reference, ..
                 } => eprintln!("{name} {reference}"),
@@ -315,6 +321,7 @@ fn work(
         0 => usize::MAX,
         limit => limit as usize,
     };
+    let mut repeats = Repeats::default();
     for step in 1..=limit {
         local_model::check_cancelled(run)?;
         let instructions = std::mem::take(&mut *run.steering.lock().expect("steering lock"));
@@ -371,7 +378,20 @@ fn work(
         let mut images = Vec::new();
         for call in &reply.calls {
             let id = &call["id"];
-            let content = execute_call(project, journal, step, call, budget, run, &mut images)?;
+            let (mut content, outcome) =
+                execute_call(project, journal, step, call, budget, run, &mut images)?;
+            match repeats.note(call, outcome) {
+                Repeat::New => {}
+                Repeat::Warn(note) => {
+                    (run.report)(Progress::Activity(&note));
+                    content.push_str(&format!("\n[SIECode: {note}]"));
+                }
+                Repeat::Stop(note) => {
+                    messages.push(json!({"role":"tool", "tool_call_id":id, "content":content}));
+                    journal.append("exchange", messages)?;
+                    return Err(note);
+                }
+            }
             messages.push(json!({"role":"tool", "tool_call_id":id, "content":content}));
         }
         if !images.is_empty() {
@@ -382,6 +402,72 @@ fn work(
         journal.append("exchange", messages)?;
     }
     Err("The tool step limit was reached. The work may be incomplete.".into())
+}
+
+/// What a tool call did, as far as repeating it is concerned.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Failed,
+    Read,
+    Changed,
+}
+
+enum Repeat {
+    New,
+    Warn(String),
+    Stop(String),
+}
+
+/// Identical calls a model keeps making. Small models can retry one failing call for an hour;
+/// they are told the third time, and the task stops at the fifth. Repeated reads are reminded,
+/// and forgotten once a file changes, because reading again is then right.
+#[derive(Default)]
+struct Repeats {
+    seen: std::collections::HashMap<String, (usize, usize)>,
+}
+
+const WARN_AFTER: usize = 3;
+const STOP_AFTER: usize = 5;
+
+impl Repeats {
+    fn note(&mut self, call: &Value, outcome: Outcome) -> Repeat {
+        let name = call["function"]["name"].as_str().unwrap_or("unknown");
+        if outcome == Outcome::Changed {
+            self.seen.retain(|_, (failed, _)| *failed > 0);
+            return Repeat::New;
+        }
+        let key = format!("{name} {}", call["function"]["arguments"]);
+        let (failed, read) = self.seen.entry(key).or_default();
+        match outcome {
+            Outcome::Failed => {
+                *failed += 1;
+                if *failed >= STOP_AFTER {
+                    return Repeat::Stop(format!(
+                        "Stopped: the model made the same failing {name} call {failed} times. \
+                         The work is incomplete."
+                    ));
+                }
+                if *failed >= WARN_AFTER {
+                    return Repeat::Warn(format!(
+                        "This exact {name} call has now failed {failed} times. Do not repeat it: \
+                         read the current source, change the arguments or take another approach. \
+                         The task stops if it fails {STOP_AFTER} times."
+                    ));
+                }
+            }
+            Outcome::Read => {
+                *read += 1;
+                if *read >= WARN_AFTER {
+                    return Repeat::Warn(format!(
+                        "You made this exact {name} call {read} times and nothing changed since: \
+                         its result is the same as before. Use it instead of asking again."
+                    ));
+                }
+            }
+            Outcome::Changed => {}
+        }
+        Repeat::New
+    }
 }
 
 /// One item of a saved conversation as the window shows it.
@@ -518,7 +604,7 @@ fn execute_call(
     budget: &Budget,
     run: &Run<'_>,
     images: &mut Vec<PathBuf>,
-) -> Result<String, String> {
+) -> Result<(String, Outcome), String> {
     let name = call["function"]["name"].as_str().unwrap_or("unknown");
     let arguments = arguments(call);
     let reference = arguments.as_ref().map_or("", reference);
@@ -543,12 +629,18 @@ fn execute_call(
                 _ => execute(project, journal, name, arguments, run),
             })
     };
+    let mut outcome = if result.is_err() {
+        Outcome::Failed
+    } else {
+        Outcome::Read
+    };
     let result = result.unwrap_or_else(|error| {
         (run.report)(Progress::Failed(&format!("{name} failed: {error}")));
         json!({"error":error})
     });
     if name == "run" || result["changed"] == true {
         (run.report)(Progress::Edited);
+        outcome = Outcome::Changed;
     }
     let id = journal.record(step, name, reference, &result)?;
     let limit = if name == "read" {
@@ -556,7 +648,7 @@ fn execute_call(
     } else {
         12_000
     };
-    Ok(tool_content(result, id, limit))
+    Ok((tool_content(result, id, limit), outcome))
 }
 
 /// Bound what the model sees. The journal keeps the exact result.
@@ -1053,6 +1145,35 @@ mod tests {
     use std::io::{BufRead, BufReader, Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn repeated_calls_are_warned_and_a_failing_loop_stops() {
+        let call = |path: &str| json!({"function":{"name":"read", "arguments":format!("{{\"path\":\"{path}\"}}")}});
+        let mut repeats = Repeats::default();
+        let outcomes: Vec<_> = (0..5)
+            .map(|_| repeats.note(&call("a.rs"), super::Outcome::Failed))
+            .collect();
+        assert!(matches!(outcomes[1], Repeat::New));
+        assert!(matches!(&outcomes[2], Repeat::Warn(note) if note.contains("failed 3 times")));
+        assert!(matches!(&outcomes[4], Repeat::Stop(note) if note.contains("5 times")));
+        // Reading again is fine once something changed.
+        let mut repeats = Repeats::default();
+        repeats.note(&call("b.rs"), super::Outcome::Read);
+        repeats.note(&call("b.rs"), super::Outcome::Read);
+        assert!(matches!(
+            repeats.note(&call("b.rs"), super::Outcome::Read),
+            Repeat::Warn(_)
+        ));
+        repeats.note(&call("b.rs"), super::Outcome::Changed);
+        assert!(matches!(
+            repeats.note(&call("b.rs"), super::Outcome::Read),
+            Repeat::New
+        ));
+        assert!(matches!(
+            repeats.note(&call("c.rs"), super::Outcome::Read),
+            Repeat::New
+        ));
+    }
 
     #[test]
     fn each_tool_lists_its_own_operations() {

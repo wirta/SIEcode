@@ -15,6 +15,9 @@ session and is not in the code. Conditions for the second session:
 The first session is the same in every condition. Each pair works in its own copy of this
 repository at the coding benchmark's snapshot, and `verify` judges it with a hidden test and
 the whole test suite, as tests/claude_coding_benchmark.py does. Runs are billed to your login.
+To run Claude Code against another server, such as a local llama-server, set ANTHROPIC_BASE_URL and
+pass that server's model name. BENCH_WORKERS (default 4) runs that many at once, and BENCH_TIMEOUT
+(seconds) ends a run that takes longer.
 """
 import concurrent.futures
 import json
@@ -118,7 +121,7 @@ def claude(folder, model, prompt, extra):
                "--permission-mode", "acceptEdits", *extra, prompt + NO_COMMANDS]
     start = time.time()
     result = subprocess.run(command, cwd=folder, capture_output=True, text=True, encoding="utf8",
-                            stdin=subprocess.DEVNULL, timeout=1800)
+                            stdin=subprocess.DEVNULL, timeout=coding.TIMEOUT)
     return result.stdout or result.stderr, time.time() - start
 
 
@@ -190,7 +193,7 @@ if __name__ == "__main__":
         tasks = sys.argv[5].split(",") if len(sys.argv) > 5 else list(TASKS)
         jobs = [(m, c, t) for m in models for c in conditions for t in tasks]
         rows = []
-        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(coding.WORKERS) as pool:
             futures = {pool.submit(run, out, *job): job for job in jobs}
             for future in concurrent.futures.as_completed(futures):
                 model, condition, task = futures[future]

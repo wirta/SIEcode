@@ -114,6 +114,8 @@ with tempfile.TemporaryDirectory(prefix="siecode-smoke-") as scratch:
     assert sent() == ["earlier history", "resume"]
     run("ask", "continue", task="legacy", script=[say("b")])
     assert sent() == ["earlier history", "resume", "a", "continue"]
+    assert run("ask", "fresh", task="bench:1", script=[say("n")]).strip() == "n"
+    assert sent() == ["fresh"]
     run("ask", "default", script=[say("c")])
     assert "earlier history" not in sent() and "first" in sent()
     assert hashlib.sha256(legacy.read_bytes()).digest() == digest
