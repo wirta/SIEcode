@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The conversation: messages, tool steps and the reply being written.
+use super::mascot::{self, Busy};
 use super::theme::{self, format, pixel};
 use eframe::egui::{
     self, Color32, RichText, Sense, Stroke, Ui,
@@ -47,13 +48,13 @@ impl Message {
     }
 }
 
-pub struct Live<'a> {
-    pub text: &'a str,
-    pub tokens: usize,
-    pub seconds: u64,
-}
-
-pub fn messages(ui: &mut Ui, agent: &str, messages: &mut [Message], live: Option<Live<'_>>) {
+pub fn messages(
+    ui: &mut Ui,
+    agent: &str,
+    messages: &mut [Message],
+    live: &str,
+    busy: Option<Busy<'_>>,
+) {
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     let width = ui.available_width();
     let clip = ui.clip_rect();
@@ -81,22 +82,14 @@ pub fn messages(ui: &mut Ui, agent: &str, messages: &mut [Message], live: Option
         });
         message.size.set((width, shown.response.rect.height()));
     }
-    if let Some(live) = live {
+    if !live.is_empty() {
         if !previous_agent {
             head(ui, agent, "/ AGENT", theme::TEXT);
         }
-        ui.add(egui::Label::new(
-            pixel(
-                format!(
-                    "Generating · {} estimated tokens · {} s",
-                    live.tokens, live.seconds
-                ),
-                18.0,
-            )
-            .color(theme::LABEL),
-        ));
-        ui.add_space(8.0);
-        markdown(ui, live.text);
+        markdown(ui, live);
+    }
+    if let Some(busy) = busy {
+        mascot::busy(ui, &busy);
     }
 }
 

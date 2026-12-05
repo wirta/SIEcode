@@ -3,7 +3,8 @@
 
 //! The local model's coding agent: typed tools, permissions and the model loop.
 use crate::journal::{Budget, Journal, approx_tokens, slice};
-use crate::local_model::{self, Permission, Progress, Reply, Request, Run};
+use crate::local_model::{self, Progress, Reply, Run};
+use crate::permissions::{Kind, Permission, Request};
 use crate::{agent_history, agent_process, code_map, file_review, memory, source_tools};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -196,7 +197,8 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
     };
     #[cfg(not(windows))]
     let server: Option<()> = None;
-    // The command line has no approval dialog, so permission requests are declined.
+    // The command line has no approval dialog: only what a rule saved for the project allows
+    // runs, and every other request is declined.
     run(
         project,
         Some(prompt),
@@ -228,7 +230,13 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
                 }
                 _ => {}
             },
-            approval: &|_| Permission::Deny,
+            approval: &|request| {
+                if crate::permissions::allowed(project, &request.kind) {
+                    Permission::Once
+                } else {
+                    Permission::Deny
+                }
+            },
         },
     )
 }
@@ -813,28 +821,33 @@ fn execute(
         }
         "write" => file_review::write(project, &path()?, required("content")),
         "run" => {
-            let (process, command, title, reusable) = match (text("command"), text("script")) {
+            let (process, command, title, single) = match (text("command"), text("script")) {
                 (Some(command), None) => {
                     let command = checked_command(command)?;
                     (
                         agent_process::shell(command),
                         command.to_owned(),
                         "Run command".to_owned(),
-                        true,
+                        false,
                     )
                 }
                 (None, Some(script)) => {
                     let script = checked_script(script)?;
                     // The count tells when the request continues below the visible part.
                     let title = format!("Run script, {} lines", script.lines().count());
-                    (agent_process::script(&script), script, title, false)
+                    (agent_process::script(&script), script, title, true)
                 }
                 _ => return Err("Supply exactly one of command or script".into()),
             };
             if !run.settings.commands {
                 return Err("Terminal disabled in settings".into());
             }
-            approve(run, &title, &command, reusable)?;
+            let kind = if single {
+                Kind::Single
+            } else {
+                Kind::Command(&command)
+            };
+            approve(run, &title, &command, kind)?;
             let timeout = number("timeout").unwrap_or(60).clamp(3, 600) as u64;
             agent_process::run_command(
                 project,
@@ -853,7 +866,7 @@ fn execute(
                 run,
                 "Read file outside the project",
                 &path.to_string_lossy(),
-                true,
+                Kind::Outside(&path),
             )?;
             source_tools::read_external(
                 &external_path(project, required("path"))?,
@@ -867,7 +880,7 @@ fn execute(
                 run,
                 "List folder outside the project",
                 &path.to_string_lossy(),
-                true,
+                Kind::Outside(&path),
             )?;
             let mut listing = source_tools::list(&path, ".", 0)?;
             listing["path"] = json!(path);
@@ -935,11 +948,11 @@ fn manage_process(
     let number = |key: &str| arguments.get(key).and_then(Value::as_u64);
     let id = || number("process_id").ok_or("process_id is required");
     let limit = number("limit").unwrap_or(4000).clamp(1, 12_000);
-    let allow = |title: &str, details: &str| {
+    let allow = |title: &str, details: &str, kind: Kind<'_>| {
         if !run.settings.commands {
             return Err("Terminal disabled in settings".to_owned());
         }
-        approve(run, title, details, false)
+        approve(run, title, details, kind)
     };
     let operation = text("operation").unwrap_or_default();
     match operation {
@@ -966,7 +979,11 @@ fn manage_process(
                 return Err("Input must be 1–4096 bytes".into());
             }
             let (launch, _) = run.processes.launch(task, id()?)?;
-            allow("Send input to a process", &format!("{launch}\n\n{input}"))?;
+            allow(
+                "Send input to a process",
+                &format!("{launch}\n\n{input}"),
+                Kind::Single,
+            )?;
             run.processes.input(task, id()?, input)
         }
         "start" => {
@@ -998,12 +1015,18 @@ fn manage_process(
                 return Err("The working directory must exist inside the project".into());
             }
             let details = format!("{launch}\n\nWorking directory: {}", folder.display());
-            allow("Start a long-running process", &details)?;
+            let command = launch.to_string();
+            allow(
+                "Start a long-running process",
+                &details,
+                Kind::Command(&command),
+            )?;
             run.processes.start(task, launch, folder)
         }
         "restart" => {
             let (launch, folder) = run.processes.launch(task, id()?)?;
-            allow("Restart a process", &launch.to_string())?;
+            let command = launch.to_string();
+            allow("Restart a process", &command, Kind::Command(&command))?;
             run.processes.stop(task, id()?)?;
             run.processes.start(task, launch, folder)
         }
@@ -1032,13 +1055,13 @@ fn checked_script(script: &str) -> Result<String, String> {
     Ok(script)
 }
 
-fn approve(run: &Run<'_>, title: &str, details: &str, reusable: bool) -> Result<(), String> {
+fn approve(run: &Run<'_>, title: &str, details: &str, kind: Kind<'_>) -> Result<(), String> {
     let decision = (run.approval)(Request {
         title,
         details,
-        reusable,
+        kind,
     });
-    if decision != Permission::Deny && !run.interrupted() {
+    if decision.allows() && !run.interrupted() {
         Ok(())
     } else {
         Err("Permission was denied or the request expired".into())
@@ -1286,7 +1309,7 @@ mod tests {
         result: Result<String, String>,
         requests: Vec<Value>,
         approvals: Vec<String>,
-        /// Whether each request could be allowed for the whole conversation.
+        /// Whether a saved rule could cover each request.
         reusable: Vec<bool>,
     }
 
@@ -1318,7 +1341,8 @@ mod tests {
                 report: &|_| {},
                 approval: &|request| {
                     approvals.borrow_mut().push(request.details.to_owned());
-                    reusable.borrow_mut().push(request.reusable);
+                    let rule = crate::permissions::rule(&request.kind);
+                    reusable.borrow_mut().push(rule.is_some());
                     if allow {
                         Permission::Once
                     } else {
@@ -1436,7 +1460,8 @@ mod tests {
         let denied = task(&project, "Run it", script(), true, false);
         assert!(reply(&denied).contains("denied"));
         assert_eq!(denied.approvals, ["echo made> made.txt"]);
-        assert_eq!(denied.reusable, [true]);
+        // The command redirects its output, so no saved rule may cover it.
+        assert_eq!(denied.reusable, [false]);
         assert!(!made.exists());
         let allowed = task(&project, "Run it", script(), true, true);
         assert!(reply(&allowed).contains("\"exit_code\":0"));
@@ -1491,7 +1516,7 @@ mod tests {
         assert_eq!(denied.approvals.len(), 1);
         assert!(result(&denied, 1).contains("denied"));
         let allowed = task(&project, "Serve", script(), true, true);
-        assert_eq!(allowed.reusable, [false]);
+        assert_eq!(allowed.reusable, [true]);
         assert!(result(&allowed, 2).contains("ready"));
     }
 

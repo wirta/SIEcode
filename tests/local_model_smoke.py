@@ -105,7 +105,8 @@ with tempfile.TemporaryDirectory(prefix="siecode-smoke-") as scratch:
     assert run("ask", "edit it", script=script).strip() == "edited"
     tools = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
     assert '"kind":"outline"' in tools[0] and "1906: fn item_1905" in tools[1]
-    assert "Terminal disabled" in tools[3]
+    # The command line cannot ask, so a command without a saved rule is declined.
+    assert "Permission was denied" in tools[3], tools[3]
     assert path.read_bytes() == original.replace(b"work(1905);", b"work(0);")
     assert "[pending] example.rs" in run("pending")
     diff = run("preview", "example.rs")

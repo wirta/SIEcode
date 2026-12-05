@@ -6,8 +6,9 @@
 | --- | --- |
 | Command-line parsing, the project path and finding programs | [src/main.rs](../src/main.rs) |
 | Window state, background thread events, passing on permission requests and starting the model server | [src/desktop.rs](../src/desktop.rs) |
-| Drawing the window: conversation, message field, changes and events, frame, settings, the window's own title bar, and the shared colours, buttons and scroll bars | [chat](../src/desktop/chat.rs), [composer](../src/desktop/composer.rs), [inspector](../src/desktop/inspector.rs), [shell](../src/desktop/shell.rs), [settings](../src/desktop/settings.rs), [titlebar](../src/desktop/titlebar.rs), [theme](../src/desktop/theme.rs) |
-| The local agent's tools, permissions and model loop | [src/local_agent.rs](../src/local_agent.rs) |
+| Drawing the window: conversation, message field, changes and events, frame, settings, the window's own title bar, the mascot and its animations, and the shared colours, buttons and scroll bars | [chat](../src/desktop/chat.rs), [composer](../src/desktop/composer.rs), [inspector](../src/desktop/inspector.rs), [mascot](../src/desktop/mascot.rs), [shell](../src/desktop/shell.rs), [settings](../src/desktop/settings.rs), [titlebar](../src/desktop/titlebar.rs), [theme](../src/desktop/theme.rs) |
+| The local agent's tools and model loop | [src/local_agent.rs](../src/local_agent.rs) |
+| What the agents may do without asking: request kinds, the rules saved for a project, and the user's answers | [src/permissions.rs](../src/permissions.rs) |
 | The local agent's persistent working memory, archive and context compaction | [src/journal.rs](../src/journal.rs) |
 | The llama-server connection, streaming and assembling tool calls | [src/local_model.rs](../src/local_model.rs) |
 | Model settings and importing the prototype's settings | [src/model_settings.rs](../src/model_settings.rs) |
@@ -27,7 +28,9 @@
 
 ## Responsibilities in the Rust port
 
-The desktop window draws the prototype's three-panel layout with eframe and Glow rendering. The logo and mascot are in `assets` as copies of the prototype's SVG files. The [VT323 font](../assets/VT323-Regular.ttf) is included under the [OFL license](../assets/VT323-OFL.txt). The Windows folder picker uses the system's own dialog.
+The desktop window draws the prototype's three-panel layout with eframe and Glow rendering. The logo and mascot are in `assets` as copies of the prototype's SVG files. The mascot is pixel art, so `mascot` reads its SVG once into an 11 by 11 grid and paints the cells itself: the start screen and the busy line at the end of the conversation use the same drawing, and the busy line moves it.
+
+Every permission request of the local agent, Codex and Claude Code names its kind (`permissions::Kind`): a command, file edits, a tool, a path outside the project, or something no rule may cover, such as a script. `desktop::ask` decides it the same way for all three: allowed for the conversation, covered by a rule saved for the project, or put to the user, whose answer can save the rule. A command rule is its program and subcommand; commands that chain, pipe or redirect, and shells, are never generalised. Rules are stored in the project database's `permission_rules` table. The [VT323 font](../assets/VT323-Regular.ttf) is included under the [OFL license](../assets/VT323-OFL.txt). The Windows folder picker uses the system's own dialog.
 
 - **The user interface** shows the state of the project and the conversation. It passes the user's actions to the application's command path and uses the same path whichever agent is chosen.
 - **Project handling** owns confining paths, file operations, and checking and reverting changes. Every view of the interface uses this same owner for actions that change the project.

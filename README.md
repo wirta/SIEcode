@@ -278,10 +278,17 @@ siecode map --project C:\Projects\MyApp -- "history"
 ### Desktop app
 
 `siecode gui` (or starting `siecode` with no arguments) opens the window. Choose a project with
-**CHANGE** at the top, pick a model or agent at the bottom, and send with the arrow or
-Ctrl+Enter. Conversations are on the left and events and file changes on the right. F11
-toggles full screen. You can send new instructions while the agent works, and continue a task
-that was stopped.
+**CHANGE** at the top, pick a model or agent at the bottom, and send with Enter or the arrow;
+Shift+Enter starts a new line. Conversations are on the left and events and file changes on the
+right. F11 toggles full screen. While an agent works, the mascot at the end of the conversation
+shows that it is busy, for how long, and what it did last. You can send new instructions while
+the agent works, and continue a task that was stopped.
+
+When an agent asks for permission, you can allow the request once, **always** in this project
+(for example every `cargo test …` command, or all file edits), or **allow all in conversation**.
+Saved rules apply to the local agent, Codex and Claude Code alike, and are listed under
+**SETTINGS > PERMISSIONS**, where you can remove them. A command that chains, pipes or redirects
+is never covered by a saved rule. SIECode's own map never asks, because it only reads.
 
 ### Commands
 
@@ -319,15 +326,14 @@ llama-server always ends with SIECode, even if SIECode does not exit cleanly.
 On the command line, `siecode ask` starts the model from the saved settings when nothing answers
 and stops it with the answer. `siecode model` starts it and keeps it running until you stop it,
 so that several questions share one loaded model. `ask` continues the project's default
-conversation; `--resume NAME` continues a named one, and a new name starts a new conversation.
+conversation; `--resume NAME` continues a named one, and a new name starts a new conversation. It
+cannot ask for permission, so it runs only the commands that a rule saved for the project allows.
 `local` instead runs Codex in its `--oss` mode with the local model configured in Codex.
 
 The local agent edits files directly and backs up every edit. Review the diff on the right and
-approve or revert each file, or use `pending`, `preview`, `approve` and `revert`. Host commands
-are blocked until you allow them on **PERMISSIONS**, and each command still asks. **Allow in
-conversation** allows exactly the same one-line command in the same conversation until SIECode
-closes or commands are blocked again. The setting turns off when SIECode restarts. Commands are
-not sandboxed and their changes are not backed up.
+approve or revert each file, or use `pending`, `preview`, `approve` and `revert`. Each command
+asks for permission unless a saved rule covers it; **PERMISSIONS** can block the local agent's
+commands entirely. Commands are not sandboxed and their changes are not backed up.
 
 ## Project
 

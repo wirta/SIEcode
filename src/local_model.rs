@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::model_settings::ModelSettings;
+use crate::permissions::{Permission, Request};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read};
 use std::sync::Mutex;
@@ -38,20 +39,6 @@ pub enum Progress<'a> {
     },
     /// Project files changed.
     Edited,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Permission {
-    Deny,
-    Once,
-    /// Also allow the same read for the rest of this conversation.
-    Thread,
-}
-
-pub struct Request<'a> {
-    pub title: &'a str,
-    pub details: &'a str,
-    pub reusable: bool,
 }
 
 /// Everything one agent task needs from its caller.

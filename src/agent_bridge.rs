@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::permissions::{Kind, Request};
 use crate::{Agent, agent::Inspection, agent_process::Job, file_review};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -16,7 +17,7 @@ pub struct Turn<'a> {
     pub delta: &'a dyn Fn(&str),
     pub activity: &'a dyn Fn(&str),
     pub output: &'a dyn Fn(&str),
-    pub approval: &'a dyn Fn(String, String) -> bool,
+    pub approval: &'a dyn Fn(Request<'_>) -> bool,
 }
 
 pub fn run(
@@ -110,8 +111,29 @@ fn codex(
                             || params.to_string(),
                             |patch| format!("{params}\n\n{patch}"),
                         );
+                        let command = match &params["command"] {
+                            Value::String(command) => command.clone(),
+                            Value::Array(words) => words
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                            _ => String::new(),
+                        };
+                        let kind = if method.contains("fileChange") {
+                            Kind::Edit
+                        } else if command.is_empty() {
+                            Kind::Single
+                        } else {
+                            Kind::Command(&command)
+                        };
+                        let request = Request {
+                            title: label,
+                            details: &detail,
+                            kind,
+                        };
                         let mut accepted = same_thread
-                            && (turn.approval)(label.into(), detail)
+                            && (turn.approval)(request)
                             && !turn.cancelled.load(Ordering::Acquire);
                         if accepted && method == "item/fileChange/requestApproval" {
                             let item = params["itemId"].as_str().unwrap_or_default();
@@ -286,11 +308,31 @@ fn claude(
                     .ok_or("Claude Code approval has no ID")?;
                 let tool = request["tool_name"].as_str().unwrap_or("tool");
                 let input = &request["input"];
+                let edit = matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
+                let command = input["command"].as_str().unwrap_or_default();
+                let kind = match tool {
+                    _ if edit => Kind::Edit,
+                    "Bash" | "PowerShell" if !command.is_empty() => Kind::Command(command),
+                    _ => Kind::Tool(tool),
+                };
+                let title = format!("Claude Code · {tool}");
+                let details = if command.is_empty() {
+                    input.to_string()
+                } else {
+                    command.to_owned()
+                };
+                // SIECode's own map only reads, so it never needs asking.
+                let own = tool.starts_with("mcp__siecode__");
                 let mut accepted = request["subtype"] == "can_use_tool"
                     && tool != "AskUserQuestion"
-                    && (turn.approval)(format!("Claude Code · {tool}"), input.to_string())
+                    && (own
+                        || (turn.approval)(Request {
+                            title: &title,
+                            details: &details,
+                            kind,
+                        }))
                     && !turn.cancelled.load(Ordering::Acquire);
-                if accepted && matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
+                if accepted && edit {
                     let tool_id = request["tool_use_id"].as_str().unwrap_or_default();
                     let path = input["file_path"]
                         .as_str()
@@ -551,7 +593,10 @@ mod tests {
                 delta: &|text| streamed.borrow_mut().push_str(text),
                 activity: &|_| {},
                 output: &|_| {},
-                approval: &|_, detail| detail.contains("git status"),
+                approval: &|request| {
+                    matches!(request.kind, Kind::Command("git status"))
+                        && request.details.contains("git status")
+                },
             },
         )
         .unwrap();
@@ -603,7 +648,7 @@ mod tests {
                 delta: &|_| {},
                 activity: &|_| {},
                 output: &|_| {},
-                approval: &|_, _| false,
+                approval: &|_| false,
             },
         )
         .unwrap();

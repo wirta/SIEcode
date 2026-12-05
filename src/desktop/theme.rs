@@ -189,6 +189,58 @@ pub fn scroll<R>(
     area: egui::ScrollArea,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    scroll_output(ui, salt, area, add).inner
+}
+
+/// A vertical [`scroll`] that keeps its end in view while content grows below it, gliding
+/// to the new end instead of jumping. Scrolling up stops the following, and scrolling back
+/// to the end starts it again. A new area starts at its end.
+pub fn follow<R>(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash,
+    area: egui::ScrollArea,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    /// How fast the view closes the distance to the end, per second.
+    const SPEED: f32 = 12.0;
+    let key = ui.id().with(("scroll follow", &salt));
+    // The offset this frame set, the end of the last frame, and whether it follows.
+    let state: Option<(f32, f32, bool)> = ui.data(|data| data.get_temp(key));
+    let (set, area) = match state {
+        // A new area opens at its end.
+        None => (f32::INFINITY, area.stick_to_bottom(true)),
+        Some((offset, end, true)) => {
+            let step = 1.0 - (-SPEED * ui.input(|input| input.stable_dt).min(0.1)).exp();
+            let mut next = offset + (end - offset) * step;
+            if (end - next).abs() < 0.5 {
+                next = end;
+            }
+            (next, area.vertical_scroll_offset(next))
+        }
+        Some((_, _, false)) => (f32::NAN, area),
+    };
+    let output = scroll_output(ui, salt, area, add);
+    let end = (output.content_size.y - output.inner_rect.height()).max(0.0);
+    let offset = output.state.offset.y;
+    let following = match state {
+        // The wheel or the bar moved the view up from where this frame put it.
+        Some((_, _, true)) => offset >= set.min(end) - 0.5,
+        Some((_, _, false)) => offset >= end - 2.0,
+        None => true,
+    };
+    ui.data_mut(|data| data.insert_temp(key, (offset, end, following)));
+    if following && offset < end - 0.5 {
+        ui.ctx().request_repaint();
+    }
+    output.inner
+}
+
+fn scroll_output<R>(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash,
+    area: egui::ScrollArea,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
     const HOLD: f64 = 0.8;
     const FADE: f64 = 0.4;
     let key = ui.id().with(("scroll motion", &salt));
@@ -236,7 +288,7 @@ pub fn scroll<R>(
     } else if opacity > 0.0 {
         ui.ctx().request_repaint();
     }
-    output.inner
+    output
 }
 
 pub fn column() -> egui::Layout {

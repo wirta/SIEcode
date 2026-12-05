@@ -22,8 +22,8 @@ pub struct ModelSettings {
     pub hf_model: String,
     /// Start llama-server when a task needs it and nothing answers.
     pub auto_start: bool,
-    /// Host commands stay off after every restart, as in the prototype.
-    #[serde(skip)]
+    /// Whether the local agent may ask to run host commands at all. Each command still needs
+    /// the user's permission or a rule saved for the project.
     pub commands: bool,
 }
 
@@ -43,7 +43,7 @@ impl Default for ModelSettings {
             step_limit: 0,
             hf_model: String::new(),
             auto_start: true,
-            commands: false,
+            commands: true,
         }
     }
 }

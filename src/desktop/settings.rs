@@ -23,6 +23,8 @@ pub(super) struct Settings {
     page: Page,
     pub model: ModelSettings,
     pub archive: String,
+    /// The rules saved for the open project, as `permissions` stores them.
+    pub rules: Vec<String>,
     query: String,
 }
 
@@ -35,6 +37,7 @@ pub(super) enum Action {
     Search(String),
     SearchSource(String),
     RebuildSource,
+    ForgetRule(String),
 }
 
 /// What the buttons may do right now.
@@ -279,20 +282,42 @@ impl Settings {
 
     fn permissions(&mut self, ui: &mut Ui, available: &Available) -> Option<Action> {
         title(ui, "PERMISSIONS");
-        check(ui, &mut self.model.commands, "Ask before host commands");
-        notice(
+        check(
             ui,
-            "When off, commands are blocked. This returns to off whenever SIECode restarts.",
+            &mut self.model.commands,
+            "Let the local agent ask to run commands",
         );
         notice(
             ui,
-            "A command allowed in a conversation repeats there without asking until SIECode closes or this is turned off. It runs the project's current files, including the agent's edits.",
+            "When off, the local agent's commands are blocked without asking.",
         );
         notice(
             ui,
-            "File-tool edits are live and backed up for review. Host commands are not sandboxed and their changes are not automatically backed up; approve only trusted commands.",
+            "A request can be allowed once, always in this project, or together with everything else in the conversation until you switch conversations or close SIECode.",
         );
-        save(ui, available)
+        notice(
+            ui,
+            "Edits are live and backed up for review. Host commands are not sandboxed and their changes are not backed up; allow only commands you trust.",
+        );
+        let mut action = save(ui, available);
+        ui.add_space(22.0);
+        title(ui, "ALWAYS ALLOWED IN THIS PROJECT");
+        if self.rules.is_empty() {
+            notice(
+                ui,
+                "Nothing yet. Choose Always allow in a permission request to add a rule here.",
+            );
+        }
+        for rule in &self.rules {
+            ui.horizontal(|ui| {
+                if button("Remove").enabled(available.idle).clicked(ui) {
+                    action = Some(Action::ForgetRule(rule.clone()));
+                }
+                let text = crate::permissions::describe(rule);
+                ui.add(egui::Label::new(pixel(&text, 19.0)).truncate());
+            });
+        }
+        action
     }
 }
 

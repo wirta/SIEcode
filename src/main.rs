@@ -17,6 +17,7 @@ mod local_model;
 mod mcp;
 mod memory;
 mod model_settings;
+mod permissions;
 #[cfg(windows)]
 mod processes;
 mod project_search;

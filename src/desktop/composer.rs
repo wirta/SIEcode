@@ -54,7 +54,7 @@ impl Workspace {
         let hint = if running {
             "Steer at next tool boundary"
         } else {
-            "Send (Ctrl+Enter)"
+            "Send (Enter). Shift+Enter starts a new line"
         };
         let mut submit = icon_button(&mut actions, Icon::Send, 34.0, ready, hint).clicked();
         let local = self.provider == Provider::Local;
@@ -115,7 +115,7 @@ impl Workspace {
         }
     }
 
-    /// The prompt field with the prototype's block cursor. Returns true for Ctrl+Enter.
+    /// The prompt field with the prototype's block cursor. Returns true for Enter.
     fn editor(&mut self, ui: &mut Ui, rect: Rect) -> bool {
         let mut child = theme::area(ui, rect, "prompt", theme::column());
         let (submit, top) = theme::scroll(
@@ -126,9 +126,23 @@ impl Workspace {
                 let width = ui.available_width() - 8.0;
                 ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
                 let id = egui::Id::new(EDITOR);
+                // Enter sends and Shift+Enter starts a new line. The field adds the line itself,
+                // so only the Enter presses without Shift are taken from it.
                 let submit = ui.memory(|memory| memory.has_focus(id))
                     && ui.input_mut(|input| {
-                        input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
+                        let before = input.events.len();
+                        input.events.retain(|event| {
+                            !matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter,
+                                    pressed: true,
+                                    modifiers,
+                                    ..
+                                } if !modifiers.shift
+                            )
+                        });
+                        input.events.len() < before
                     });
                 let output = egui::TextEdit::multiline(&mut self.prompt)
                     .id(id)

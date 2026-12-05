@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The frame around a conversation: project, conversations, permissions and footer.
-use super::chat::{self, Live};
+use super::chat;
+use super::mascot::{self, Busy};
 use super::theme::{self, Icon, button, icon_button, pixel};
 use super::{Permission, Provider, Workspace};
 use eframe::egui::{
@@ -248,20 +249,17 @@ impl Workspace {
             Provider::Codex => "CODEX",
             Provider::Claude => "CLAUDE CODE",
         };
-        let live = (!self.live.text.is_empty()).then(|| Live {
-            text: &self.live.text,
+        let busy = self.work.as_ref().map(|work| Busy {
+            seconds: work.started.elapsed().as_secs_f32(),
+            seed: work.seed,
+            doing: &self.doing,
             tokens: self.live.tokens,
-            seconds: self
-                .live
-                .started
-                .map_or(0, |started| started.elapsed().as_secs()),
+            waiting: self.approval.is_some(),
         });
-        theme::scroll(
+        theme::follow(
             &mut ui,
             &self.session,
-            egui::ScrollArea::vertical()
-                .stick_to_bottom(true)
-                .auto_shrink([false, false]),
+            egui::ScrollArea::vertical().auto_shrink([false, false]),
             |ui| {
                 egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                     ui.set_width(width);
@@ -271,7 +269,7 @@ impl Workspace {
                             .clicked(ui);
                         ui.add_space(16.0);
                     }
-                    chat::messages(ui, agent, &mut self.messages, live);
+                    chat::messages(ui, agent, &mut self.messages, &self.live.text, busy);
                 });
             },
         );
@@ -296,8 +294,7 @@ impl Workspace {
         ui.painter().galley(origin, title, theme::TEXT);
         let picture =
             Rect::from_min_size(origin + MASCOT * scale, egui::Vec2::splat(109.0 * scale));
-        egui::Image::new(egui::include_image!("../../assets/siecode-mascot.svg"))
-            .paint_at(ui, picture);
+        mascot::still(ui, picture);
         if self.project.is_none() {
             let place = Rect::from_min_size(origin + vec2(3.0, 352.0) * scale, vec2(200.0, 32.0));
             let mut child = theme::area(ui, place, "hero", theme::column());
@@ -342,12 +339,25 @@ impl Workspace {
                     if button("Allow once").fill(theme::PRIMARY).clicked(ui) {
                         decision = Some(Permission::Once);
                     }
-                    if approval.reusable {
-                        let hint = "Do not ask again about exactly this request in this conversation, until SIECode closes";
-                        let allow = button("Allow in conversation").show(ui);
-                        if allow.on_hover_text(hint).clicked() {
-                            decision = Some(Permission::Thread);
+                    if let Some(rule) = &approval.rule {
+                        let short: String = rule.chars().take(44).collect();
+                        let short = if short.len() < rule.len() {
+                            format!("{short}…")
+                        } else {
+                            short
+                        };
+                        let hint = format!(
+                            "Never ask again about {rule} in this project. Saved rules are listed in Settings, where you can remove them."
+                        );
+                        let always = button(&format!("Always allow {short}")).show(ui);
+                        if always.on_hover_text(hint).clicked() {
+                            decision = Some(Permission::Always);
                         }
+                    }
+                    let hint = "Allow this and every later request in this conversation without asking, until you switch conversations or close SIECode";
+                    let all = button("Allow all in conversation").show(ui);
+                    if all.on_hover_text(hint).clicked() {
+                        decision = Some(Permission::Conversation);
                     }
                     if button("Deny").clicked(ui) {
                         decision = Some(Permission::Deny);
@@ -397,6 +407,9 @@ impl Workspace {
             .clicked(&mut left)
         {
             self.settings_open = !self.settings_open;
+            if self.settings_open {
+                self.load_rules();
+            }
         }
         let room = status.left() - left.min_rect().right() - 2.0 * theme::GAP;
         self.model_select(&mut left, room);

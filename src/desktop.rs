@@ -5,13 +5,15 @@
 mod chat;
 mod composer;
 mod inspector;
+mod mascot;
 mod settings;
 mod shell;
 mod theme;
 mod titlebar;
 
 use crate::local_agent::{Entry, Transcript};
-use crate::local_model::{Permission, Progress};
+use crate::local_model::Progress;
+use crate::permissions::{self, Permission, Request};
 use crate::{
     Agent, Session, agent_bridge, file_review, local_agent, local_model, memory, project_directory,
 };
@@ -19,7 +21,6 @@ use chat::{Body, Message};
 use eframe::egui::{self, Rect, pos2, vec2};
 use inspector::{Activity, Change, Level};
 use native_windows_gui as nwg;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, Weak,
@@ -117,7 +118,8 @@ struct Context {
 struct Approval {
     title: String,
     details: String,
-    reusable: bool,
+    /// What a saved rule for this request would allow, when one can cover it.
+    rule: Option<String>,
     reply: mpsc::SyncSender<Permission>,
 }
 
@@ -131,17 +133,15 @@ struct Control {
 struct Work {
     receiver: mpsc::Receiver<Event>,
     control: Arc<Control>,
+    started: Instant,
+    /// Differs between runs, so the mascot does not always start with the same act.
+    seed: u64,
 }
-
-/// Exact commands and outside reads that the user allowed for one conversation until exit:
-/// the project, the conversation, and the title and details of the request.
-type Grants = Arc<Mutex<HashSet<(PathBuf, String, String, String)>>>;
 
 #[derive(Default)]
 struct Live {
     text: String,
     tokens: usize,
-    started: Option<Instant>,
 }
 
 /// Watches whether a model server answers, whoever started it.
@@ -217,8 +217,12 @@ struct Workspace {
     command_output: String,
     work: Option<Work>,
     processes: Arc<crate::processes::Processes>,
-    grants: Grants,
+    /// The user allowed every request in the open conversation. Each conversation gets its
+    /// own flag, so a task still running from another one keeps its answer.
+    everything: Arc<AtomicBool>,
     approval: Option<Approval>,
+    /// What the running task reported last, shown beside the busy mascot.
+    doing: String,
     approval_height: f32,
     toast: Option<(String, Instant)>,
     requested_scale: Option<f32>,
@@ -501,6 +505,7 @@ impl Workspace {
     }
 
     fn clear_conversation(&mut self) {
+        self.everything = Arc::default();
         self.messages.clear();
         self.images.clear();
         self.earlier = None;
@@ -595,7 +600,7 @@ impl Workspace {
         }
         let starting = self.server.is_some() || self.starting.is_some();
         let session = self.session.clone();
-        let grants = Arc::clone(&self.grants);
+        let everything = Arc::clone(&self.everything);
         let processes = Arc::clone(&self.processes);
         self.start(ctx, "Context ready", true, move |project, control, emit| {
             let client = control.client.as_ref().expect("local task client");
@@ -612,38 +617,23 @@ impl Workspace {
                     steering: &control.steering,
                     processes: &processes,
                     report: &|progress| report(project, emit, progress),
-                    approval: &|request| {
-                        let grant = (
-                            project.to_path_buf(),
-                            session.clone(),
-                            request.title.to_owned(),
-                            request.details.to_owned(),
-                        );
-                        if request.reusable && grants.lock().expect("grants lock").contains(&grant)
-                        {
-                            return Permission::Thread;
-                        }
-                        let decision = request_approval(
-                            control,
-                            emit,
-                            request.title,
-                            request.details,
-                            request.reusable,
-                        );
-                        if decision == Permission::Thread {
-                            grants.lock().expect("grants lock").insert(grant);
-                        }
-                        decision
-                    },
+                    approval: &|request| ask(project, &everything, control, emit, &request),
                 },
             )
             .map(Output::Answer)
         });
+        self.doing = if starting {
+            "Waiting for the local model to start"
+        } else {
+            "Reading the context"
+        }
+        .into();
     }
 
     fn run_agent(&mut self, ctx: &egui::Context, prompt: String) {
         let provider = self.provider;
         let session = self.session.clone();
+        let everything = Arc::clone(&self.everything);
         self.start(ctx, "Request sent", false, move |project, control, emit| {
             let result = agent_bridge::run(
                 provider.agent(),
@@ -655,8 +645,8 @@ impl Workspace {
                     delta: &|text| emit(Event::Delta(text.into())),
                     activity: &|text| emit(Event::Activity("›", text.into(), Level::Normal)),
                     output: &|text| emit(Event::Output(text.into())),
-                    approval: &|title, details| {
-                        request_approval(control, emit, &title, &details, false) != Permission::Deny
+                    approval: &|request| {
+                        ask(project, &everything, control, emit, &request).allows()
                     },
                 },
             );
@@ -690,9 +680,15 @@ impl Workspace {
             client: local.then(local_model::client),
             steering: Mutex::default(),
         });
+        self.doing = status.to_owned();
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs());
         self.work = Some(Work {
             receiver,
             control: Arc::clone(&control),
+            started: Instant::now(),
+            seed,
         });
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -724,7 +720,9 @@ impl Workspace {
     fn receive(&mut self, event: Event) {
         match event {
             Event::Delta(text) => {
-                self.live.started.get_or_insert_with(Instant::now);
+                if self.live.text.is_empty() {
+                    self.doing = "Writing the answer".into();
+                }
                 self.live.tokens += 1;
                 self.live.text.push_str(&text);
             }
@@ -739,6 +737,7 @@ impl Workspace {
                 arguments,
             } => {
                 let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
+                self.doing = label.chars().take(160).collect();
                 self.note(">", label.chars().take(160).collect(), Level::Normal);
                 self.say(Body::Step {
                     name,
@@ -746,7 +745,12 @@ impl Workspace {
                     arguments,
                 });
             }
-            Event::Activity(glyph, text, level) => self.note(glyph, text, level),
+            Event::Activity(glyph, text, level) => {
+                if glyph == "›" {
+                    self.doing = text.clone();
+                }
+                self.note(glyph, text, level);
+            }
             Event::Output(text) => {
                 self.command_output.push_str(&text);
                 if self.command_output.len() > OUTPUT_LIMIT {
@@ -774,7 +778,10 @@ impl Workspace {
                 let text = format!("Reply ready · {tokens} text tokens · {seconds:.1} s");
                 self.log(text);
             }
-            Event::Approval(approval) => self.approval = Some(approval),
+            Event::Approval(approval) => {
+                self.doing = format!("Asks: {}", approval.title);
+                self.approval = Some(approval);
+            }
             Event::Withdrawn => {
                 self.settle_approval("CANCELLED");
             }
@@ -909,7 +916,8 @@ impl Workspace {
     fn answer(&mut self, decision: Permission) {
         let outcome = match decision {
             Permission::Once => "ALLOWED ONCE",
-            Permission::Thread => "ALLOWED IN CONVERSATION",
+            Permission::Always => "ALWAYS ALLOWED IN PROJECT",
+            Permission::Conversation => "EVERYTHING ALLOWED IN CONVERSATION",
             Permission::Deny => "DENIED",
         };
         if let Some(approval) = self.settle_approval(outcome) {
@@ -1000,11 +1008,7 @@ impl Workspace {
             stop: idle && self.server.is_some(),
         };
         let open = &mut self.settings_open;
-        let commands = self.preferences.model.commands;
         let action = self.preferences.draw(ctx, open, left, &available);
-        if commands && !self.preferences.model.commands {
-            self.grants.lock().expect("grants lock").clear();
-        }
         match action {
             Some(Action::Save) => match self.preferences.model.save() {
                 Ok(()) => self.toast("Settings saved"),
@@ -1043,6 +1047,14 @@ impl Workspace {
                             .map(Output::Search)
                     },
                 );
+            }
+            Some(Action::ForgetRule(rule)) => {
+                if let Some(project) = &self.project
+                    && let Err(error) = permissions::forget(project, &rule)
+                {
+                    self.fail(error);
+                }
+                self.load_rules();
             }
             Some(Action::RebuildSource) => {
                 self.start(ctx, "Indexing project", false, |project, control, _| {
@@ -1086,6 +1098,14 @@ impl Workspace {
 
     fn toast(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), Instant::now()));
+    }
+
+    /// Read the open project's saved permission rules for the settings.
+    fn load_rules(&mut self) {
+        self.preferences.rules = match &self.project {
+            Some(project) => permissions::rules(project).unwrap_or_default(),
+            None => Vec::new(),
+        };
     }
 
     fn fail(&mut self, error: impl Into<String>) {
@@ -1200,19 +1220,50 @@ fn panel_edge(ui: &mut egui::Ui, screen: Rect, x: f32, id: &str) -> Option<Optio
     moved.map(|at| Some(at.x))
 }
 
-/// Block the worker until the user answers, steers or stops the task, or time runs out.
-fn request_approval(
+/// Decide one request of an agent: allowed in this conversation, covered by a rule saved for
+/// the project, or put to the user, whose answer can save a rule or allow the rest of the
+/// conversation.
+fn ask(
+    project: &Path,
+    everything: &AtomicBool,
     control: &Control,
     emit: &dyn Fn(Event),
-    title: &str,
-    details: &str,
-    reusable: bool,
+    request: &Request<'_>,
 ) -> Permission {
+    let subject = request.details.lines().next().unwrap_or_default();
+    let allowed = |reason: &str| {
+        let text = format!("{reason} · {} · {subject}", request.title);
+        emit(Event::Activity("+", text, Level::Normal));
+        Permission::Once
+    };
+    if everything.load(Ordering::Acquire) {
+        return allowed("Allowed in this conversation");
+    }
+    if permissions::allowed(project, &request.kind) {
+        return allowed("Allowed by a project rule");
+    }
+    let decision = request_approval(control, emit, request);
+    match decision {
+        Permission::Always => match permissions::remember(project, &request.kind) {
+            Ok(rule) => {
+                let text = format!("Saved for this project: always allow {}", rule.label);
+                emit(Event::Activity("+", text, Level::Normal));
+            }
+            Err(error) => emit(Event::Activity("!", error, Level::Warning)),
+        },
+        Permission::Conversation => everything.store(true, Ordering::Release),
+        Permission::Once | Permission::Deny => {}
+    }
+    decision
+}
+
+/// Block the worker until the user answers, steers or stops the task, or time runs out.
+fn request_approval(control: &Control, emit: &dyn Fn(Event), request: &Request<'_>) -> Permission {
     let (reply, result) = mpsc::sync_channel(1);
     emit(Event::Approval(Approval {
-        title: title.into(),
-        details: details.into(),
-        reusable,
+        title: request.title.into(),
+        details: request.details.into(),
+        rule: permissions::rule(&request.kind).map(|rule| rule.label),
         reply,
     }));
     let deadline = Instant::now() + Duration::from_secs(300);
