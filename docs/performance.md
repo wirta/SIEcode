@@ -56,7 +56,7 @@ Kymmenen kysymystä SIECodesta, esimerkiksi mitä Stop-painikkeesta tapahtuu ja 
 
 ### Pienemmät mallit kartan kanssa ja ilman
 
-`tests/claude_benchmark.py` kysyy kahdeksan kysymystä SIECoden lähdekoodista sellaisena kuin se oli commitissa `67ce604`. Jokaisen vastauksen oikeat nimet ja rivit on tarkistettu lähdekoodista. Ehdot: pelkät Read, Glob ja Grep (*ilman*), kartta MCP-työkaluna (*tarjottu*) ja kartta sekä SIECoden järjestelmäkehotteeseen lisäämä ohje (*kartta*). Claude Code 2.1.334, yksi ajo kustakin kysymyksestä, summat kahdeksasta kysymyksestä.
+`tests/claude_benchmark.py` kysyy kahdeksan kysymystä SIECoden lähdekoodista sellaisena kuin se oli commitissa `df2bb90`. Jokaisen vastauksen oikeat nimet ja rivit on tarkistettu lähdekoodista. Ehdot: pelkät Read, Glob ja Grep (*ilman*), kartta MCP-työkaluna (*tarjottu*) ja kartta sekä SIECoden järjestelmäkehotteeseen lisäämä ohje (*kartta*). Claude Code 2.1.334, yksi ajo kustakin kysymyksestä, summat kahdeksasta kysymyksestä.
 
 | Malli ja ehto | Oikein | Työkalukutsut | Työkalujen tulos, merkkiä | Syötetokenit | Hinta | Aika |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -90,7 +90,7 @@ Historian ensimmäinen luku tämän projektin 48 Mt:n istuntotiedostosta kesti 0
 
 ### Koodaustehtävät kartan kanssa ja ilman
 
-`tests/claude_coding_benchmark.py` antaa kuusi oikeaa tehtävää tuoreeseen kopioon tästä repositoriosta (commit `f068d9b`): funktion uudelleennimeäminen, takaisinkutsun tyypin muutos kaikkiin kutsujiin, kartan uusi operaatio, Python-parametri palvelimelle asti sekä kaksi vikaa oireen kuvauksesta, toinen Rustissa ja toinen Pythonissa. Agentti saa vain lukea ja muokata. Sen jälkeen kopioon lisätään piilotettu testi, ja Rust-tehtävissä ajetaan koko testisarja. Python-tehtävä hyväksytään, kun piilotettu testi menee läpi eikä prototyypin valmiiksi epäonnistuvien testien määrä (13) kasva. Yksi ajo kustakin.
+`tests/claude_coding_benchmark.py` antaa kuusi oikeaa tehtävää tuoreeseen kopioon tästä repositoriosta (commit `8a92793`): funktion uudelleennimeäminen, takaisinkutsun tyypin muutos kaikkiin kutsujiin, kartan uusi operaatio, Python-parametri palvelimelle asti sekä kaksi vikaa oireen kuvauksesta, toinen Rustissa ja toinen Pythonissa. Agentti saa vain lukea ja muokata. Sen jälkeen kopioon lisätään piilotettu testi, ja Rust-tehtävissä ajetaan koko testisarja. Python-tehtävä hyväksytään, kun piilotettu testi menee läpi eikä prototyypin valmiiksi epäonnistuvien testien määrä (13) kasva. Yksi ajo kustakin.
 
 | Malli ja ehto | Ratkaistu | Työkalukutsut | Työkalujen tulos, merkkiä | Syötetokenit | Hinta | Aika |
 | --- | --- | --- | --- | --- | --- | --- |

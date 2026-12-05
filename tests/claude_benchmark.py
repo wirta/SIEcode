@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # The expected answers below are true of this commit.
-SNAPSHOT = "67ce604"
+SNAPSHOT = "df2bb90"
 PROJECT = Path(tempfile.gettempdir()) / f"siecode-benchmark-{SNAPSHOT}"
 SIECODE = ROOT / "target" / "release" / "siecode.exe"
 
