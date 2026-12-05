@@ -71,6 +71,19 @@ Kartta puolitti hinnan ja työkalukutsut kummallakin mallilla, ja syötetokenit 
 
 Ensimmäisessä ajossa kysymykset, joissa ei ollut koodin nimeä (Stop-painike, mallin asetukset), alkoivat yleiskuvalla ja jatkuivat tekstihaulla. Siksi kartta sai `find`-kysymyksen. Sen jälkeen Sonnet vastasi asetuskysymykseen yhdellä kutsulla neljän sijaan ja Stop-kysymykseen neljällä seitsemän sijaan. Haiku käy Stop-polun yhä läpi noin kymmenellä kutsulla, koska se lukee pysäytyksen toteutuksen. Ajo tuotti myös kaksi korjausta: kartta hyväksyy nimen, jonka edessä on määrittelyn laji (`method a::B::c`), ja testien apufunktiot eivät enää näy testeinä.
 
+### Koodaustehtävät kartan kanssa ja ilman
+
+`tests/claude_coding_benchmark.py` antaa kuusi oikeaa tehtävää tuoreeseen kopioon tästä repositoriosta (commit `aba3e88`): funktion uudelleennimeäminen, takaisinkutsun tyypin muutos kaikkiin kutsujiin, kartan uusi operaatio, Python-parametri palvelimelle asti sekä kaksi vikaa oireen kuvauksesta, toinen Rustissa ja toinen Pythonissa. Agentti saa vain lukea ja muokata. Sen jälkeen kopioon lisätään piilotettu testi, ja Rust-tehtävissä ajetaan koko testisarja. Python-tehtävä hyväksytään, kun piilotettu testi menee läpi eikä prototyypin valmiiksi epäonnistuvien testien määrä (13) kasva. Yksi ajo kustakin.
+
+| Malli ja ehto | Ratkaistu | Työkalukutsut | Työkalujen tulos, merkkiä | Syötetokenit | Hinta | Aika |
+| --- | --- | --- | --- | --- | --- | --- |
+| Haiku, ilman | 5/6 | 52 | 175 000 | 646 000 | 0,039 $ | 141 s |
+| Haiku, kartta | 6/6 | 68 | 101 000 | 667 000 | 0,037 $ | 153 s |
+| Sonnet, ilman | 6/6 | 49 | 71 000 | 322 000 | 0,395 $ | 124 s |
+| Sonnet, kartta | 6/6 | 45 | 67 000 | 306 000 | 0,389 $ | 118 s |
+
+Muokkaustehtävissä kartta ei juuri muuttanut hintaa. Tehtävät nimesivät muutettavan koodin, joten tekstihaku löysi sen yhtä nopeasti, ja Claude Code vaatii lukemaan tiedoston ennen sen muokkaamista. Kumpikin ehto luki tiedostoja riveittäin eikä kokonaan. Hinnan määrää lähinnä kierrosten määrä, koska jokainen työkalukutsu lukee keskustelun uudelleen. Kartta vähensi Haikun työkalujen tulosta 42 %, ja Haiku ratkaisi kartan kanssa kaikki tehtävät. Ilman karttaa sen `callers`-toteutus rikkoi olemassa olevan testin. Yhden ajon ero ei vielä todista luotettavuuden paranemista.
+
 ### Claude Code kartan kanssa ja ilman
 
 Claude Code 2.1.334, suunnittelutila, työkaluina Read, Glob ja Grep sekä kartta MCP:n kautta. Yksi ajo kustakin, joten tulokset ovat suuntaa antavia.
