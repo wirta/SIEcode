@@ -185,23 +185,23 @@ def instructions():
     return re.sub(r"\\\n\s*", "", re.search(r'pub const INSTRUCTIONS: &str = "(.*?)";', source, re.S).group(1))
 
 
-def prepare(folder, task):
+def prepare(folder, spec):
     archive = subprocess.run(["git", "archive", SNAPSHOT], cwd=ROOT, capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         files.extractall(folder, filter="data")
     for key in ("inject", "inject2"):
-        if key in TASKS[task]:
-            name, old, new = TASKS[task][key]
+        if key in spec:
+            name, old, new = spec[key]
             path = folder / name
             text = path.read_text(encoding="utf8").replace("\r\n", "\n")
-            assert text.count(old) == 1, (task, old)
+            assert text.count(old) == 1, old
             path.write_text(text.replace(old, new), encoding="utf8", newline="\n")
 
 
 def run(out, model, condition, task):
     folder = out / f"{model}-{condition}-{task}"
     shutil.rmtree(folder, ignore_errors=True)
-    prepare(folder, task)
+    prepare(folder, TASKS[task])
     tools = "Read,Edit,Write,Glob,Grep"
     command = ["claude", "--print", "--output-format", "json", "--verbose", "--model", model,
                "--tools", tools, "--strict-mcp-config", "--setting-sources", "",
@@ -242,9 +242,8 @@ def usage(path, seconds):
     }
 
 
-def verify_one(folder, task, target):
+def verify_one(folder, spec, target):
     """Whether the hidden test and every existing test pass, and why not."""
-    spec = TASKS[task]
     if spec.get("absent"):
         left = [str(p.relative_to(folder)) for p in (folder / "src").rglob("*.rs")
                 if re.search(spec["absent"], p.read_text(encoding="utf8"))]
@@ -313,7 +312,7 @@ if __name__ == "__main__":
             if "error" in row:
                 continue
             folder = out / f"{row['model']}-{row['condition']}-{row['task']}"
-            row["passed"], row["why"] = verify_one(folder, row["task"], target)
+            row["passed"], row["why"] = verify_one(folder, TASKS[row["task"]], target)
             print(row["task"], row["model"], row["condition"], row["passed"], row["why"], flush=True)
             (out / "rows.json").write_text(json.dumps(rows, indent=1), encoding="utf8")
         report(out)

@@ -1,6 +1,7 @@
 mod agent;
 #[cfg(windows)]
 mod agent_bridge;
+mod agent_history;
 mod agent_process;
 mod code_map;
 mod code_parser;
@@ -50,7 +51,8 @@ Usage:
 
 The project defaults to the current directory.
 A map question is one quoted argument: 'overview', 'overview FOLDER', 'explain NAME',
-'impact NAME' or 'path FROM TO'.
+'impact NAME', 'path FROM TO', 'find WORDS', 'history [WORDS]' or 'message NUMBER'.
+History covers this project's Claude Code sessions and the local agent's archive.
 mcp offers the map to Claude Code, Codex and other MCP clients on standard input and output.
 Install and authenticate Codex or Claude Code separately.
 The local command uses the local model configured in Codex.

@@ -1,0 +1,610 @@
+//! Earlier conversations of every agent in a project, searchable and readable exactly.
+//!
+//! Claude Code keeps each session of a project as JSON lines under its own folder. SIECode reads
+//! those files without changing them, and its own agent's archive, into one full-text index in
+//! the project memory. The index is rebuildable: the files remain the record. Each question
+//! first reads what the files gained since the last one, so the answer includes the session that
+//! is asking, from before it was compacted.
+use crate::{journal, memory, project_search};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde_json::Value;
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// The longest text kept of one message; a whole file read by a tool rarely needs more.
+const MAX_ENTRY: usize = 64 * 1024;
+/// The most of one message shown at a time.
+const PAGE: usize = 6000;
+const SESSIONS: usize = 5;
+
+/// Messages that match any of the words, most relevant first; with no words, the latest
+/// sessions and where each one stopped.
+pub fn search(project: &Path, words: &str) -> Result<String, String> {
+    let db = open(project)?;
+    if words.trim().is_empty() {
+        return sessions(&db);
+    }
+    let query = project_search::match_any(words)?;
+    let mut statement = db
+        .prepare(
+            "SELECT e.id, e.time, e.agent, e.session, e.role,
+                    snippet(history_text, 0, '[', ']', '…', 40)
+             FROM history_text JOIN history_entries e ON e.id = history_text.rowid
+             WHERE history_text MATCH ?1 ORDER BY bm25(history_text) LIMIT 12",
+        )
+        .map_err(error)?;
+    let rows = statement
+        .query_map([query], |row| {
+            Ok(format!(
+                "  #{}  {}  {} {}  {}: {}",
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                short(&row.get::<_, String>(3)?),
+                row.get::<_, String>(4)?,
+                one_line(&row.get::<_, String>(5)?),
+            ))
+        })
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    if rows.is_empty() {
+        return Ok(format!(
+            "No earlier message mentions {words}. That does not prove it was never discussed: \
+             try other words, or history with no target for the latest sessions."
+        ));
+    }
+    Ok(format!(
+        "Earlier messages, most relevant first. Read one exactly with message NUMBER.\n{}\n",
+        rows.join("\n")
+    ))
+}
+
+/// One message exactly, a page at a time, with its neighbours in the same session.
+pub fn message(project: &Path, target: &str) -> Result<String, String> {
+    let mut parts = target.split_whitespace();
+    let id: i64 = parts
+        .next()
+        .map(|id| id.trim_start_matches('#'))
+        .and_then(|id| id.parse().ok())
+        .ok_or("message needs the number history gave, such as message 120")?;
+    let offset: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let db = open(project)?;
+    let Some((time, agent, session, role, text)) = db
+        .query_row(
+            "SELECT time, agent, session, role, text FROM history_entries WHERE id = ?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(error)?
+    else {
+        return Err(format!(
+            "There is no message {id}. Ask history for numbers."
+        ));
+    };
+    let mut answer = format!("#{id}  {time}  {agent} session {session}  {role}:\n");
+    let (page, next) = journal::slice(&text, offset, PAGE);
+    answer.push_str(&page);
+    if let Some(next) = next {
+        let _ = write!(answer, "\n[More: message {id} {next}]");
+    }
+    for (label, sql) in [
+        (
+            "Before",
+            "SELECT id, role, text FROM history_entries WHERE session = ?1 AND id < ?2 \
+             ORDER BY id DESC LIMIT 2",
+        ),
+        (
+            "After",
+            "SELECT id, role, text FROM history_entries WHERE session = ?1 AND id > ?2 \
+             ORDER BY id LIMIT 2",
+        ),
+    ] {
+        let near = neighbours(&db, sql, &session, id)?;
+        if !near.is_empty() {
+            let _ = write!(answer, "\n{label}: {}", near.join("; "));
+        }
+    }
+    answer.push('\n');
+    Ok(answer)
+}
+
+fn neighbours(db: &Connection, sql: &str, session: &str, id: i64) -> Result<Vec<String>, String> {
+    let mut statement = db.prepare_cached(sql).map_err(error)?;
+    statement
+        .query_map(params![session, id], |row| {
+            Ok(format!(
+                "#{} {}: {}",
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                preview(&row.get::<_, String>(2)?, 80)
+            ))
+        })
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)
+}
+
+/// The latest sessions: what each began with and where it stopped.
+fn sessions(db: &Connection) -> Result<String, String> {
+    let mut statement = db
+        .prepare(
+            "SELECT session, agent, min(time), max(time), count(*) FROM history_entries
+             GROUP BY session ORDER BY max(time) DESC, max(id) DESC LIMIT ?1",
+        )
+        .map_err(error)?;
+    let found = statement
+        .query_map([SESSIONS as i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    if found.is_empty() {
+        return Ok("No earlier conversation is recorded for this project.\n".into());
+    }
+    let mut answer = String::from(
+        "Latest sessions, newest first. Read any message exactly with message NUMBER; \
+         search them with history WORDS.\n",
+    );
+    for (session, agent, start, end, count) in found {
+        let _ = writeln!(
+            answer,
+            "\n{agent} session {} from {start} to {end}, {count} messages",
+            short(&session)
+        );
+        let pick = |sql: &str| -> Result<Vec<String>, String> {
+            let mut statement = db.prepare_cached(sql).map_err(error)?;
+            statement
+                .query_map([&session], |row| {
+                    Ok(format!(
+                        "  #{} {}: {}",
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        preview(&row.get::<_, String>(2)?, 300)
+                    ))
+                })
+                .map_err(error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(error)
+        };
+        let first = pick(
+            "SELECT id, 'began', text FROM history_entries WHERE session = ?1 AND role = 'user' \
+             ORDER BY id LIMIT 1",
+        )?;
+        let last = pick(
+            "SELECT * FROM (SELECT id, role, text FROM history_entries WHERE session = ?1 \
+             AND role IN ('user', 'assistant', 'summary') ORDER BY id DESC LIMIT 3) ORDER BY id",
+        )?;
+        for line in first
+            .iter()
+            .chain(last.iter().filter(|line| !first.contains(line)))
+        {
+            let _ = writeln!(answer, "{line}");
+        }
+    }
+    Ok(answer)
+}
+
+/// The project memory, with what the transcripts gained since the last question.
+fn open(project: &Path) -> Result<Connection, String> {
+    let mut db = memory::database(project)?;
+    db.busy_timeout(std::time::Duration::from_secs(10))
+        .map_err(error)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS history_sources(
+            source TEXT PRIMARY KEY, read INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS history_entries(
+            id INTEGER PRIMARY KEY, source TEXT NOT NULL, agent TEXT NOT NULL,
+            session TEXT NOT NULL, time TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS history_session_idx ON history_entries(session, id);
+        CREATE INDEX IF NOT EXISTS history_source_idx ON history_entries(source);
+        CREATE VIRTUAL TABLE IF NOT EXISTS history_text
+            USING fts5(text, content='history_entries', content_rowid='id');
+        CREATE TRIGGER IF NOT EXISTS history_entries_ad AFTER DELETE ON history_entries BEGIN
+            INSERT INTO history_text(history_text, rowid, text) VALUES('delete', old.id, old.text);
+        END;",
+    )
+    .map_err(error)?;
+    let tx = db.transaction().map_err(error)?;
+    for folder in transcript_folders(project) {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "jsonl") {
+                read_transcript(&tx, &path)?;
+            }
+        }
+    }
+    read_own_archive(&tx)?;
+    tx.commit().map_err(error)?;
+    Ok(db)
+}
+
+/// Where Claude Code keeps this project's sessions: its folder is the project path with every
+/// character other than a letter, a digit or '-' replaced by '-'.
+fn transcript_folders(project: &Path) -> Vec<PathBuf> {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|home| PathBuf::from(home).join(".claude"))
+        });
+    let Some(config) = config else {
+        return Vec::new();
+    };
+    let mut names = vec![folder_name(&project.to_string_lossy())];
+    if let Ok(canonical) = project.canonicalize() {
+        let canonical = canonical.to_string_lossy();
+        names.push(folder_name(canonical.trim_start_matches(r"\\?\")));
+    }
+    names.dedup();
+    names
+        .into_iter()
+        .map(|name| config.join("projects").join(name))
+        .collect()
+}
+
+fn folder_name(path: &str) -> String {
+    path.trim_end_matches(['\\', '/'])
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Read the lines a transcript gained. A file that shrank was rewritten, so it is read again.
+fn read_transcript(tx: &Transaction, path: &Path) -> Result<(), String> {
+    let source = path.to_string_lossy().to_string();
+    let Ok(mut file) = File::open(path) else {
+        return Ok(());
+    };
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut read: u64 = tx
+        .query_row(
+            "SELECT read FROM history_sources WHERE source = ?1",
+            [&source],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(error)?
+        .unwrap_or(0) as u64;
+    if read == size {
+        return Ok(());
+    }
+    if size < read {
+        tx.execute("DELETE FROM history_entries WHERE source = ?1", [&source])
+            .map_err(error)?;
+        read = 0;
+    }
+    file.seek(SeekFrom::Start(read))
+        .map_err(|e| e.to_string())?;
+    let mut lines = BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let length = lines
+            .read_until(b'\n', &mut line)
+            .map_err(|e| e.to_string())?;
+        // A line still being written is read next time, whole.
+        if length == 0 || line.last() != Some(&b'\n') {
+            break;
+        }
+        read += length as u64;
+        // Most lines are bookkeeping; only messages are parsed.
+        if (contains(&line, b"\"type\":\"user\"") || contains(&line, b"\"type\":\"assistant\""))
+            && let Ok(event) = serde_json::from_slice::<Value>(&line)
+        {
+            // Times are UTC, as the transcript records them.
+            let time = event["timestamp"].as_str().unwrap_or_default();
+            let time = time.get(..16).unwrap_or(time).replace('T', " ");
+            let session = event["sessionId"].as_str().unwrap_or_default();
+            for (role, text) in claude_messages(&event) {
+                insert(tx, &source, "claude", session, &time, role, &text)?;
+            }
+        }
+    }
+    tx.execute(
+        "INSERT INTO history_sources(source, read) VALUES (?1, ?2)
+         ON CONFLICT(source) DO UPDATE SET read = excluded.read",
+        params![source, read as i64],
+    )
+    .map_err(error)?;
+    Ok(())
+}
+
+/// The readable messages of one transcript line: what was said, the tool calls and their results.
+fn claude_messages(event: &Value) -> Vec<(&'static str, String)> {
+    let kind = event["type"].as_str().unwrap_or_default();
+    if !matches!(kind, "user" | "assistant")
+        || event["isSidechain"] == true
+        || event["isMeta"] == true
+    {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    match &event["message"]["content"] {
+        Value::String(text) if kind == "user" => {
+            let role = if event["isCompactSummary"] == true {
+                "summary"
+            } else {
+                "user"
+            };
+            found.push((role, text.clone()));
+        }
+        Value::Array(blocks) => {
+            for block in blocks {
+                match block["type"].as_str().unwrap_or_default() {
+                    "text" => found.push((
+                        if kind == "user" { "user" } else { "assistant" },
+                        block["text"].as_str().unwrap_or_default().to_owned(),
+                    )),
+                    // Asking the history is not worth finding in it again.
+                    "tool_use"
+                        if matches!(
+                            block["input"]["operation"].as_str(),
+                            Some("history" | "message")
+                        ) => {}
+                    "tool_use" => found.push((
+                        "call",
+                        format!(
+                            "{} {}",
+                            block["name"].as_str().unwrap_or_default(),
+                            block["input"]
+                        ),
+                    )),
+                    "tool_result" => found.push(("result", result_text(&block["content"]))),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    found.retain(|(_, text)| !text.trim().is_empty());
+    found
+}
+
+fn result_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// SIECode's own agent archives every turn in the same memory; index what it added.
+fn read_own_archive(tx: &Transaction) -> Result<(), String> {
+    let exists: bool = tx
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'agent_archive'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(error)?
+        > 0;
+    if !exists {
+        return Ok(());
+    }
+    let read: i64 = tx
+        .query_row(
+            "SELECT read FROM history_sources WHERE source = 'siecode'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(error)?
+        .unwrap_or(0);
+    let rows = {
+        let mut statement = tx
+            .prepare(
+                "SELECT id, task, kind, messages FROM agent_archive
+                 WHERE id > ?1 AND kind != 'compaction' ORDER BY id",
+            )
+            .map_err(error)?;
+        statement
+            .query_map([read], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)?
+    };
+    let Some(last) = rows.last().map(|row| row.0) else {
+        return Ok(());
+    };
+    for (_, task, kind, messages) in rows {
+        let role = if kind == "user" { "user" } else { "assistant" };
+        insert(
+            tx,
+            "siecode",
+            "siecode",
+            &task,
+            "",
+            role,
+            &journal::readable(&messages),
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO history_sources(source, read) VALUES ('siecode', ?1)
+         ON CONFLICT(source) DO UPDATE SET read = excluded.read",
+        [last],
+    )
+    .map_err(error)?;
+    Ok(())
+}
+
+fn insert(
+    tx: &Transaction,
+    source: &str,
+    agent: &str,
+    session: &str,
+    time: &str,
+    role: &str,
+    text: &str,
+) -> Result<(), String> {
+    let mut text = text.to_owned();
+    if text.len() > MAX_ENTRY {
+        let mut end = MAX_ENTRY;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str("\n[The rest is in the transcript file.]");
+    }
+    tx.prepare_cached(
+        "INSERT INTO history_entries(source, agent, session, time, role, text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )
+    .and_then(|mut statement| statement.execute(params![source, agent, session, time, role, text]))
+    .map_err(error)?;
+    let id = tx.last_insert_rowid();
+    tx.prepare_cached("INSERT INTO history_text(rowid, text) VALUES (?1, ?2)")
+        .and_then(|mut statement| statement.execute(params![id, text]))
+        .map_err(error)?;
+    Ok(())
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+fn short(session: &str) -> &str {
+    session.get(..8).unwrap_or(session)
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn preview(text: &str, max: usize) -> String {
+    let text = one_line(text);
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
+}
+
+fn error(error: rusqlite::Error) -> String {
+    format!("Conversation history: {error}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_follow_claude_code_naming() {
+        assert_eq!(folder_name(r"C:\Projects\SIEcode"), "C--Projects-SIEcode");
+        assert_eq!(folder_name("/home/me/my_app.v2/"), "-home-me-my-app-v2");
+    }
+
+    #[test]
+    fn a_transcript_is_searchable_and_read_as_it_grows() {
+        let config = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let folder = config
+            .path()
+            .join("projects")
+            .join(folder_name(&project.path().to_string_lossy()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("s1.jsonl");
+        let line = |value: Value| format!("{value}\n");
+        let mut text = [
+            line(serde_json::json!({"type":"session-owner"})),
+            line(serde_json::json!({"type":"user","sessionId":"s1","timestamp":"2026-12-05T10:00:00Z",
+                "message":{"role":"user","content":"Fix the zebra parser crash"}})),
+            line(serde_json::json!({"type":"assistant","sessionId":"s1","timestamp":"2026-12-05T10:00:05Z",
+                "message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"file_path":"zebra.rs"}}]}})),
+            line(serde_json::json!({"type":"user","sessionId":"s1","timestamp":"2026-12-05T10:00:06Z",
+                "message":{"role":"user","content":[{"type":"tool_result","content":"fn zebra() { panic!(\"striped\") }"}]}})),
+            line(serde_json::json!({"type":"user","isMeta":true,"sessionId":"s1",
+                "message":{"role":"user","content":"hidden reminder zebra"}})),
+        ]
+        .concat();
+        // The last line is still being written.
+        text.push_str("{\"type\":\"assistant\"");
+        std::fs::write(&file, &text).unwrap();
+        // SAFETY: tests that read CLAUDE_CONFIG_DIR are only this one.
+        unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", config.path()) };
+        let found = search(project.path(), "striped").unwrap();
+        assert!(
+            found.contains("result: fn zebra() { panic!(\"[striped]\") }"),
+            "{found}"
+        );
+        assert!(!search(project.path(), "hidden").unwrap().contains('#'));
+        let sessions = search(project.path(), "").unwrap();
+        assert!(
+            sessions.contains("began: Fix the zebra parser crash"),
+            "{sessions}"
+        );
+
+        text.truncate(text.rfind('{').unwrap());
+        text.push_str(&line(serde_json::json!({"type":"assistant","sessionId":"s1",
+            "timestamp":"2026-12-05T10:01:00Z",
+            "message":{"role":"assistant","content":[{"type":"text","text":"The zebra crash came from the unwrap."}]}})));
+        std::fs::write(&file, &text).unwrap();
+        let found = search(project.path(), "unwrap").unwrap();
+        let id = found
+            .split('#')
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        let exact = message(project.path(), id).unwrap();
+        assert!(
+            exact.contains("assistant:\nThe zebra crash came from the unwrap."),
+            "{exact}"
+        );
+        assert!(exact.contains("Before: #"), "{exact}");
+        // Read again from the start after a rewrite, without duplicates.
+        std::fs::write(
+            &file,
+            line(serde_json::json!({"type":"user","sessionId":"s2",
+            "message":{"role":"user","content":"Only this remains"}})),
+        )
+        .unwrap();
+        assert!(
+            search(project.path(), "zebra")
+                .unwrap()
+                .starts_with("No earlier message")
+        );
+        unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") };
+    }
+}

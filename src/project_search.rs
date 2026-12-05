@@ -178,7 +178,7 @@ pub fn rebuild(project: &Path, cancel: &AtomicBool) -> Result<String, String> {
 }
 
 /// The words of a query as a full-text match for any of them.
-fn match_any(query: &str) -> Result<String, String> {
+pub(crate) fn match_any(query: &str) -> Result<String, String> {
     let terms = query
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|text| !text.is_empty())

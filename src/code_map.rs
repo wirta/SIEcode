@@ -5,7 +5,7 @@
 //! asked, so a changed file never leaves stale ones behind. As in SIE, a connection that cannot
 //! be shown is unknown, not absent: what may be one is reported as possible.
 use crate::code_parser::{self, EXTERNAL, RELATIVE, join, last};
-use crate::project_search;
+use crate::{agent_history, project_search};
 use rusqlite::{Connection, Row, params};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -165,7 +165,7 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
 }
 
 /// How an agent should use the map. Every agent that is offered the map gets this text.
-pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript and Python. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions and the functions whose source mentions them. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
+pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript and Python. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions and the functions whose source mentions them. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. history: earlier conversations of every agent in this project, this one included from before it was compacted; target is words, or empty for the latest sessions and where each stopped. message: one of them exactly; target is its number, optionally followed by an offset. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
 
 /// Answer one question about the project as it is on disk now.
 pub fn query(
@@ -176,6 +176,12 @@ pub fn query(
     cancel: &AtomicBool,
 ) -> Result<String, String> {
     let target = target.trim();
+    // What agents said and did is owned by the conversation history, not the code index.
+    match operation {
+        "history" => return agent_history::search(project, target),
+        "message" => return agent_history::message(project, target),
+        _ => {}
+    }
     let index = project_search::sync(project, cancel)?;
     let map = Map::new(&index.db, cancel)?;
     let mut answer = match operation {
@@ -190,7 +196,7 @@ pub fn query(
         "find" => map.words(target)?,
         _ => {
             return Err(format!(
-                "Unknown map operation: {operation}. Use find, overview, explain, impact or path."
+                "Unknown map operation: {operation}. Use find, overview, explain, impact, path, history or message."
             ));
         }
     };

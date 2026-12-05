@@ -631,7 +631,7 @@ fn without_images(message: &Value) -> Value {
     message
 }
 
-fn readable(messages: &str) -> String {
+pub(crate) fn readable(messages: &str) -> String {
     let messages: Vec<Value> = serde_json::from_str(messages).unwrap_or_default();
     messages
         .iter()

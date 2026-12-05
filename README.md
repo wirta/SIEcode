@@ -57,10 +57,14 @@ Kartta kattaa Rustin, C#:n, JavaScriptin, TypeScriptin ja Pythonin. Anna kysymys
 - `explain NIMI`: mitä määrittely tekee, mitä se käyttää ja mikä käyttää sitä
 - `impact NIMI`: mihin muutos vaikuttaa ja mitkä testit kattavat sen
 - `path MISTÄ MIHIN`: kutsuketju kahden kohdan välillä
+- `history` tai `history SANAT`: projektin aiemmat keskustelut, Claude Coden ja SIECoden oman agentin. Ilman sanoja vastaus listaa viimeisimmät istunnot ja kohdan, johon kukin jäi. Sanoilla se listaa osuvimmat viestit numeroineen.
+- `message NUMERO [KOHTA]`: yksi viesti sanatarkasti, sivu kerrallaan, ja sen naapurit samassa istunnossa
 
 Ennen jokaista vastausta SIECode lukee uudelleen tiedostot, joiden koko tai muokkausaika on muuttunut. Sillä ei ole väliä, mikä ohjelma muutti niitä. Vastaus erottaa varmat yhteydet mahdollisista. Puuttuva yhteys ei todista, ettei sellaista ole.
 
 Kun SIECode käynnistää Claude Coden tai Codexin, se antaa kartan agentille MCP-palvelimena (`siecode mcp`). Kartta vain lukee, joten agentti saa käyttää sitä kysymättä. Claude Coden järjestelmäkehotteeseen lisätään ohje käyttää karttaa ennen hakua ja lukemista. Ilman ohjetta Claude ei käyttänyt karttaa. Codexin liitäntää ei ole kokeiltu, koska Codexia ei ollut asennettuna.
+
+Claude Code tallentaa jokaisen istunnon omaan kansioonsa (`%USERPROFILE%\.claude\projects`). SIECode lukee nämä tiedostot muuttamatta niitä, joten `history` löytää myös SIECoden ulkopuolella käynnistetyt istunnot ja kysyvän istunnon oman alun, joka on jo tiivistetty pois sen kontekstista.
 
 Oman Claude Code -istunnon voi liittää karttaan projektikansiossa:
 
