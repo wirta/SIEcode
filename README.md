@@ -15,6 +15,19 @@ session at any time and still know your project and what was decided in it.
 
 [Developer documentation](docs/README.md) · [Instructions for coding agents](AGENTS.md)
 
+## Results at a glance
+
+Measured on SIECode's own source, each answer checked against the code and each change by a
+hidden test. Early figures, mostly one run per task: see [the details](#early-benchmark-results).
+
+| | Without SIECode | With SIECode |
+| --- | --- | --- |
+| A fresh Claude session continues earlier work (Haiku and Sonnet) | 0/3 | **3/3**, cheaper than resuming the old session |
+| Claude answers questions about the code | 53 tool calls (Haiku), 81% correct (Sonnet) | **half the calls and cost**, 100% correct |
+| A local model on one RTX 3080 Ti, questions | 63% correct, 87 calls (Claude Code) | **96%** correct, 33 calls (SIECode's agent) |
+| The same local model, code changes | 3/6 (Claude Code) | **5/6** (SIECode's agent) |
+| The same local model continues earlier work | 0/3 (Claude Code) | **2/3** |
+
 ## What it does
 
 ### A project map that is never stale
@@ -71,8 +84,9 @@ Nothing leaves your machine except what your chosen agent sends to its own provi
 
 ## Early benchmark results
 
-Real Claude Code runs (version 2.1.334) on SIECode's own source. These are early results from
-one run per task. The scripts are in [tests](tests) so anyone can repeat them, and details are
+Real runs on SIECode's own source: Claude through Claude Code (version 2.1.334), and a local
+model through Claude Code and SIECode's own agent. These are early results, mostly from one run
+per task. The scripts are in [tests](tests) so anyone can repeat them, and details are
 in the [performance notes](docs/performance.md).
 
 **Continuing work in a new session.** In session 1 the user gives requirements or a bug report
@@ -112,14 +126,14 @@ harness. Each coding figure for SIECode's agent is one run of the six tasks.
 | Claude Code | 63%, 87 calls | 3/6 | 0/3 |
 | Claude Code with SIECode | **89%**, 42 calls | 3/6 | **2/3** |
 | Claude Code, first session resumed | | | 2/3 |
-| SIECode's own agent | 86%, 55 calls | **5/6, 5/6, 4/6** | **2/3** |
+| SIECode's own agent | **96%**, 33 calls | **5/6, 5/6, 4/6** | **2/3** |
 
 The map and history help a local model as much as they help Claude. The model itself was less of
 a limit than it first seemed: the first runs exposed faults in SIECode's agent, and fixing them
 took it from 3/6 to 5/6. Small models miscount indentation and repeat failing calls, so the agent
 now applies an edit that is off only in indentation and stops a call that keeps failing. They
 also search text before they ask the map, so a search for a code name now includes the map's list
-of everything that uses it: the agent then answered 96% of the questions with 33 calls.
+of everything that uses it; that took the questions from 86% with 55 calls to 96% with 33.
 
 **Map accuracy.** Compared with the Rust compiler's own call graph of SIECode, the map found
 97.5% of 1,671 calls as certain connections; 5 of its connections were wrong.
