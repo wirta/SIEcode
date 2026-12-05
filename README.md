@@ -30,6 +30,25 @@ hidden test. Early figures, mostly one run per task: see [the details](#early-be
 | The same local model, code changes | 3/6 (Claude Code) | **5/6** (SIECode's agent) |
 | The same local model continues earlier work | 0/3 (Claude Code) | **2/3** |
 
+## Why it is different
+
+- **Start fresh instead of fighting a full context.** Long sessions degrade and compaction loses
+  details. With SIECode a brand-new session picks up where the last one stopped: Claude went from
+  0/3 to 3/3 and paid less than resuming the old session, Codex from 0/3 to 3/3.
+- **One memory for every agent.** Claude Code, Codex and SIECode's own agent share one searchable
+  history of every session in the project, including the parts compaction removed. Work started
+  in one agent can be continued in another.
+- **A map that cannot go stale.** SIECode rereads every changed file before it answers, so there is
+  no index to rebuild and no outdated answer. Its own parser needs no compiler or language server,
+  and it found 97.5% of the calls the Rust compiler sees.
+- **Small and local models do real work.** The answers are short and exact, so a small model does
+  not need to read whole files. A local model on one consumer GPU answered 96% of the questions
+  with SIECode's agent, against 63% in Claude Code; GPT-6-Luna in Codex went from 62% to 96%.
+- **Evidence, not guesses.** The engine uses no AI model. Every answer points to file and line, and
+  certain and possible connections are kept apart, so the same question gets the same answer.
+- **Native and light.** One Rust binary with SQLite built in. It mapped its own 19,000 lines in
+  1.5 s with 15.5 MiB of memory, and nothing leaves your machine except what your agent sends.
+
 ## What it does
 
 ### A project map that is never stale
