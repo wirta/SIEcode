@@ -33,6 +33,7 @@ import codex_agent
 
 ROOT = Path(__file__).resolve().parent.parent
 SNAPSHOT = "8a92793"
+PROTOTYPE = ROOT / "benchmark-data" / f"prototype-{SNAPSHOT}.tar"
 SIECODE = ROOT / "target" / "release" / "siecode.exe"
 SUFFIX = (" You cannot run commands. Make the change with the edit tools, keep the project's style, "
           "and finish with a one-paragraph summary of what you changed.")
@@ -195,6 +196,13 @@ def prepare(folder, spec):
     archive = subprocess.run(["git", "archive", SNAPSHOT], cwd=ROOT, capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         files.extractall(folder, filter="data")
+    # The Python prototype is not published. The tasks that edit it use the copy it had at the
+    # snapshot, saved on the developer's machine.
+    if "SIECodePythonProto" in repr(spec):
+        if not PROTOTYPE.exists():
+            raise SystemExit(f"This task needs the unpublished prototype copy {PROTOTYPE}")
+        with tarfile.open(PROTOTYPE) as files:
+            files.extractall(folder, filter="data")
     for key in ("inject", "inject2"):
         if key in spec:
             name, old, new = spec[key]

@@ -4,3 +4,6 @@
 
 # The Python prototype is the developer's local reference, not published.
 /SIECodePythonProto/
+
+# Benchmark inputs that are not published, such as the prototype copy the coding tasks edit.
+/benchmark-data/
