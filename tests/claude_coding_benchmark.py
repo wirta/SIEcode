@@ -32,7 +32,7 @@ from pathlib import Path
 import codex_agent
 
 ROOT = Path(__file__).resolve().parent.parent
-SNAPSHOT = "8a92793"
+SNAPSHOT = "38529a9"
 PROTOTYPE = ROOT / "benchmark-data" / f"prototype-{SNAPSHOT}.tar"
 SIECODE = ROOT / "target" / "release" / "siecode.exe"
 SUFFIX = (" You cannot run commands. Make the change with the edit tools, keep the project's style, "

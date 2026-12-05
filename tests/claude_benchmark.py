@@ -32,7 +32,7 @@ import codex_agent
 
 ROOT = Path(__file__).resolve().parent.parent
 # The expected answers below are true of this commit.
-SNAPSHOT = "df2bb90"
+SNAPSHOT = "56911ec"
 PROJECT = Path(tempfile.gettempdir()) / f"siecode-benchmark-{SNAPSHOT}"
 SIECODE = ROOT / "target" / "release" / "siecode.exe"
 

@@ -56,7 +56,7 @@ Ten questions about SIECode, such as what happens on the Stop button and how a m
 
 ### Smaller models with and without the map
 
-`tests/claude_benchmark.py` asks eight questions about SIECode's source as it was at commit `df2bb90`. The right names and lines of every answer were checked against the source. Conditions: only Read, Glob and Grep (*without*), the map as an MCP tool (*offered*), and the map together with an instruction that SIECode adds to the system prompt (*map*). Claude Code 2.1.334, one run per question, totals over eight questions.
+`tests/claude_benchmark.py` asks eight questions about SIECode's source as it was at commit `56911ec`. The right names and lines of every answer were checked against the source. Conditions: only Read, Glob and Grep (*without*), the map as an MCP tool (*offered*), and the map together with an instruction that SIECode adds to the system prompt (*map*). Claude Code 2.1.334, one run per question, totals over eight questions.
 
 | Model and condition | Correct | Tool calls | Tool output, characters | Input tokens | Cost | Time |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -163,7 +163,7 @@ The first history read of this project's 48 MB session file took 0.7 s, and afte
 
 ### Coding tasks with and without the map
 
-`tests/claude_coding_benchmark.py` gives six real tasks in a fresh copy of this repository (commit `8a92793`): renaming a function, changing a callback's type through every caller, a new map operation, a Python parameter carried through to the server, and two bugs described by their symptoms, one in Rust and one in Python. The agent may only read and edit. Then a hidden test is added to the copy, and for the Rust tasks the whole test suite runs. The Python task passes when the hidden test passes and the number of the prototype's already failing tests (13) does not grow. One run each.
+`tests/claude_coding_benchmark.py` gives six real tasks in a fresh copy of this repository (commit `38529a9`; the Python prototype, which is not published, comes from a copy saved with the benchmark data): renaming a function, changing a callback's type through every caller, a new map operation, a Python parameter carried through to the server, and two bugs described by their symptoms, one in Rust and one in Python. The agent may only read and edit. Then a hidden test is added to the copy, and for the Rust tasks the whole test suite runs. The Python task passes when the hidden test passes and the number of the prototype's already failing tests (13) does not grow. One run each.
 
 | Model and condition | Solved | Tool calls | Tool output, characters | Input tokens | Cost | Time |
 | --- | --- | --- | --- | --- | --- | --- |
