@@ -2,7 +2,7 @@
 name = "siecode"
 version = "0.1.0"
 edition = "2024"
-description = "A lightweight native project workspace for coding agents"
+description = "A native workspace that gives AI coding agents an always-current project map and memory of earlier sessions"
 
 [dependencies]
 base64 = "0.22"

@@ -1,79 +1,197 @@
 # SIECode
 
-[Kehittäjädokumentaatio](docs/README.md) · [Ohjeet koodausagenteille](AGENTS.md)
+**Your coding agent forgets. SIECode remembers.**
 
-SIECode on natiivi Rust-sovellus Windowsille. Vasemmalla valitaan keskustelu, keskellä työskennellään paikallismallin, Codexin tai Claude Coden kanssa, ja oikealla näkyvät tapahtumat ja tiedostomuutokset. Agentin oma terminaali on käytettävissä asetuksista.
+SIECode is a native, lightweight workspace for AI coding agents: Claude Code, Codex and local
+models. It keeps a machine-readable map of your project and a searchable record of every earlier
+agent conversation, and hands agents small, exact answers instead of making them reread code
+and guess what happened before.
 
-SIECode pitää projektista koneluettavaa karttaa: mitä projektissa on, mikä käyttää mitäkin ja mihin muutos vaikuttaa. Paikallisagentti kysyy kartalta ja lukee vain tarvitsemansa kohdat, joten koko koodia ei tarvitse lukea joka kerta uudelleen.
+The aim is practically unlimited context with fewer tokens: an agent that can start a fresh
+session at any time and still know your project and what was decided in it.
 
-## Käyttö
+> **Status: early development.** SIECode works and is measured on Windows today. Windows, Linux
+> and macOS are all targets. See [Platforms](#platforms).
 
-Tarvitset Rust-työkalut kääntämiseen ja valitun agentin natiivin komentoriviohjelman. Git tarvitaan muutosten tarkasteluun. Windowsissa SIECode etsii agentin `.exe`-tiedoston PATHista. Vaihtoehtoisesti aseta absoluuttinen polku ympäristömuuttujaan `SIECODE_CODEX` tai `SIECODE_CLAUDE`.
+[Developer documentation (Finnish)](docs/README.md) · [Instructions for coding agents](AGENTS.md)
+
+## What it does
+
+### A project map that is never stale
+
+Agents normally learn a project by searching and reading files, again in every session. SIECode
+answers the questions they actually have:
+
+| Ask | You get |
+| --- | --- |
+| `find stop button` | From words to code: the definitions and lines that match, each named by the function around it |
+| `explain Journal::compact` | What a definition is, what it uses and what uses it, with file:line for each |
+| `impact project_search::walk` | Everything a change could affect, and the tests that reach it |
+| `path Workspace::send local_model::complete` | How one piece of code leads to another |
+| `overview src` | The files, what each is for and which files they use |
+
+Before every answer SIECode rereads the files whose size or modification time changed, no matter
+which program changed them. There is no index to rebuild and no stale answer. It covers Rust, C#,
+JavaScript, TypeScript and Python, with its own parser: no compiler, language server or
+third-party parsing library.
+
+### Memory that survives compaction and new sessions
+
+Long sessions degrade, and compaction summaries drop the details that matter later: the exact
+error, the decision and its reason, what was already tried. SIECode keeps them findable:
+
+| Ask | You get |
+| --- | --- |
+| `history` | The latest sessions and where each one stopped |
+| `history vendor folder rule` | The earlier messages that match, most relevant first |
+| `message 120` | One message exactly as it was, with its neighbours |
+
+SIECode reads Claude Code's own session files without changing them, and its local agent's
+archive, into one search index. That covers sessions started inside or outside SIECode, and the
+asking session's own beginning after it was compacted. A new session can therefore pick up
+unfinished work instead of starting over, so you can start one before quality drops.
+
+### Evidence, not guesses
+
+Every answer points to file and line. Connections are marked **certain** or **possible**, and
+"nothing found" never claims that nothing exists. The engine itself uses no AI model: answers
+are computed from the code, so they are the same every time.
+
+### One tool for every agent
+
+SIECode offers all of this as a single read-only tool over the
+[Model Context Protocol](https://modelcontextprotocol.io) (`siecode mcp`). It starts Claude Code
+and Codex with the tool attached and adds a short instruction to use it. Its own local agent
+runs models through llama-server and uses the same map and history.
+
+### Native and light
+
+One Rust binary with SQLite built in. Project data stays in the project's `.siecode` folder.
+Nothing leaves your machine except what your chosen agent sends to its own provider.
+
+## Early benchmark results
+
+Real Claude Code runs (version 2.1.334) on SIECode's own source. These are early results from
+one run per task. The scripts are in [tests](tests) so anyone can repeat them, and details are
+in the [performance notes](docs/performance.md) (Finnish).
+
+**Continuing work in a new session.** In session 1 the user gives requirements or a bug report
+and asks for part of the work. Session 2 is told only to continue ("Make the fix we discussed
+last time"). Each result is judged by a hidden test and the whole test suite.
+
+| Session 2 | Haiku | Sonnet |
+| --- | --- | --- |
+| Fresh session | 0/3 solved | 0/3 solved |
+| Fresh session with SIECode | **3/3** solved, $0.020 | **3/3** solved, $0.189 |
+| The first session resumed, everything still in its context | 3/3 solved, $0.027 | 3/3 solved, $0.274 |
+
+Without history, the agents asked what was meant or did only part of the work. With SIECode,
+every session started by looking up the earlier conversation, and the new session cost less
+than resuming the old one.
+
+**Answering questions about the code.** Eight questions such as "what calls X, and which tests
+cover it?", each checked against the source.
+
+| | Correct | Tool calls | Cost |
+| --- | --- | --- | --- |
+| Haiku | 100% → 100% | 53 → **27** | $0.027 → **$0.013** |
+| Sonnet | 81% → **100%** | 28 → **15** | $0.273 → **$0.141** |
+
+**Making code changes.** Six real tasks: a rename, a signature change through every caller, a
+new feature, a parameter carried through to a server, and two bugs described only by their
+symptoms. With the map, Haiku solved 6/6 instead of 5/6 and read 42% less tool output. Sonnet
+solved 6/6 either way at the same cost. When a task already names the code to change, plain
+text search is about as good, and the benefit is mainly fewer mistakes.
+
+**Map accuracy.** Compared with the Rust compiler's own call graph of SIECode, the map found
+97.5% of 1,671 calls as certain connections; 5 of its connections were wrong.
+
+**History speed.** The first read of a 48 MB session file took 0.7 s; each question after that
+took 0.2 s.
+
+## Platforms
+
+| Part | Windows | Linux, macOS |
+| --- | --- | --- |
+| Map, history and MCP server | Tested | Planned. The code is portable but has not been built or tested there. |
+| Desktop app and local agent | Tested | Planned. Currently built only for Windows. |
+
+## Getting started
+
+You need the Rust toolchain and a C compiler for the bundled SQLite (see
+[development notes](docs/development.md)). Git is used to show changes. Install and sign in to
+Codex or Claude Code with their own command-line tools. On Windows SIECode finds their `.exe` on
+PATH; you can instead set an absolute path in `SIECODE_CODEX` or `SIECODE_CLAUDE`.
 
 ```powershell
 cargo build --release --locked
-.\target\release\siecode.exe gui
-.\target\release\siecode.exe codex --project C:\Projects\MyApp
-.\target\release\siecode.exe claude --project C:\Projects\MyApp --last
-.\target\release\siecode.exe codex --resume SESSION_ID -- "Jatka keskeneräistä työtä"
-.\target\release\siecode.exe local --project C:\Projects\MyApp
-.\target\release\siecode.exe changes --project C:\Projects\MyApp
-.\target\release\siecode.exe ask --project C:\Projects\MyApp -- "Selitä tämä ratkaisu"
-.\target\release\siecode.exe history --project C:\Projects\MyApp
-.\target\release\siecode.exe inspect-codex --project C:\Projects\MyApp -- "Tutki projektin käynnistyspolku"
-.\target\release\siecode.exe inspect-claude --project C:\Projects\MyApp -- "Tutki projektin käynnistyspolku"
-.\target\release\siecode.exe pending --project C:\Projects\MyApp
-.\target\release\siecode.exe map --project C:\Projects\MyApp -- "explain Store.Save"
 ```
 
-`--project` käyttää oletuksena nykyistä hakemistoa. Ilman aloitusviestiä avautuu agentin normaali interaktiivinen näkymä. `--last` jatkaa valitun agentin viimeisintä projektin istuntoa. Nimen tai tunnisteen voi antaa komennolla `--resume`. Käytä Codexissa `--resume ID`, jos haluat antaa jatkoviestin jo käynnistyksessä. Kirjaudu agenttiin sen omalla CLI:llä, jos kirjautumista pyydetään.
+### Use the map and history in your own Claude Code sessions
 
-`local` käyttää Codexin `--oss`-tilaa. Määritä paikallinen mallipalvelu Codexissa ja käytä kyseiselle palvelulle yhteensopivaa mallia. Se käyttää Codexin istuntohistoriaa, joten valitse tarvittaessa paikallinen istunto tunnisteella. [Codexin komentoriviviite](https://learn.chatgpt.com/docs/cli/reference) · [Claude Coden komentoriviviite](https://code.claude.com/docs/en/cli-reference)
-
-`changes` näyttää Git-tilan ja diffit sekä indeksissä olevista että työpuun muutoksista. Seurannan ulkopuoliset tiedostot näkyvät nimellä.
-
-Windowsissa sovellus avaa työpöytäikkunan myös ilman komentoriviargumentteja. Valitse projekti yläreunan **CHANGE**-painikkeesta tai käynnistä komennolla `siecode gui --project POLKU`. Valitse malli tai agentti alareunasta, kirjoita viesti ja lähetä se nuolella tai Ctrl+Enterillä. F11 vaihtaa koko näytön tilaan ja takaisin.
-
-### Paikallinen malli
-
-Avaa **SETTINGS** ja sivu **MODEL**. Anna llama-serverin `.exe`-tiedoston polku sekä GGUF-tiedosto tai Hugging Face -mallin nimi. **Import prototype settings** tuo Python-prototyypin asetukset. SIECode käynnistää palvelimen tarvittaessa. Jos palvelin on jo käynnissä valitussa portissa, SIECode käyttää sitä ja näyttää tilan **EXTERNAL**. Pysäytys kohdistuu vain SIECoden itse käynnistämään palvelimeen. Kuvat vaativat multimodaalisen projektorin.
-
-Jos tallennettuja asetuksia ei ole, oletukset luetaan muuttujista `SIECODE_LLAMA_PORT`, `SIECODE_LLAMA_MODEL`, `SIECODE_LLAMA_SERVER` ja `SIECODE_LLAMA_GGUF`.
-
-Paikallisagentti lukee projektia ja muokkaa tiedostoja suoraan. Jokainen muokkaus varmuuskopioidaan. Oikeassa reunassa näet diffin ja voit hyväksyä tai palauttaa tiedoston. Komentorivillä samat toiminnot ovat `pending`, `preview -- TIEDOSTO`, `approve -- TIEDOSTO` ja `revert -- TIEDOSTO`.
-
-Isäntäkomennot ovat estettyjä, kunnes sallit ne sivulla **PERMISSIONS**. Sen jälkeenkin komento kysyy luvan. **Allow in conversation** sallii täsmälleen saman yksirivisen komennon samassa keskustelussa, kunnes SIECode suljetaan tai komennot estetään. Sallittu komento ajaa projektin senhetkiset tiedostot, myös agentin muokkaamat. Agentti voi ajaa myös monirivisen PowerShell-skriptin, ja lupapyyntö näyttää sen kokonaan. Asetus palaa pois päältä, kun SIECode käynnistetään uudelleen. Komentoja ei eristetä, eikä niiden tekemiä muutoksia varmuuskopioida.
-
-Voit lähettää uuden ohjeen agentin työskennellessä. Keskeytettyä tehtävää voi jatkaa. Keskustelut tallentuvat projektin kansioon `.siecode`. Vanhat SIEForge-keskustelut näkyvät samassa luettelossa, eikä niiden tietokantaa muuteta.
-
-`ask` ajaa saman agentin komentorivillä ilman isäntäkomentoja. `history -- HAKUSANA` hakee arkistoista. Jatka keskustelua komennolla `ask --resume TEHTÄVÄTUNNISTE -- VIESTI`.
-
-### Projektin kartta
-
-Kartta kattaa Rustin, C#:n, JavaScriptin, TypeScriptin ja Pythonin. Anna kysymys yhtenä lainattuna argumenttina komennolle `map`:
-
-- `find SANAT`: sanoista koodiin, esimerkiksi `find stop button`. Vastaus listaa määrittelyt, joiden nimessä tai kuvauksessa sanat ovat, ja rivit, joilla ne esiintyvät, kunkin ympäröivän funktion nimellä.
-- `overview` tai `overview KANSIO`: tiedostot, niiden tarkoitus ja riippuvuudet
-- `explain NIMI`: mitä määrittely tekee, mitä se käyttää ja mikä käyttää sitä
-- `impact NIMI`: mihin muutos vaikuttaa ja mitkä testit kattavat sen
-- `path MISTÄ MIHIN`: kutsuketju kahden kohdan välillä
-- `history` tai `history SANAT`: projektin aiemmat keskustelut, Claude Coden ja SIECoden oman agentin. Ilman sanoja vastaus listaa viimeisimmät istunnot ja kohdan, johon kukin jäi. Sanoilla se listaa osuvimmat viestit numeroineen.
-- `message NUMERO [KOHTA]`: yksi viesti sanatarkasti, sivu kerrallaan, ja sen naapurit samassa istunnossa
-
-Ennen jokaista vastausta SIECode lukee uudelleen tiedostot, joiden koko tai muokkausaika on muuttunut. Sillä ei ole väliä, mikä ohjelma muutti niitä. Vastaus erottaa varmat yhteydet mahdollisista. Puuttuva yhteys ei todista, ettei sellaista ole.
-
-Kun SIECode käynnistää Claude Coden tai Codexin, se antaa kartan agentille MCP-palvelimena (`siecode mcp`). Kartta vain lukee, joten agentti saa käyttää sitä kysymättä. Claude Coden järjestelmäkehotteeseen lisätään ohje käyttää karttaa ennen hakua ja lukemista. Ilman ohjetta Claude ei käyttänyt karttaa. Codexin liitäntää ei ole kokeiltu, koska Codexia ei ollut asennettuna.
-
-Claude Code tallentaa jokaisen istunnon omaan kansioonsa (`%USERPROFILE%\.claude\projects`). SIECode lukee nämä tiedostot muuttamatta niitä, joten `history` löytää myös SIECoden ulkopuolella käynnistetyt istunnot ja kysyvän istunnon oman alun, joka on jo tiivistetty pois sen kontekstista.
-
-Oman Claude Code -istunnon voi liittää karttaan projektikansiossa:
+In your project folder:
 
 ```powershell
-claude mcp add siecode -- C:\Polku\siecode.exe mcp
+claude mcp add siecode -- C:\path\to\siecode.exe mcp
 ```
 
-### Codex ja Claude Code
+Or ask from the command line:
 
-Codex ja Claude Code käyttävät omaa asennustaan ja kirjautumistaan. Ikkuna näyttää niiden vastaukset ja lupapyynnöt. Asetusten **Open agent terminal** avaa agentin oman terminaalin. Komennot `propose-codex` ja `propose-claude` tallentavat muutokset ehdotuksina, jotka tulevat voimaan vasta hyväksyttäessä.
+```powershell
+siecode map --project C:\Projects\MyApp -- "explain Store.Save"
+siecode map --project C:\Projects\MyApp -- "history"
+```
 
-Python-prototyyppi on kansiossa [SIECodePythonProto](SIECodePythonProto/README.md). Katso [siirtotaulukosta](docs/migration.md) Rust-version ominaisuudet ja avoimet käyttötapaukset.
+### Desktop app
+
+`siecode gui` (or starting `siecode` with no arguments) opens the window. Choose a project with
+**CHANGE** at the top, pick a model or agent at the bottom, and send with the arrow or
+Ctrl+Enter. Conversations are on the left and events and file changes on the right. F11
+toggles full screen. You can send new instructions while the agent works, and continue a task
+that was stopped.
+
+### Commands
+
+```powershell
+siecode gui [--project DIR]
+siecode codex  [--project DIR] [--last | --resume ID] [-- PROMPT]
+siecode claude [--project DIR] [--last | --resume ID] [-- PROMPT]
+siecode local  [--project DIR]
+siecode ask    [--project DIR] [--resume TASK] -- PROMPT
+siecode map    [--project DIR] -- QUESTION
+siecode mcp    [--project DIR]
+siecode history [--project DIR] [-- SEARCH]
+siecode changes | pending [--project DIR]
+siecode preview | approve | revert [--project DIR] -- FILE
+siecode inspect-codex | inspect-claude [--project DIR] -- PROMPT
+siecode propose-codex | propose-claude [--project DIR] --file FILE -- PROMPT
+```
+
+`--project` defaults to the current folder. Without a prompt, `codex` and `claude` open the
+agent's normal interactive view. `--last` continues the agent's latest session in the project;
+`--resume` takes a session name or id. `propose-codex` and `propose-claude` save the agent's
+changes as proposals that take effect only when approved. `changes` shows Git status and diffs.
+`siecode --help` lists every option.
+
+### Local models
+
+Open **SETTINGS → MODEL** and give the path to llama-server and a GGUF file or Hugging Face
+model name. SIECode starts the server when needed. If a server is already running on the chosen
+port, SIECode uses it and shows **EXTERNAL**, and stopping affects only servers SIECode started.
+Images need a multimodal projector. Without saved settings, defaults come from
+`SIECODE_LLAMA_PORT`, `SIECODE_LLAMA_MODEL`, `SIECODE_LLAMA_SERVER` and `SIECODE_LLAMA_GGUF`.
+`local` instead runs Codex in its `--oss` mode with the local model configured in Codex.
+
+The local agent edits files directly and backs up every edit. Review the diff on the right and
+approve or revert each file, or use `pending`, `preview`, `approve` and `revert`. Host commands
+are blocked until you allow them on **PERMISSIONS**, and each command still asks. **Allow in
+conversation** allows exactly the same one-line command in the same conversation until SIECode
+closes or commands are blocked again. The setting turns off when SIECode restarts. Commands are
+not sandboxed and their changes are not backed up.
+
+## Project
+
+SIECode is a native Rust port of the Python prototype in
+[SIECodePythonProto](SIECodePythonProto/README.md), which remains the functional reference. Its
+ideas about evidence come from the Semantic Intelligence Engine (SIE): every claim carries its
+source, certain and possible are kept apart, and nothing original is thrown away.
