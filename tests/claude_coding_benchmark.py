@@ -23,7 +23,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SNAPSHOT = "aba3e88"
+SNAPSHOT = "f068d9b"
 SIECODE = ROOT / "target" / "release" / "siecode.exe"
 SUFFIX = (" You cannot run commands. Make the change with the edit tools, keep the project's style, "
           "and finish with a one-paragraph summary of what you changed.")
