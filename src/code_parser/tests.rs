@@ -345,8 +345,24 @@ fn broken_source_is_read_to_the_end() {
     }
     // Every prefix of real source must also parse.
     let rust = include_str!("../review.rs");
-    let python = include_str!("../../SIECodePythonProto/semantic_graph.py");
-    let script = include_str!("../../SIECodePythonProto/static/runtime.js");
+    let python = include_str!("../../tests/claude_coding_benchmark.py");
+    let script = r#"import { a, b as c } from "./mod.js";
+export default class Box<T> extends Base implements Shape {
+  #items: T[] = [];
+  static count = 0;
+  constructor(private readonly name: string) { super(); }
+  get size(): number { return this.#items.length; }
+  async *each(filter = (x: T) => !!x) { for (const x of this.#items) if (filter(x)) yield x; }
+  @logged render() { return `<p class="${this.name}">${this.size > 1 ? "many" : "one"}</p>`; }
+}
+export const parse = (text) => text.split(/\s+\/*/g).map(s => ({ s, n: s.length }));
+function* ids() { let i = 0; while (true) yield i++; }
+type Pair<K, V> = { key: K; value: V } | null;
+interface Shape { size: number; }
+const view = <div onClick={() => parse("a b")}>{items.map(x => <Item key={x} />)}</div>;
+/* a comment with } and ` inside */ // and a line comment with {
+export { ids, view as View };
+"#;
     for text in [rust, python, script] {
         let text: String = text.chars().take(6000).collect();
         for (end, _) in text.char_indices().step_by(11) {

@@ -8,4 +8,4 @@ Develop SIECode as a native Rust application. The [documentation index](docs/REA
 4. Prefer direct calls and clear types. Justify a new dependency, a parallel implementation or a new abstraction by the concrete need it solves.
 5. When needed, update the [migration table](docs/migration.md) and the architecture's ownership map. Check the implementation against the [development guide](docs/development.md). Use the [measurement guide](docs/performance.md) when a change affects startup, memory, indexing or interface response.
 
-`SIECodePythonProto/` is the functional reference. Work in that folder also follows its own `AGENTS.md`.
+`SIECodePythonProto/` is the functional reference. It is kept only on the developer's machine, not in the repository (see `.gitignore`). If it is present, work in that folder also follows its own `AGENTS.md`.

@@ -1,7 +1,10 @@
 # Copyright (C) 2026 Pursi Media Oy
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Compare project indexing and the first lexical result on the same Windows fixture."""
+"""Compare project indexing and the first lexical result on the same Windows fixture.
+
+Needs the Python prototype in SIECodePythonProto/, which is kept on the developer's machine only.
+"""
 import json
 from pathlib import Path
 import statistics

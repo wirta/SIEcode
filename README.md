@@ -331,8 +331,7 @@ not sandboxed and their changes are not backed up.
 
 ## Project
 
-SIECode is a native Rust port of the Python prototype in
-[SIECodePythonProto](SIECodePythonProto/README.md), which remains the functional reference. Its
+SIECode is a native Rust port of an earlier Python prototype, which is not published. Its
 ideas about evidence come from the Semantic Intelligence Engine (SIE): every claim carries its
 source, certain and possible are kept apart, and nothing original is thrown away.
 
