@@ -17,8 +17,8 @@ Windows 11 Home 10.0.26200, Intel Core i5-8250U, Python 3.12.10 and a Rust relea
 
 | Process | Startup, median (range) | Working set, median (range) |
 | --- | --- | --- |
-| Rust desktop window | 83 ms (73–110 ms) | 13.0 MiB (8.9–14.2 MiB) |
-| Python HTTP server | 568 ms (564–1,630 ms) | 42.3 MiB (40.5–42.6 MiB) |
+| Rust desktop window | 83 ms (73-110 ms) | 13.0 MiB (8.9-14.2 MiB) |
+| Python HTTP server | 568 ms (564-1,630 ms) | 42.3 MiB (40.5-42.6 MiB) |
 
 The measurement concerns the Windows window that preceded the three-panel eframe interface. It compares each process's own point of readiness. End-to-end startup of the browser interface, large-project response and peak memory during a model run were not measured.
 
@@ -28,8 +28,8 @@ Same machine, release build, window without a project or a model. Five consecuti
 
 | Version | Startup, median (range) | Working set, median (range) | Idle CPU, share of one core |
 | --- | --- | --- | --- |
-| Before the port | 735 ms (472–873 ms) | 95.6 MiB (95.4–103.2 MiB) | 0.3% (0.0–3.1%) |
-| After the port | 587 ms (414–724 ms) | 96.3 MiB (96.1–97.2 MiB) | 1.2% (0.6–15.0%) |
+| Before the port | 735 ms (472-873 ms) | 95.6 MiB (95.4-103.2 MiB) | 0.3% (0.0-3.1%) |
+| After the port | 587 ms (414-724 ms) | 96.3 MiB (96.1-97.2 MiB) | 1.2% (0.6-15.0%) |
 
 The new version asks for the model server's state every two seconds. The cause of the higher idle use was not broken down.
 
@@ -82,7 +82,7 @@ The first run exposed three faults, fixed before the second run: the map tool wa
 | Without the map | 86% | 3/6 | 0/3 | 216 | 3,136,000 | 1,119 s |
 | Map, first run | 88% | 4/6 | 0/3, 1/3 after the fix | 199 | 2,323,000 | 968 s |
 | Map, fixed agent | 88% | 5/6 | 1/3 | 142 | 1,255,000 | 665 s |
-| Map, loop guard, indentation tolerance and history without work steps | 86% | 5/6, 5/6, 4/6 | 2/3 | 122–168 | 1,007,000–1,753,000 | 630–869 s |
+| Map, loop guard, indentation tolerance and history without work steps | 86% | 5/6, 5/6, 4/6 | 2/3 | 122-168 | 1,007,000-1,753,000 | 630-869 s |
 | Continuing the first session | | | 3/3 | | | |
 
 The fixed agent solved five of the six coding tasks, where three were solved without the map. It read 60% less context and took 41% less time. The `path` question needed one map call, where the first run made 24 calls. In the two-session tasks, every second session now looked up the earlier conversation first and found the requirements. Two of three still failed in the implementation: the model split the name only on underscores, and the `walk` task's implementation did not meet all the rules. The continued session, which still had everything in its context, solved all three. With a local model the history is found, but applying it is weaker than with Claude.
@@ -120,8 +120,8 @@ llama-server reserves memory for the largest context it allows. The same model a
 
 | Context | GPU context buffer | GPU work buffers | Expert layers left in system memory | Reading the prompt | Answering |
 | --- | --- | --- | --- | --- | --- |
-| 178,072 tokens | 1,327 MiB | 723 MiB | 27 of 41 | 702–752 tokens/s | 31.9–32.9 tokens/s |
-| 49,152 tokens | 411 MiB | 451 MiB | 24 of 41 | 824–834 tokens/s | 34.0–35.5 tokens/s |
+| 178,072 tokens | 1,327 MiB | 723 MiB | 27 of 41 | 702-752 tokens/s | 31.9-32.9 tokens/s |
+| 49,152 tokens | 411 MiB | 451 MiB | 24 of 41 | 824-834 tokens/s | 34.0-35.5 tokens/s |
 
 `--fit` filled the freed 1.2 GiB with three more layers of the model's experts. Qwen3.6-35B-A3B keeps full attention in only some of its layers, so its context is small for its size. For a dense model with ordinary attention the context is much larger: 64 layers with 8 key-value heads of 128 dimensions and an 8-bit cache (34 bytes per 32 values) take 136 KiB per token, 13.6 GiB for 105,000 tokens and 4.9 GiB for 37,000. That is calculated, not measured.
 

@@ -6,7 +6,7 @@
 | --- | --- |
 | Command-line parsing, the project path and finding programs | [src/main.rs](../src/main.rs) |
 | Window state, background thread events, passing on permission requests and starting the model server | [src/desktop.rs](../src/desktop.rs) |
-| Drawing the window: conversation, message field, changes and events, frame, settings, the window's own title bar, and the shared colours, buttons and scroll bars | [chat](../src/desktop/chat.rs) · [composer](../src/desktop/composer.rs) · [inspector](../src/desktop/inspector.rs) · [shell](../src/desktop/shell.rs) · [settings](../src/desktop/settings.rs) · [titlebar](../src/desktop/titlebar.rs) · [theme](../src/desktop/theme.rs) |
+| Drawing the window: conversation, message field, changes and events, frame, settings, the window's own title bar, and the shared colours, buttons and scroll bars | [chat](../src/desktop/chat.rs), [composer](../src/desktop/composer.rs), [inspector](../src/desktop/inspector.rs), [shell](../src/desktop/shell.rs), [settings](../src/desktop/settings.rs), [titlebar](../src/desktop/titlebar.rs), [theme](../src/desktop/theme.rs) |
 | The local agent's tools, permissions and model loop | [src/local_agent.rs](../src/local_agent.rs) |
 | The local agent's persistent working memory, archive and context compaction | [src/journal.rs](../src/journal.rs) |
 | The llama-server connection, streaming and assembling tool calls | [src/local_model.rs](../src/local_model.rs) |
@@ -16,7 +16,7 @@
 | The project map: definitions, their connections and answering questions | [src/code_map.rs](../src/code_map.rs) |
 | Offering the map to other agents as an MCP server | [src/mcp.rs](../src/mcp.rs) |
 | Agents' earlier conversations: searching and exactly reading Claude Code's and Codex's session files and the local agent's archive | [src/agent_history.rs](../src/agent_history.rs) |
-| Parsing source code into definitions and references | [src/code_parser.rs](../src/code_parser.rs) · [tokens](../src/code_parser/tokens.rs) · [rust](../src/code_parser/rust.rs) · [typed](../src/code_parser/typed.rs) (C#) · [script](../src/code_parser/script.rs) (JS and TS) · [python](../src/code_parser/python.rs) |
+| Parsing source code into definitions and references | [src/code_parser.rs](../src/code_parser.rs), [tokens](../src/code_parser/tokens.rs), [rust](../src/code_parser/rust.rs), [typed](../src/code_parser/typed.rs) (C#), [script](../src/code_parser/script.rs) (JS and TS), [python](../src/code_parser/python.rs) |
 | Confining paths to the project, immediate edits with backups, approval and revert | [src/file_review.rs](../src/file_review.rs) |
 | Running a command, collecting output, time limits and containing child processes | [src/agent_process.rs](../src/agent_process.rs) |
 | A conversation's long-running processes, such as a development server | [src/processes.rs](../src/processes.rs) |

@@ -1,11 +1,11 @@
 # SIECode
 
-**Your coding agent forgets. SIECode remembers.**
+**The semantic engine for AI coding agents.**
 
-SIECode is a **semantic engine for AI coding agents**: Claude Code, Codex and local models. It
-understands your project the way a developer does—what each piece of code is, what it uses, what
-uses it, what a change would break and which tests reach it—and keeps that knowledge current
-on every question. It also remembers every earlier agent session, in every agent.
+SIECode gives Claude Code, Codex and local models a semantic understanding of your project: what
+each piece of code is, what it uses, what uses it, what a change would break and which tests reach
+it. The knowledge is checked against the files on every question, so it is never out of date.
+SIECode also keeps a searchable memory of every earlier session, in every agent.
 
 Agents ask SIECode instead of rereading the code base and guessing what happened before. They
 get small, exact answers with file and line, so they need fewer tokens, make fewer mistakes, and
@@ -15,7 +15,7 @@ local model needs less memory, so a larger model fits on the same GPU.
 > **Status: early development.** SIECode works and is measured on Windows today. Windows, Linux
 > and macOS are all targets. See [Platforms](#platforms).
 
-[Developer documentation](docs/README.md) · [Instructions for coding agents](AGENTS.md)
+[Developer documentation](docs/README.md) | [Instructions for coding agents](AGENTS.md)
 
 ## Results at a glance
 
@@ -168,8 +168,8 @@ cover it?", each checked against the source.
 
 | | Correct | Tool calls | Cost |
 | --- | --- | --- | --- |
-| Haiku | 100% → 100% | 53 → **27** | $0.027 → **$0.013** |
-| Sonnet | 81% → **100%** | 28 → **15** | $0.273 → **$0.141** |
+| Haiku | 100% to 100% | 53 to **27** | $0.027 to **$0.013** |
+| Sonnet | 81% to **100%** | 28 to **15** | $0.273 to **$0.141** |
 
 **Making code changes.** Six real tasks: a rename, a signature change through every caller, a
 new feature, a parameter carried through to a server, and two bugs described only by their
@@ -182,9 +182,9 @@ starts with the map and its instruction attached. Without the instruction Codex 
 
 | | GPT-6-Luna | GPT-6.1-Sol |
 | --- | --- | --- |
-| Questions correct | 62% → **96%** | 86% → **96%** |
-| Code changes solved | 5/6 → 5/6 | 5/6 → **6/6** |
-| Continuing in a new session | 0/3 → **2/3** (resuming: 1/3) | 0/3 → **3/3** (resuming: 3/3) |
+| Questions correct | 62% to **96%** | 86% to **96%** |
+| Code changes solved | 5/6 to 5/6 | 5/6 to **6/6** |
+| Continuing in a new session | 0/3 to **2/3** (resuming: 1/3) | 0/3 to **3/3** (resuming: 3/3) |
 
 Codex uses the map alongside its own shell searches rather than instead of them, so with the map
 it made more tool calls, not fewer: the gain is in correct answers and finished work. SIECode
@@ -219,7 +219,7 @@ So the context can be set to 48,000 tokens instead of the 178,000 used in these 
 with the same model (Qwen3.6-35B-A3B, 4-bit) on the 12 GB RTX 3080 Ti, llama-server then reserved
 0.9 GB less for the context and 0.3 GB less for its work buffers. It used the 1.2 GB for three
 more layers of the model's weights on the GPU, and answered 7% faster (35 instead of 33 tokens
-per second) and read the prompt 10–19% faster.
+per second) and read the prompt 10 to 19% faster.
 
 This model uses an efficient attention design that keeps its context small, so the gain is
 modest here. A dense model with ordinary attention, such as a 32B model with 64 layers and 8
@@ -301,7 +301,7 @@ changes as proposals that take effect only when approved. `changes` shows Git st
 
 ### Local models
 
-Open **SETTINGS → MODEL** and give the path to llama-server and a GGUF file or Hugging Face
+Open **SETTINGS**, then **MODEL**, and give the path to llama-server and a GGUF file or Hugging Face
 model name. SIECode starts the server when needed. If a server is already running on the chosen
 port, SIECode uses it and shows **EXTERNAL**, and stopping affects only servers SIECode started.
 Images need a multimodal projector. On the command line these environment variables override the saved settings; without saved settings they are the defaults:
