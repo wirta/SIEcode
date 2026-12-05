@@ -1,0 +1,145 @@
+//! The project map for other agents, as an MCP server on standard input and output.
+//!
+//! Messages are JSON-RPC 2.0, one per line. Only the map is offered: it reads and never writes,
+//! so it needs no permission of its own.
+
+use crate::code_map;
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+/// Protocol versions this server speaks, newest last.
+const VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+
+/// Sent to every client, and added to Claude Code's system prompt by SIECode: without it, Claude
+/// used Grep and Read even when the map was offered.
+pub const INSTRUCTIONS: &str = "This project has a SIECode map (the map tool of the siecode MCP server, mcp__siecode__map in Claude Code) that is current with the files on disk. Use it before Grep, Glob or Read: explain NAME for what a definition uses and what uses it, impact NAME before changing something, path FROM TO for how one part reaches another, overview to orient. Read only the line ranges the map points to. For words that are not names in the code, search first and then ask the map about the names you find.";
+
+/// Answer requests until the input ends.
+pub fn serve(project: &Path, input: impl BufRead, mut output: impl Write) -> Result<(), String> {
+    for line in input.lines() {
+        let line = line.map_err(|error| format!("MCP input: {error}"))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some(reply) = answer(project, &line) else {
+            continue;
+        };
+        writeln!(output, "{reply}")
+            .and_then(|()| output.flush())
+            .map_err(|error| format!("MCP output: {error}"))?;
+    }
+    Ok(())
+}
+
+/// The reply to one message, or none for a notification.
+fn answer(project: &Path, line: &str) -> Option<Value> {
+    let Ok(message) = serde_json::from_str::<Value>(line) else {
+        return Some(json!({"jsonrpc":"2.0","id":null,
+            "error":{"code":-32700,"message":"The message is not JSON"}}));
+    };
+    // Notifications, and replies to requests this server never sends, need no answer.
+    let id = message.get("id")?.clone();
+    let method = message["method"].as_str()?;
+    let result = match method {
+        "initialize" => {
+            let asked = message["params"]["protocolVersion"].as_str();
+            let version = asked
+                .filter(|asked| VERSIONS.contains(asked))
+                .unwrap_or(VERSIONS[VERSIONS.len() - 1]);
+            json!({
+                "protocolVersion": version,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "siecode", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": INSTRUCTIONS,
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": [{
+            "name": "map",
+            "description": code_map::DESCRIPTION,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {"type": "string", "enum": ["overview", "explain", "impact", "path"]},
+                    "target": {"type": "string"},
+                    "to": {"type": "string"},
+                },
+                "required": ["operation"],
+                "additionalProperties": false,
+            },
+            "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false},
+        }]}),
+        "tools/call" => call(project, &message["params"]),
+        _ => {
+            return Some(json!({"jsonrpc":"2.0","id":id,
+                "error":{"code":-32601,"message":format!("Unknown method {method}")}}));
+        }
+    };
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+/// A failed question is a tool result, so the agent can read why and ask again.
+fn call(project: &Path, params: &Value) -> Value {
+    let arguments = &params["arguments"];
+    let text = |key: &str| arguments[key].as_str().unwrap_or_default();
+    let answer = if params["name"] != "map" {
+        Err(format!("Unknown tool {}", params["name"]))
+    } else {
+        code_map::query(
+            project,
+            text("operation"),
+            text("target"),
+            text("to"),
+            &AtomicBool::new(false),
+        )
+    };
+    let failed = answer.is_err();
+    let text = answer.unwrap_or_else(|error| error);
+    json!({"content":[{"type":"text","text":text}],"isError":failed})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_finds_and_asks_the_map() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("lib.rs"),
+            "/// Saves.\npub fn save() { write(); }\nfn write() {}\n",
+        )
+        .unwrap();
+        let input = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"map","arguments":{"operation":"explain","target":"save"}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"map","arguments":{"operation":"guess"}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#,
+            "not json",
+        ]
+        .join("\n");
+        let mut output = Vec::new();
+        serve(root.path(), input.as_bytes(), &mut output).unwrap();
+        let replies: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 6, "{replies:?}");
+        assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(replies[1]["result"]["tools"][0]["name"], "map");
+        let explained = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            explained.contains("Saves.") && explained.contains("write"),
+            "{explained}"
+        );
+        assert_eq!(replies[2]["result"]["isError"], false);
+        assert_eq!(replies[3]["result"]["isError"], true);
+        assert_eq!(replies[4]["error"]["code"], -32601);
+        assert_eq!(replies[5]["error"]["code"], -32700);
+    }
+}

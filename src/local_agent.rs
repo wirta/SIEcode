@@ -52,7 +52,7 @@ const SPECS: &[Spec] = &[
     ),
     (
         "map",
-        "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript and Python. operation=overview: files, what they are for and which files they use (target: folder or file, optional). explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.",
+        code_map::DESCRIPTION,
         &[("operation", "string")],
         &[("target", "string"), ("to", "string")],
     ),

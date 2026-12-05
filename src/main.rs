@@ -10,6 +10,7 @@ mod file_review;
 mod journal;
 mod local_agent;
 mod local_model;
+mod mcp;
 mod memory;
 mod model_settings;
 #[cfg(windows)]
@@ -38,6 +39,7 @@ Usage:
   siecode ask [--project DIR] [--resume SIEFORGE_TASK] -- PROMPT
   siecode history [--project DIR] [-- SEARCH]
   siecode map [--project DIR] [-- QUESTION]
+  siecode mcp [--project DIR]
   siecode source-search [--project DIR] -- QUERY
   siecode reindex [--project DIR]
   siecode changes [--project DIR]
@@ -49,6 +51,7 @@ Usage:
 The project defaults to the current directory.
 A map question is one quoted argument: 'overview', 'overview FOLDER', 'explain NAME',
 'impact NAME' or 'path FROM TO'.
+mcp offers the map to Claude Code, Codex and other MCP clients on standard input and output.
 Install and authenticate Codex or Claude Code separately.
 The local command uses the local model configured in Codex.
 The ask command runs the local agent with llama-server on loopback.
@@ -62,6 +65,7 @@ enum Action {
     Ask,
     History,
     Map,
+    Mcp,
     SourceSearch,
     Reindex,
     Pending,
@@ -109,6 +113,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         Some("ask") => Action::Ask,
         Some("history") => Action::History,
         Some("map") => Action::Map,
+        Some("mcp") => Action::Mcp,
         Some("source-search") => Action::SourceSearch,
         Some("reindex") => Action::Reindex,
         Some("pending") => Action::Pending,
@@ -261,6 +266,10 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                 .to_str()
                 .ok_or("map requires a UTF-8 question")?;
             println!("{}", code_map::command(&project, question)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::Mcp => {
+            mcp::serve(&project, std::io::stdin().lock(), std::io::stdout().lock())?;
             Ok(ExitCode::SUCCESS)
         }
         Action::SourceSearch => {

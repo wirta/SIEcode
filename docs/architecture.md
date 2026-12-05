@@ -14,6 +14,7 @@
 | Lähdekoodin listaus, sivutettu luku, rakenne ja tekstihaku agentille | [src/source_tools.rs](../src/source_tools.rs) |
 | Projektin indeksi: muuttuneiden tiedostojen tunnistus ja tekstihaku | [src/project_search.rs](../src/project_search.rs) |
 | Projektin kartta: määrittelyt, niiden yhteydet ja kysymyksiin vastaaminen | [src/code_map.rs](../src/code_map.rs) |
+| Kartan tarjoaminen muille agenteille MCP-palvelimena | [src/mcp.rs](../src/mcp.rs) |
 | Lähdekoodin jäsennys määrittelyiksi ja viittauksiksi | [src/code_parser.rs](../src/code_parser.rs) · [tokens](../src/code_parser/tokens.rs) · [rust](../src/code_parser/rust.rs) · [typed](../src/code_parser/typed.rs) (C#) · [script](../src/code_parser/script.rs) (JS ja TS) · [python](../src/code_parser/python.rs) |
 | Projektitiedostojen rajaus, välittömät muokkaukset varmuuskopioineen, hyväksyntä ja palautus | [src/file_review.rs](../src/file_review.rs) |
 | Komennon ajo, tulosteen keruu, aikaraja ja lapsiprosessien rajaus | [src/agent_process.rs](../src/agent_process.rs) |
@@ -39,5 +40,7 @@ Tietokanta sisältää vain sen, mitä kukin tiedosto itse sanoo: määrittelyt,
 Jäsennin on oma, eikä se käytä kääntäjää tai ulkoista kirjastoa. Kielet jakavat merkkien luvun, lausekkeet ja nimien seurannan. Uusi kieli tarvitsee rivin `LANGUAGES`-taulukkoon ja oman määrittelyjen lukijan. Kun jäsentimen tulos muuttuu, kasvata vakiota `code_parser::VERSION`, jotta vanhat indeksit luetaan uudelleen.
 
 Yhteys on varma, kun nimi tai arvon tyyppi johtaa määrittelyyn. Jos arvon tyyppiä ei tunneta, harvinainen nimi antaa mahdollisen yhteyden. Yleiset nimet, kuten `get`, jätetään silloin pois. C#:n ylikuormitukset käsitellään yhtenä, koska argumenttien tyyppejä ei päätellä.
+
+Kartan kuvaus agentille on vakiossa `code_map::DESCRIPTION`. Paikallisagentti ja MCP-palvelin käyttävät samaa kuvausta. `Agent::attach_map` liittää palvelimen Claude Coden ja Codexin käynnistyksiin.
 
 Päivitä yllä oleva omistajuustaulukko oikeilla poluilla sitä mukaa, kun vastuut siirtyvät Rustiin. Pidä esityksen, tallennuksen ja agentin riippuvuudet yksisuuntaisina. Tee siirrettävän toiminnon virhe- ja keskeytyspolku näkyväksi kutsujalle.

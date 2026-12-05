@@ -57,7 +57,15 @@ Kartta kattaa Rustin, C#:n, JavaScriptin, TypeScriptin ja Pythonin. Anna kysymys
 - `impact NIMI`: mihin muutos vaikuttaa ja mitkä testit kattavat sen
 - `path MISTÄ MIHIN`: kutsuketju kahden kohdan välillä
 
-Ennen jokaista vastausta SIECode lukee uudelleen tiedostot, joiden koko tai muokkausaika on muuttunut. Sillä ei ole väliä, mikä ohjelma muutti niitä. Vastaus erottaa varmat yhteydet mahdollisista. Puuttuva yhteys ei todista, ettei sellaista ole. Kartta ei ole vielä Codexin ja Claude Coden käytössä muuten kuin tällä komennolla.
+Ennen jokaista vastausta SIECode lukee uudelleen tiedostot, joiden koko tai muokkausaika on muuttunut. Sillä ei ole väliä, mikä ohjelma muutti niitä. Vastaus erottaa varmat yhteydet mahdollisista. Puuttuva yhteys ei todista, ettei sellaista ole.
+
+Kun SIECode käynnistää Claude Coden tai Codexin, se antaa kartan agentille MCP-palvelimena (`siecode mcp`). Kartta vain lukee, joten agentti saa käyttää sitä kysymättä. Claude Coden järjestelmäkehotteeseen lisätään ohje käyttää karttaa ennen hakua ja lukemista. Ilman ohjetta Claude ei käyttänyt karttaa. Codexin liitäntää ei ole kokeiltu, koska Codexia ei ollut asennettuna.
+
+Oman Claude Code -istunnon voi liittää karttaan projektikansiossa:
+
+```powershell
+claude mcp add siecode -- C:\Polku\siecode.exe mcp
+```
 
 ### Codex ja Claude Code
 

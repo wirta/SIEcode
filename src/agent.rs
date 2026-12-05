@@ -31,6 +31,44 @@ impl Inspection {
 }
 
 impl Agent {
+    /// Offer the project map to the agent as an MCP server. The map only reads, so the agent
+    /// may use it without asking.
+    pub(crate) fn attach_map(&self, command: &mut Command, project: &Path) -> Result<(), String> {
+        let program = std::env::current_exe()
+            .map_err(|error| format!("Cannot find SIECode itself: {error}"))?;
+        let (program, project) = (program.to_string_lossy(), project.to_string_lossy());
+        match self {
+            Self::Claude => {
+                let servers = serde_json::json!({"mcpServers": {"siecode": {
+                    "type": "stdio",
+                    "command": program,
+                    "args": ["mcp", "--project", project],
+                }}});
+                command
+                    .arg(format!("--mcp-config={servers}"))
+                    .arg("--allowedTools=mcp__siecode__map")
+                    .arg(format!(
+                        "--append-system-prompt={}",
+                        crate::mcp::INSTRUCTIONS
+                    ));
+            }
+            Self::Codex | Self::Local => {
+                // TOML literal strings keep Windows paths as they are, but cannot hold a quote.
+                if program.contains('\'') || project.contains('\'') {
+                    return Ok(());
+                }
+                command
+                    .arg("-c")
+                    .arg(format!("mcp_servers.siecode.command='{program}'"))
+                    .arg("-c")
+                    .arg(format!(
+                        "mcp_servers.siecode.args=['mcp', '--project', '{project}']"
+                    ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn executable(&self) -> Result<Command, String> {
         let (name, setting) = match self {
             Self::Codex | Self::Local => ("codex", "SIECODE_CODEX"),
@@ -55,6 +93,7 @@ impl Agent {
             return Err("The inspection prompt exceeds 32 KiB".into());
         }
         let mut command = self.executable()?;
+        self.attach_map(&mut command, project)?;
         match self {
             Self::Codex | Self::Local => {
                 command.args([
@@ -88,8 +127,6 @@ impl Agent {
                     "--tools",
                     "Read,Glob,Grep",
                     "--strict-mcp-config",
-                    "--mcp-config",
-                    "{\"mcpServers\":{}}",
                 ]);
                 match session {
                     Session::New => {}
@@ -278,6 +315,7 @@ impl Agent {
             return Err("use --resume ID to give Codex a follow-up prompt at launch".into());
         }
         let mut command = self.executable()?;
+        self.attach_map(&mut command, project)?;
         command.current_dir(project);
         match (&self, session) {
             (Self::Codex | Self::Local, Session::New) => {}

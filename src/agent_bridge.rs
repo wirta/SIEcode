@@ -24,6 +24,9 @@ pub fn run(
     turn: &Turn<'_>,
 ) -> Result<Inspection, String> {
     let mut command = agent.executable()?;
+    if !matches!(agent, Agent::Local) {
+        agent.attach_map(&mut command, project)?;
+    }
     match agent {
         Agent::Codex => {
             command.args(["app-server", "--listen", "stdio://"]);
@@ -51,8 +54,6 @@ pub fn run(
                 "--setting-sources",
                 "",
                 "--strict-mcp-config",
-                "--mcp-config",
-                "{\"mcpServers\":{}}",
             ]);
             if !session.is_empty() {
                 command.arg("--resume").arg(session);

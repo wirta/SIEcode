@@ -53,3 +53,14 @@ Intel Core i5-8250U, Windows 11 Home 10.0.26300, release-käännös 5.12.2026. A
 ### Luettavan tekstin määrä
 
 Kymmenen kysymystä SIECodesta, esimerkiksi mitä Stop-painikkeesta tapahtuu ja miten viesti päätyy mallille. Kartan vastaukset olivat yhteensä 14 000 merkkiä, kun mukaan lasketaan väärin arvattujen nimien vastaukset. Kunkin kysymyksen ensimmäinen asiaan kuuluva tiedosto kokonaan luettuna olisi ollut yhteensä 269 000 merkkiä. Vertailu on karkea: agentti voi lukea tiedostosta vain osan, ja kartan jälkeenkin se lukee kohdat, joita se muuttaa. Oikean mallin kanssa säästöä ei ole mitattu.
+
+### Claude Code kartan kanssa ja ilman
+
+Claude Code 2.1.334, suunnittelutila, työkaluina Read, Glob ja Grep sekä kartta MCP:n kautta. Yksi ajo kustakin, joten tulokset ovat suuntaa antavia.
+
+| Kysymys | Ilman karttaa | Kartta ja ohje järjestelmäkehotteessa |
+| --- | --- | --- |
+| Mitä pitää muuttaa, jos `project_search::walk` antaa myös tiedoston koon? | 14 työkalukutsua, 30 700 merkkiä työkalujen tulosta, 0,23 $, 38 s | 4 kutsua, 8 600 merkkiä, 0,09 $, 18 s |
+| Mitä tapahtuu, kun käyttäjä painaa Stop? | 7 kutsua, 15 200 merkkiä, 0,14 $ | 10 kutsua, 21 900 merkkiä, 0,20 $ |
+
+Muutoskysymyksessä kumpikin vastaus nimesi samat neljä muutettavaa kohtaa. Vastaus ilman karttaa sisälsi lisäksi muutaman sivuhuomion. Stop-kysymys alkaa sanasta, joka ei ole koodissa nimenä. Claude kysyi kartalta vain yleiskuvan ja haki loput tekstihaulla. Kartta auttaa siis, kun kysymys koskee nimettyä koodia, mutta ei korvaa tekstihakua. Ilman järjestelmäkehotteen ohjetta Claude ei käyttänyt karttaa lainkaan, ja kustannus oli sama kuin ilman karttaa.

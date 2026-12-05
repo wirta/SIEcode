@@ -164,6 +164,9 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
     Ok(())
 }
 
+/// How an agent should use the map. Every agent that is offered the map gets this text.
+pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript and Python. operation=overview: files, what they are for and which files they use (target: folder or file, optional). explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
+
 /// Answer one question about the project as it is on disk now.
 pub fn query(
     project: &Path,
@@ -1227,7 +1230,15 @@ impl<'a> Map<'a> {
                         continue;
                     }
                     if self.is_test(&user) {
-                        tests.insert(user.label(), ());
+                        // A helper that other tests call leads on to those tests.
+                        match &user.symbol {
+                            Some(helper) if !self.users(helper)?.is_empty() => {
+                                next.push(helper.clone());
+                            }
+                            _ => {
+                                tests.insert(user.label(), ());
+                            }
+                        }
                         continue;
                     }
                     files.insert(user.path.clone());
@@ -1842,7 +1853,7 @@ mod tests {
             ),
             (
                 "src/view.rs",
-                "use crate::Saved;\npub fn show(store: &Saved) { store.save(); }\n#[test]\nfn shows() { show(&Saved::open()); }\n",
+                "use crate::Saved;\npub fn show(store: &Saved) { store.save(); }\n#[test]\nfn shows() { show(&Saved::open()); }\n#[cfg(test)]\nmod tests {\n    fn helper() { super::show(&crate::Saved::open()); }\n    #[test]\n    fn through_helper() { helper(); }\n}\n",
             ),
         ]);
         let answer = ask(&root, "explain Store::save");
@@ -1862,6 +1873,8 @@ mod tests {
         let answer = ask(&root, "impact Log::write");
         assert!(answer.contains("main  src/main.rs:4"), "{answer}");
         assert!(answer.contains("view::shows  src/view.rs:4"), "{answer}");
+        assert!(answer.contains("view::tests::through_helper"), "{answer}");
+        assert!(!answer.contains("view::tests::helper"), "{answer}");
         assert!(ask(&root, "overview").contains("src/store.rs (8) Keeps things."));
         // An edit by any program is in the next answer.
         std::fs::write(root.path().join("src/view.rs"), "pub fn show() {}\n").unwrap();
