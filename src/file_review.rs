@@ -201,11 +201,7 @@ fn decide_backup(
         Decision::Revert => "Restored",
     };
     let result = format!("{verb}: {name}");
-    Ok(Some(if matches!(decision, Decision::Revert) {
-        with_index_refresh(project, name, result)
-    } else {
-        result
-    }))
+    Ok(Some(result))
 }
 
 #[cfg(windows)]
@@ -308,11 +304,6 @@ pub fn finish_agent_files(project: &Path, paths: &[String], verified: bool) -> R
         }
     }
     tx.commit().map_err(error)?;
-    if verified {
-        for path in paths {
-            crate::project_search::refresh_file(project, path)?;
-        }
-    }
     Ok(())
 }
 
@@ -573,15 +564,11 @@ fn write_live(
         db.execute("DELETE FROM agent_backups WHERE path = ?1", [name])
             .map_err(error)?;
     }
-    let mut result = json!({
+    Ok(json!({
         "path":name, "changed":true, "created":before.is_none(), "readback_verified":true,
         "bytes":after.len(), "after_sha256":new_digest,
         "diff":unified_diff(name, before.as_deref(), Some(&after))
-    });
-    if let Err(problem) = crate::project_search::refresh_file(project, name) {
-        result["index_notice"] = json!(problem);
-    }
-    Ok(result)
+    }))
 }
 
 fn file_mode(path: &Path) -> Option<u32> {
@@ -734,18 +721,7 @@ fn decide_proposal(
         Decision::Revert => "Discarded proposal",
     };
     let result = format!("{verb}: {name}");
-    Ok(Some(if matches!(decision, Decision::Approve) {
-        with_index_refresh(project, name, result)
-    } else {
-        result
-    }))
-}
-
-fn with_index_refresh(project: &Path, name: &str, result: String) -> String {
-    match crate::project_search::refresh_file(project, name) {
-        Ok(()) => result,
-        Err(error) => format!("{result}\n{error}. Reindex the project to refresh search results."),
-    }
+    Ok(Some(result))
 }
 
 fn replace(

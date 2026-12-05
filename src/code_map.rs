@@ -1,0 +1,1971 @@
+//! What the project consists of and what is connected to what, with the place in the source
+//! that shows each connection.
+//!
+//! The index stores what each file says on its own. Connections between files are followed when
+//! asked, so a changed file never leaves stale ones behind. As in SIE, a connection that cannot
+//! be shown is unknown, not absent: what may be one is reported as possible.
+use crate::code_parser::{self, EXTERNAL, RELATIVE, join, last};
+use crate::project_search;
+use rusqlite::{Connection, Row, params};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const MAX_OUTPUT: usize = 9_000;
+const MAX_LEVEL: usize = 12;
+/// A list of files is useful up to here; folders are shown beyond it.
+const MAX_FILES: usize = 60;
+/// A method name shared by more types than this says nothing about which one is meant.
+const MAX_CANDIDATES: usize = 2;
+const MAX_VISITED: usize = 4_000;
+
+pub fn create(db: &Connection) -> Result<(), String> {
+    db.execute_batch(
+        "DROP TABLE IF EXISTS code_files;
+         DROP TABLE IF EXISTS code_symbols;
+         DROP TABLE IF EXISTS code_links;
+         DROP TABLE IF EXISTS code_imports;
+         CREATE TABLE code_files(
+            file INTEGER PRIMARY KEY,
+            lines INTEGER NOT NULL,
+            module TEXT NOT NULL,
+            doc TEXT NOT NULL,
+            test INTEGER NOT NULL
+         );
+         CREATE TABLE code_symbols(
+            id INTEGER PRIMARY KEY,
+            file INTEGER NOT NULL,
+            scope TEXT NOT NULL,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            line INTEGER NOT NULL,
+            end_line INTEGER NOT NULL,
+            signature TEXT NOT NULL,
+            doc TEXT NOT NULL,
+            returns TEXT NOT NULL,
+            test INTEGER NOT NULL
+         );
+         CREATE INDEX code_symbol_path ON code_symbols(name, scope);
+         CREATE INDEX code_symbol_scope ON code_symbols(scope);
+         CREATE INDEX code_symbol_file ON code_symbols(file);
+         CREATE TABLE code_links(
+            file INTEGER NOT NULL,
+            symbol INTEGER,
+            kind TEXT NOT NULL,
+            target TEXT NOT NULL,
+            name TEXT NOT NULL,
+            line INTEGER NOT NULL
+         );
+         CREATE INDEX code_link_name ON code_links(name);
+         CREATE INDEX code_link_symbol ON code_links(symbol);
+         CREATE INDEX code_link_file ON code_links(file);
+         CREATE TABLE code_imports(
+            file INTEGER NOT NULL,
+            scope TEXT NOT NULL,
+            alias TEXT NOT NULL,
+            target TEXT NOT NULL,
+            name TEXT NOT NULL,
+            private INTEGER NOT NULL
+         );
+         CREATE INDEX code_import_scope ON code_imports(scope, alias);
+         CREATE INDEX code_import_name ON code_imports(name);
+         CREATE INDEX code_import_file ON code_imports(file);",
+    )
+    .map_err(error)
+}
+
+pub fn forget(db: &Connection, file: i64) -> Result<(), String> {
+    for table in ["code_files", "code_symbols", "code_links", "code_imports"] {
+        db.prepare_cached(&format!("DELETE FROM {table} WHERE file = ?1"))
+            .and_then(|mut statement| statement.execute([file]))
+            .map_err(error)?;
+    }
+    Ok(())
+}
+
+/// Keep what one file says. Anything it said before has been forgotten.
+pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), String> {
+    if !code_parser::supports(path) {
+        return Ok(());
+    }
+    let parsed = code_parser::parse(path, text);
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(index, _)| index + 1))
+        .collect();
+    let line = |position: usize| starts.partition_point(|start| *start <= position);
+    db.execute(
+        "INSERT INTO code_files VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            file,
+            text.lines().count(),
+            parsed.module,
+            parsed.doc,
+            parsed.test
+        ],
+    )
+    .map_err(error)?;
+    let mut ids = Vec::with_capacity(parsed.definitions.len());
+    let mut insert = db
+        .prepare_cached(
+            "INSERT INTO code_symbols(file, scope, name, kind, line, end_line, signature, doc,
+             returns, test) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )
+        .map_err(error)?;
+    for symbol in &parsed.definitions {
+        let id = insert
+            .insert(params![
+                file,
+                symbol.scope,
+                symbol.name,
+                symbol.kind,
+                line(symbol.start),
+                line(symbol.end.saturating_sub(1).max(symbol.start)),
+                symbol.signature,
+                symbol.doc,
+                symbol.returns,
+                symbol.test
+            ])
+            .map_err(error)?;
+        ids.push(id);
+    }
+    let mut insert = db
+        .prepare_cached("INSERT INTO code_links VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+        .map_err(error)?;
+    for link in &parsed.links {
+        insert
+            .execute(params![
+                file,
+                link.from.map(|from| ids[from]),
+                link.kind,
+                link.target,
+                link.name,
+                line(link.position)
+            ])
+            .map_err(error)?;
+    }
+    let mut insert = db
+        .prepare_cached("INSERT INTO code_imports VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+        .map_err(error)?;
+    for import in &parsed.imports {
+        insert
+            .execute(params![
+                file,
+                import.scope,
+                import.alias,
+                import.target,
+                last(&import.target),
+                import.private
+            ])
+            .map_err(error)?;
+    }
+    Ok(())
+}
+
+/// Answer one question about the project as it is on disk now.
+pub fn query(
+    project: &Path,
+    operation: &str,
+    target: &str,
+    to: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    let target = target.trim();
+    let index = project_search::sync(project, cancel)?;
+    let map = Map::new(&index.db, cancel)?;
+    let mut answer = match operation {
+        "overview" => map.overview(target)?,
+        "explain" | "impact" if target.is_empty() => {
+            return Err(format!("{operation} needs a target"));
+        }
+        "explain" => map.about(target, Map::explain)?,
+        "impact" => map.about(target, Map::impact)?,
+        "path" => map.connection(target, to.trim())?,
+        _ => {
+            return Err(format!(
+                "Unknown map operation: {operation}. Use overview, explain, impact or path."
+            ));
+        }
+    };
+    if let Some((end, _)) = answer.char_indices().nth(MAX_OUTPUT) {
+        let end = answer[..end].rfind('\n').unwrap_or(end);
+        answer.truncate(end);
+        answer.push_str("\n[Shortened. Ask about a narrower target.]\n");
+    }
+    if index.updated + index.removed > 0 {
+        let _ = write!(
+            answer,
+            "\n[Checked {} files: {} read again, {} removed since the last question.]",
+            index.files, index.updated, index.removed
+        );
+    }
+    Ok(answer.trim_end().to_owned())
+}
+
+/// The command line's form: the operation followed by its targets.
+pub fn command(project: &Path, text: &str) -> Result<String, String> {
+    let mut words = text.split_whitespace();
+    let operation = words.next().unwrap_or("overview");
+    let target = words.next().unwrap_or_default();
+    let to = words.next().unwrap_or_default();
+    query(project, operation, target, to, &AtomicBool::new(false))
+}
+
+#[derive(Clone, Debug)]
+struct Symbol {
+    id: i64,
+    file: i64,
+    path: String,
+    scope: String,
+    name: String,
+    kind: String,
+    line: usize,
+    end_line: usize,
+    signature: String,
+    doc: String,
+    returns: String,
+    test: bool,
+}
+
+type Symbols = Rc<Vec<Symbol>>;
+
+const SYMBOL: &str = "SELECT s.id, s.file, f.path, s.scope, s.name, s.kind, s.line, s.end_line,
+    s.signature, s.doc, s.returns, s.test FROM code_symbols s JOIN source_files f ON f.id = s.file";
+
+impl Symbol {
+    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            file: row.get(1)?,
+            path: row.get(2)?,
+            scope: row.get(3)?,
+            name: row.get(4)?,
+            kind: row.get(5)?,
+            line: row.get(6)?,
+            end_line: row.get(7)?,
+            signature: row.get(8)?,
+            doc: row.get(9)?,
+            returns: row.get(10)?,
+            test: row.get(11)?,
+        })
+    }
+
+    fn full(&self) -> String {
+        join(&self.scope, &self.name)
+    }
+
+    fn label(&self) -> String {
+        shown(&self.full())
+    }
+
+    fn place(&self) -> String {
+        if self.end_line > self.line {
+            format!("{}:{}-{}", self.path, self.line, self.end_line)
+        } else {
+            format!("{}:{}", self.path, self.line)
+        }
+    }
+
+    fn is_type(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "struct" | "enum" | "trait" | "class" | "interface"
+        )
+    }
+
+    fn is_function(&self) -> bool {
+        matches!(self.kind.as_str(), "fn" | "method" | "macro")
+    }
+}
+
+/// A path without the part that every path of its language has.
+fn shown(path: &str) -> String {
+    ["crate::", "cs::", "js::", "py::"]
+        .iter()
+        .find_map(|root| path.strip_prefix(root))
+        .unwrap_or(path)
+        .to_owned()
+}
+
+struct Link {
+    file: i64,
+    path: String,
+    symbol: Option<i64>,
+    kind: String,
+    target: String,
+    name: String,
+    line: usize,
+}
+
+const LINK: &str = "SELECT l.file, f.path, l.symbol, l.kind, l.target, l.name, l.line
+    FROM code_links l JOIN source_files f ON f.id = l.file";
+
+impl Link {
+    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            file: row.get(0)?,
+            path: row.get(1)?,
+            symbol: row.get(2)?,
+            kind: row.get(3)?,
+            target: row.get(4)?,
+            name: row.get(5)?,
+            line: row.get(6)?,
+        })
+    }
+}
+
+/// What a value is, as far as the source says.
+#[derive(Clone, Debug)]
+enum Type {
+    Unknown,
+    /// Something that this project does not define.
+    External,
+    /// A written type, and where it was written.
+    Written {
+        text: String,
+        file: i64,
+        scope: String,
+    },
+}
+
+/// The users of a symbol: where from, on which lines, and whether that is certain.
+struct User {
+    symbol: Option<Symbol>,
+    path: String,
+    lines: Vec<usize>,
+    sure: bool,
+}
+
+impl User {
+    fn label(&self) -> String {
+        let lines = self
+            .lines
+            .iter()
+            .take(6)
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let name = match &self.symbol {
+            Some(symbol) => symbol.label(),
+            None => "(file level)".into(),
+        };
+        format!("{name}  {}:{lines}", self.path)
+    }
+}
+
+struct Map<'a> {
+    db: &'a Connection,
+    cancel: &'a AtomicBool,
+    /// Rust package names and the roots of their paths.
+    packages: Vec<(String, String)>,
+    test_files: HashSet<i64>,
+    paths: RefCell<HashMap<String, Symbols>>,
+    relative: RefCell<HashMap<(i64, String, String), Symbols>>,
+    names: RefCell<HashMap<String, bool>>,
+    by_id: RefCell<HashMap<i64, Option<Symbol>>>,
+    /// The namespaces each C# file uses.
+    usings: RefCell<HashMap<i64, Rc<Vec<String>>>>,
+}
+
+impl<'a> Map<'a> {
+    fn new(db: &'a Connection, cancel: &'a AtomicBool) -> Result<Self, String> {
+        let mut map = Self {
+            db,
+            cancel,
+            packages: Vec::new(),
+            test_files: HashSet::new(),
+            paths: RefCell::default(),
+            relative: RefCell::default(),
+            names: RefCell::default(),
+            by_id: RefCell::default(),
+            usings: RefCell::default(),
+        };
+        map.test_files = map
+            .rows("SELECT file FROM code_files WHERE test", [], |row| {
+                row.get(0)
+            })?
+            .into_iter()
+            .collect();
+        let manifests = map.rows(
+            "SELECT f.path, t.body FROM source_files f JOIN source_text t ON t.rowid = f.id
+             WHERE f.path = 'Cargo.toml' OR f.path LIKE '%/Cargo.toml'",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        for (path, body) in manifests {
+            let root = match path.strip_suffix("/Cargo.toml") {
+                Some(folder) => folder.to_owned(),
+                None => "crate".to_owned(),
+            };
+            let name = body.lines().find_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                (key.trim() == "name").then(|| value.trim().trim_matches('"').replace('-', "_"))
+            });
+            if let Some(name) = name {
+                map.packages.push((name, root));
+            }
+        }
+        Ok(map)
+    }
+
+    fn rows<T, P: rusqlite::Params>(
+        &self,
+        sql: &str,
+        params: P,
+        read: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, String> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err("The question was cancelled".into());
+        }
+        self.db
+            .prepare_cached(sql)
+            .map_err(error)?
+            .query_map(params, read)
+            .map_err(error)?
+            .collect::<Result<_, _>>()
+            .map_err(error)
+    }
+
+    fn symbols<P: rusqlite::Params>(
+        &self,
+        condition: &str,
+        params: P,
+    ) -> Result<Vec<Symbol>, String> {
+        let sql = format!("{SYMBOL} WHERE {condition} ORDER BY f.path, s.line");
+        self.rows(&sql, params, Symbol::read)
+    }
+
+    fn links<P: rusqlite::Params>(&self, condition: &str, params: P) -> Result<Vec<Link>, String> {
+        let sql = format!("{LINK} WHERE {condition} ORDER BY f.path, l.line");
+        self.rows(&sql, params, Link::read)
+    }
+
+    fn symbol(&self, id: i64) -> Result<Option<Symbol>, String> {
+        if let Some(known) = self.by_id.borrow().get(&id) {
+            return Ok(known.clone());
+        }
+        let found = self.symbols("s.id = ?1", [id])?.pop();
+        self.by_id.borrow_mut().insert(id, found.clone());
+        Ok(found)
+    }
+
+    // Following names.
+
+    fn defined(&self, scope: &str, name: &str) -> Result<Vec<Symbol>, String> {
+        self.symbols(
+            "s.name = ?1 AND s.scope = ?2 AND s.kind <> 'impl'",
+            params![name, scope],
+        )
+    }
+
+    /// The definitions that an absolute path means, through re-exports, base types and values.
+    fn lookup(&self, path: &str, level: usize) -> Result<Symbols, String> {
+        if let Some(known) = self.paths.borrow().get(path) {
+            return Ok(known.clone());
+        }
+        let Some((scope, name)) = path.rsplit_once("::").filter(|_| level < MAX_LEVEL) else {
+            return Ok(Rc::default());
+        };
+        // Imports may go in circles.
+        self.paths
+            .borrow_mut()
+            .insert(path.to_owned(), Rc::default());
+        let found = Rc::new(self.search(scope, name, level)?);
+        self.paths
+            .borrow_mut()
+            .insert(path.to_owned(), found.clone());
+        Ok(found)
+    }
+
+    fn search(&self, scope: &str, name: &str, level: usize) -> Result<Vec<Symbol>, String> {
+        let direct = self.defined(scope, name)?;
+        if !direct.is_empty() {
+            return Ok(direct);
+        }
+        // Nothing has this name, also under an alias: no need to look further.
+        if !self.exists(name)? {
+            return Ok(direct);
+        }
+        for alias in [name, "*"] {
+            let targets: Vec<String> = self.rows(
+                "SELECT target FROM code_imports WHERE scope = ?1 AND alias = ?2 AND NOT private",
+                params![scope, alias],
+                |row| row.get(0),
+            )?;
+            for target in targets.iter().flat_map(|target| target.split('|')) {
+                let path = if alias == "*" {
+                    if target == scope {
+                        continue;
+                    }
+                    join(target, name)
+                } else {
+                    target.to_owned()
+                };
+                let found = self.lookup(&path, level + 1)?;
+                if !found.is_empty() {
+                    return Ok(found.to_vec());
+                }
+            }
+        }
+        for holder in self.lookup(scope, level + 1)?.iter() {
+            let full = holder.full();
+            let found = if holder.is_type() {
+                self.member(holder, name, level + 1)?
+            } else if full != scope {
+                self.lookup(&join(&full, name), level + 1)?.to_vec()
+            } else if holder.kind != "mod" {
+                let value = self.value(holder, level + 1)?;
+                self.member_of(&value, name, level + 1)?.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if !found.is_empty() {
+                return Ok(found);
+            }
+        }
+        // Another package of the same project, by the name in its manifest.
+        let path = join(scope, name);
+        if let Some((first, rest)) = path.split_once("::") {
+            for (package, root) in &self.packages {
+                if package == first && root != first {
+                    let found = self.lookup(&join(root, rest), level + 1)?;
+                    if !found.is_empty() {
+                        return Ok(found.to_vec());
+                    }
+                }
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    fn exists(&self, name: &str) -> Result<bool, String> {
+        if let Some(known) = self.names.borrow().get(name) {
+            return Ok(*known);
+        }
+        let found = !self
+            .rows(
+                "SELECT 1 FROM code_symbols WHERE name = ?1 UNION ALL
+                 SELECT 1 FROM code_imports WHERE alias = ?1 LIMIT 1",
+                [name],
+                |_| Ok(()),
+            )?
+            .is_empty();
+        self.names.borrow_mut().insert(name.to_owned(), found);
+        Ok(found)
+    }
+
+    /// The definitions that a written path means: the first alternative that exists.
+    fn resolve(
+        &self,
+        target: &str,
+        file: i64,
+        scope: &str,
+        level: usize,
+    ) -> Result<Symbols, String> {
+        for path in target.split('|') {
+            let found = match path.strip_prefix(RELATIVE) {
+                Some(path) => self.relative(path, file, scope, level)?,
+                None => self.lookup(path, level)?,
+            };
+            if !found.is_empty() {
+                return Ok(found);
+            }
+        }
+        Ok(Rc::default())
+    }
+
+    /// A C# name: in the types and namespaces around it, then in what the file uses.
+    fn relative(
+        &self,
+        path: &str,
+        file: i64,
+        scope: &str,
+        level: usize,
+    ) -> Result<Symbols, String> {
+        let first = path.split("::").next().unwrap_or(path);
+        if level >= MAX_LEVEL || !(self.exists(first)? || self.exists(last(path))?) {
+            return Ok(Rc::default());
+        }
+        let key = (file, scope.to_owned(), path.to_owned());
+        if let Some(known) = self.relative.borrow().get(&key) {
+            return Ok(known.clone());
+        }
+        self.relative
+            .borrow_mut()
+            .insert(key.clone(), Rc::default());
+        let mut scopes = vec![scope.to_owned()];
+        while let Some((above, _)) = scopes[scopes.len() - 1].rsplit_once("::") {
+            let above = above.to_owned();
+            scopes.push(above);
+        }
+        let known = self.usings.borrow().get(&file).cloned();
+        let usings = match known {
+            Some(known) => known,
+            None => {
+                let read = Rc::new(self.rows(
+                    "SELECT DISTINCT target FROM code_imports
+                     WHERE alias = '*' AND (file = ?1 OR (scope = 'cs' AND NOT private))",
+                    [file],
+                    |row| row.get::<_, String>(0),
+                )?);
+                self.usings.borrow_mut().insert(file, read.clone());
+                read
+            }
+        };
+        scopes.extend(usings.iter().cloned());
+        let mut found = Symbols::default();
+        for scope in scopes {
+            found = self.lookup(&join(&scope, path), level + 1)?;
+            if !found.is_empty() {
+                break;
+            }
+        }
+        self.relative.borrow_mut().insert(key, found.clone());
+        Ok(found)
+    }
+
+    // Following types.
+
+    /// A member of a type or of what it is based on.
+    fn member(&self, holder: &Symbol, name: &str, level: usize) -> Result<Vec<Symbol>, String> {
+        let direct = self.defined(&holder.full(), name)?;
+        if !direct.is_empty() || level >= MAX_LEVEL {
+            return Ok(direct);
+        }
+        for base in self.bases(holder, level)? {
+            let found = self.member(&base, name, level + 1)?;
+            if !found.is_empty() {
+                return Ok(found);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    fn bases(&self, holder: &Symbol, level: usize) -> Result<Vec<Symbol>, String> {
+        let links = self.rows(
+            "SELECT l.target, l.file FROM code_symbols s JOIN code_links l ON l.symbol = s.id
+             WHERE s.name = ?1 AND s.scope = ?2 AND l.kind = 'implements'",
+            params![holder.name, holder.scope],
+            |row| Ok((row.get::<_, String>(0)?, row.get(1)?)),
+        )?;
+        let mut bases = Vec::new();
+        for (target, file) in links {
+            let found = self.resolve(&target, file, &holder.scope, level + 1)?;
+            bases.extend(
+                found
+                    .iter()
+                    .filter(|base| base.is_type() && base.full() != holder.full())
+                    .cloned(),
+            );
+        }
+        Ok(bases)
+    }
+
+    /// What a definition gives when it is used as a value, or called if it is a function.
+    fn value(&self, symbol: &Symbol, level: usize) -> Result<Type, String> {
+        let written = |text: String| Type::Written {
+            text,
+            file: symbol.file,
+            scope: symbol.full(),
+        };
+        if symbol.is_type() {
+            return Ok(written(symbol.full()));
+        }
+        if symbol.kind == "variant" {
+            return Ok(written(symbol.scope.clone()));
+        }
+        if symbol.returns.is_empty() {
+            return Ok(if symbol.path.ends_with(".rs") && symbol.is_function() {
+                Type::External
+            } else {
+                Type::Unknown
+            });
+        }
+        if symbol.returns.starts_with('=')
+            || symbol.returns.contains('\t')
+            || symbol.returns.ends_with("()")
+        {
+            return self.evaluate(&symbol.returns, symbol.file, &symbol.full(), level + 1);
+        }
+        Ok(written(symbol.returns.clone()))
+    }
+
+    /// The type that the steps to a value lead to.
+    fn evaluate(&self, steps: &str, file: i64, scope: &str, level: usize) -> Result<Type, String> {
+        if level >= MAX_LEVEL || steps.is_empty() {
+            return Ok(Type::Unknown);
+        }
+        let mut steps = steps.split('\t');
+        let first = steps.next().unwrap_or_default();
+        if first == EXTERNAL {
+            return Ok(Type::External);
+        }
+        let mut current = if let Some(text) = first.strip_prefix('=') {
+            Type::Written {
+                text: text.to_owned(),
+                file,
+                scope: scope.to_owned(),
+            }
+        } else {
+            let path = first.strip_suffix("()").unwrap_or(first);
+            match self.resolve(path, file, scope, level + 1)?.first() {
+                Some(symbol) if symbol.is_function() && path == first => Type::Unknown,
+                Some(symbol) => self.value(symbol, level + 1)?,
+                None => unresolved(path),
+            }
+        };
+        for step in steps {
+            current = self.step(&current, step, level + 1)?;
+        }
+        Ok(current)
+    }
+
+    fn step(&self, current: &Type, step: &str, level: usize) -> Result<Type, String> {
+        let Type::Written { file, scope, .. } = current else {
+            return Ok(current.clone());
+        };
+        let holders = self.holders(current, level)?;
+        let inner = |text: Option<String>| {
+            text.map_or(Type::Unknown, |text| Type::Written {
+                text,
+                file: *file,
+                scope: scope.clone(),
+            })
+        };
+        let (head, arguments) = self.parts(current);
+        let first = arguments.first().cloned();
+        if step == "base" {
+            let base = match &holders {
+                Some(holders) if !holders.is_empty() => {
+                    self.bases(&holders[0], level)?.into_iter().next()
+                }
+                _ => None,
+            };
+            return base.map_or(Ok(Type::External), |base| self.value(&base, level));
+        }
+        if step == "?" {
+            return Ok(inner(
+                first.filter(|_| matches!(last(&head), "Result" | "Option")),
+            ));
+        }
+        if step == "[]" {
+            return Ok(inner(arguments.last().cloned()));
+        }
+        let name = step.trim_start_matches('.').trim_end_matches("()");
+        if let Some(holders) = holders.filter(|holders| !holders.is_empty()) {
+            for holder in &holders {
+                let members = self.member(holder, name, level)?;
+                let called = step.ends_with("()");
+                let member = members
+                    .iter()
+                    .find(|member| member.is_function() == called)
+                    .or(members.first());
+                if let Some(member) = member {
+                    return self.value(member, level + 1);
+                }
+            }
+            return Ok(if SAME.contains(&name) {
+                current.clone()
+            } else {
+                Type::Unknown
+            });
+        }
+        let element = || inner(arguments.last().cloned());
+        Ok(match name {
+            _ if SAME.contains(&name) => current.clone(),
+            "unwrap" | "expect" | "unwrap_or_default" | "unwrap_or_else" | "unwrap_or"
+            | "borrow" | "borrow_mut" => inner(first),
+            "lock" | "read" | "write" => {
+                inner(first.filter(|_| matches!(last(&head), "Mutex" | "RwLock")))
+            }
+            "ok" | "ok_or" | "ok_or_else" | "map_err" => {
+                inner(first.map(|first| format!("Option<{first}>")))
+            }
+            "get" | "get_mut" | "first" | "first_mut" | "last" | "last_mut" | "pop" | "next"
+            | "remove" | "pop_front" | "pop_back" | "take" => {
+                inner(arguments.last().map(|element| format!("Option<{element}>")))
+            }
+            "First"
+            | "FirstOrDefault"
+            | "Last"
+            | "LastOrDefault"
+            | "Single"
+            | "SingleOrDefault"
+            | "ElementAt"
+            | "FirstAsync"
+            | "FirstOrDefaultAsync"
+            | "SingleOrDefaultAsync"
+            | "Value"
+            | "Result"
+            | "find"
+            | "at"
+            | "shift"
+            | "current" => element(),
+            _ => Type::External,
+        })
+    }
+
+    /// The definitions of a written type. Nothing means that it is unknown.
+    fn holders(&self, current: &Type, level: usize) -> Result<Option<Vec<Symbol>>, String> {
+        let Type::Written { text, file, scope } = current else {
+            return Ok(matches!(current, Type::External).then(Vec::new));
+        };
+        let mut unknown = true;
+        for part in split(text, '|') {
+            if matches!(part, "None" | "null" | "undefined") {
+                continue;
+            }
+            let (head, _) = written_parts(part);
+            let found = self.resolve(&head, *file, scope, level + 1)?;
+            for symbol in found.iter() {
+                if symbol.is_type() {
+                    return Ok(Some(
+                        found.iter().filter(|s| s.is_type()).cloned().collect(),
+                    ));
+                }
+                // An alias, or a value whose type is its own.
+                if !symbol.is_function() && symbol.kind != "mod" && level < MAX_LEVEL {
+                    let value = self.value(symbol, level + 1)?;
+                    return self.holders(&value, level + 2);
+                }
+            }
+            if matches!(unresolved(&head), Type::External) {
+                unknown = false;
+            }
+        }
+        Ok((!unknown).then(Vec::new))
+    }
+
+    fn parts(&self, current: &Type) -> (String, Vec<String>) {
+        let Type::Written { text, .. } = current else {
+            return Default::default();
+        };
+        split(text, '|')
+            .into_iter()
+            .find(|part| !matches!(*part, "None" | "null" | "undefined"))
+            .map_or_else(Default::default, written_parts)
+    }
+
+    /// Members of a type by name. Nothing means that the type is unknown.
+    fn member_of(
+        &self,
+        current: &Type,
+        name: &str,
+        level: usize,
+    ) -> Result<Option<Vec<Symbol>>, String> {
+        let Some(holders) = self.holders(current, level)? else {
+            return Ok(None);
+        };
+        for holder in &holders {
+            let found = self.member(holder, name, level)?;
+            if !found.is_empty() {
+                return Ok(Some(found));
+            }
+        }
+        Ok(Some(Vec::new()))
+    }
+
+    // Following links.
+
+    /// Where a link's names are looked up.
+    fn scope(&self, link: &Link, from: Option<&Symbol>) -> Result<String, String> {
+        match from {
+            Some(symbol) => Ok(symbol.full()),
+            None => Ok(self
+                .rows(
+                    "SELECT module FROM code_files WHERE file = ?1",
+                    [link.file],
+                    |row| row.get(0),
+                )?
+                .pop()
+                .unwrap_or_default()),
+        }
+    }
+
+    /// What a link leads to, and whether that is certain.
+    fn follow(&self, link: &Link, from: Option<&Symbol>) -> Result<(Vec<Symbol>, bool), String> {
+        let scope = self.scope(link, from)?;
+        if matches!(link.kind.as_str(), "method" | "field") {
+            let holder = self.evaluate(&link.target, link.file, &scope, 0)?;
+            if let Some(mut found) = self.member_of(&holder, &link.name, 0)? {
+                let called = link.kind == "method";
+                if found.iter().any(|found| found.is_function() == called) {
+                    found.retain(|found| found.is_function() == called);
+                }
+                return Ok((found, true));
+            }
+            let mut found = self.candidates(link)?;
+            if found.len() > MAX_CANDIDATES {
+                found.clear();
+            }
+            return Ok((found, false));
+        }
+        if link.target.is_empty() {
+            let found = self.symbols("s.name = ?1 AND s.kind = 'macro'", [&link.name])?;
+            return Ok((found, true));
+        }
+        let mut found = self.resolve(&link.target, link.file, &scope, 0)?.to_vec();
+        // `format!` is not a function called `format`.
+        found.retain(|found| (found.kind == "macro") == (link.kind == "macro"));
+        Ok((found, true))
+    }
+
+    /// Members that a link through an unknown value could mean.
+    fn candidates(&self, link: &Link) -> Result<Vec<Symbol>, String> {
+        if COMMON.contains(&link.name.as_str()) {
+            return Ok(Vec::new());
+        }
+        let family = code_parser::family(&link.path);
+        let mut found = self.symbols(
+            "s.name = ?1 AND s.kind IN ('method', 'field')",
+            [&link.name],
+        )?;
+        found.retain(|symbol| {
+            code_parser::family(&symbol.path) == family
+                && (symbol.kind == "method") == (link.kind == "method")
+                && (!symbol.test || self.test_files.contains(&link.file))
+        });
+        Ok(found)
+    }
+
+    /// Everything that a definition uses: what, on which line, and whether that is certain.
+    fn uses(&self, symbol: &Symbol) -> Result<Vec<(Symbol, usize, bool)>, String> {
+        let mut uses = Vec::new();
+        for link in self.links("l.symbol = ?1", [symbol.id])? {
+            let (found, sure) = self.follow(&link, Some(symbol))?;
+            for used in found {
+                if used.id != symbol.id {
+                    uses.push((used, link.line, sure));
+                }
+            }
+        }
+        Ok(uses)
+    }
+
+    /// Everything that uses a definition.
+    fn users(&self, symbol: &Symbol) -> Result<Vec<User>, String> {
+        let wanted = symbol.full();
+        // A call through a base type may reach this implementation.
+        let mut above = HashSet::new();
+        if symbol.kind == "method" {
+            for holder in self.lookup(&symbol.scope, 0)?.iter() {
+                for base in self.bases(holder, 0)? {
+                    for member in self.member(&base, &symbol.name, 0)? {
+                        above.insert(member.full());
+                    }
+                }
+            }
+        }
+        let mut names: Vec<String> = self.rows(
+            "SELECT DISTINCT alias FROM code_imports WHERE name = ?1 AND alias <> '*' AND NOT private",
+            [&symbol.name],
+            |row| row.get(0),
+        )?;
+        names.push(symbol.name.clone());
+        names.sort();
+        names.dedup();
+        let family = code_parser::family(&symbol.path);
+        let mut users: BTreeMap<(String, i64), User> = BTreeMap::new();
+        for name in names {
+            let mut links = self.links("l.name = ?1", [&name])?;
+            if symbol.is_type() {
+                // `Type::function()` names the type on the way.
+                links.extend(self.links(
+                    "l.name <> ?1 AND l.kind IN ('call', 'use') AND instr(l.target, ?1 || '::') > 0",
+                    [&name],
+                )?);
+            }
+            for link in links {
+                if code_parser::family(&link.path) != family {
+                    continue;
+                }
+                let from = match link.symbol {
+                    Some(id) => self.symbol(id)?,
+                    None => None,
+                };
+                if from.as_ref().is_some_and(|from| from.id == symbol.id) {
+                    continue;
+                }
+                let (found, sure) = self.follow(&link, from.as_ref())?;
+                let direct = found.iter().any(|found| {
+                    found.full() == wanted || (symbol.is_type() && found.scope == wanted)
+                });
+                if !direct && !found.iter().any(|found| above.contains(&found.full())) {
+                    continue;
+                }
+                let key = (link.path.clone(), from.as_ref().map_or(0, |from| from.id));
+                let user = users.entry(key).or_insert_with(|| User {
+                    symbol: from,
+                    path: link.path.clone(),
+                    lines: Vec::new(),
+                    sure: false,
+                });
+                user.sure |= sure && direct;
+                user.lines.push(link.line);
+            }
+        }
+        for user in users.values_mut() {
+            user.lines.sort_unstable();
+            user.lines.dedup();
+        }
+        Ok(users.into_values().collect())
+    }
+
+    fn members(&self, symbol: &Symbol) -> Result<Vec<Symbol>, String> {
+        self.symbols("s.scope = ?1 AND s.kind <> 'impl'", [symbol.full()])
+    }
+
+    // Answering.
+
+    /// Definitions that a question's target names.
+    fn find(&self, target: &str) -> Result<Vec<Symbol>, String> {
+        if let Some((path, line)) = target.rsplit_once(':')
+            && let Ok(line) = line.parse::<usize>()
+        {
+            // The innermost definition around a line.
+            let around = self.symbols(
+                "f.path = ?1 AND s.line <= ?2 AND s.end_line >= ?2",
+                params![path, line],
+            )?;
+            return Ok(around
+                .into_iter()
+                .min_by_key(|symbol| symbol.end_line - symbol.line)
+                .into_iter()
+                .collect());
+        }
+        let path = target.trim_end_matches("()").replace('.', "::");
+        let (scope, name) = path.rsplit_once("::").unwrap_or(("", &path));
+        for condition in ["s.name = ?1", "s.name = ?1 COLLATE NOCASE"] {
+            let mut found = self.symbols(&format!("{condition} AND s.kind <> 'impl'"), [name])?;
+            found.retain(|symbol| {
+                let within = format!("::{}", symbol.scope.to_lowercase());
+                scope.is_empty() || within.ends_with(&format!("::{}", scope.to_lowercase()))
+            });
+            // A test or a module of the same name is rarely what was meant.
+            for unlikely in [
+                |symbol: &Symbol| symbol.test,
+                |symbol: &Symbol| matches!(symbol.kind.as_str(), "mod" | "field"),
+            ] {
+                if found.iter().any(|symbol| !unlikely(symbol)) {
+                    found.retain(|symbol| !unlikely(symbol));
+                }
+            }
+            if !found.is_empty() {
+                return Ok(found);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    fn about(
+        &self,
+        target: &str,
+        answer: fn(&Self, &[Symbol]) -> Result<String, String>,
+    ) -> Result<String, String> {
+        if self.file(target)?.is_some() {
+            return self.overview(target);
+        }
+        let found = self.find(target)?;
+        if found.is_empty() {
+            return self.suggest(target);
+        }
+        // Overloads, and parts of one type in several files, are one answer.
+        if found.iter().all(|symbol| symbol.full() == found[0].full()) {
+            return answer(self, &found);
+        }
+        let mut text = format!(
+            "{} definitions match {target}. Ask again with a longer name or file:line.\n",
+            found.len()
+        );
+        for symbol in found.iter().take(40) {
+            let _ = writeln!(
+                text,
+                "  {} {}  {}",
+                symbol.kind,
+                symbol.label(),
+                symbol.place()
+            );
+        }
+        Ok(text)
+    }
+
+    fn suggest(&self, target: &str) -> Result<String, String> {
+        let name = target.rsplit(['.', ':']).next().unwrap_or(target);
+        let similar = self.symbols(
+            "instr(lower(s.name), lower(?1)) > 0 AND s.kind <> 'impl' AND NOT s.test",
+            [name],
+        )?;
+        if similar.is_empty() || name.is_empty() {
+            return Ok(format!(
+                "Nothing in the map is called {target}. The map covers Rust, C#, JavaScript, \
+                 TypeScript and Python; use search for other files."
+            ));
+        }
+        let mut text = format!("Nothing is called {target}. Similar names:\n");
+        for symbol in similar.iter().take(20) {
+            let _ = writeln!(
+                text,
+                "  {} {}  {}",
+                symbol.kind,
+                symbol.label(),
+                symbol.place()
+            );
+        }
+        Ok(text)
+    }
+
+    /// `parts` are the declarations of one name.
+    fn explain(&self, parts: &[Symbol]) -> Result<String, String> {
+        let symbol = &parts[0];
+        let mut text = heading(parts);
+        if symbol.is_type() || symbol.kind == "mod" {
+            for base in self.bases(symbol, 0)? {
+                let _ = writeln!(text, "Based on {}  {}", base.label(), base.place());
+            }
+            let members = self.members(symbol)?;
+            let (functions, values): (Vec<_>, Vec<_>) =
+                members.iter().partition(|member| member.is_function());
+            if !values.is_empty() {
+                let _ = writeln!(text, "\nContains:");
+                for member in values.iter().take(50) {
+                    let _ = writeln!(
+                        text,
+                        "  {}:{} {}",
+                        member.kind, member.line, member.signature
+                    );
+                }
+            }
+            if !functions.is_empty() {
+                let _ = writeln!(text, "\nFunctions:");
+                for member in functions.iter().take(60) {
+                    let _ = writeln!(text, "  {}  {}", member.signature, member.place());
+                }
+            }
+        }
+        let mut uses = Vec::new();
+        for part in parts {
+            uses.extend(self.uses(part)?);
+        }
+        for sure in [true, false] {
+            let mut seen = HashSet::new();
+            let used: Vec<_> = uses
+                .iter()
+                .filter(|(used, _, certain)| {
+                    // Its own parts and parameters are already in sight.
+                    *certain == sure
+                        && used.scope != symbol.full()
+                        && used.full() != symbol.full()
+                        && seen.insert(used.full())
+                })
+                .collect();
+            if !used.is_empty() {
+                let title = if sure { "Uses" } else { "Possibly uses" };
+                let _ = writeln!(text, "\n{title}:");
+                for (used, line, _) in used.iter().take(40) {
+                    let _ = writeln!(text, "  {}  {}  (line {line})", used.label(), used.place());
+                }
+                more(&mut text, used.len(), 40);
+            }
+        }
+        let users = self.users(symbol)?;
+        let (tests, users): (Vec<_>, Vec<_>) =
+            users.into_iter().partition(|user| self.is_test(user));
+        list(
+            &mut text,
+            "Used by",
+            users.iter().filter(|user| user.sure),
+            40,
+        );
+        list(
+            &mut text,
+            "Possibly used by",
+            users.iter().filter(|user| !user.sure),
+            12,
+        );
+        list(&mut text, "Tested by", tests.iter(), 12);
+        if users.is_empty() && tests.is_empty() {
+            let _ = writeln!(
+                text,
+                "\nNo users found in the mapped source. It may still be used from outside, by \
+                 name, or in ways that only a compiler sees."
+            );
+        }
+        Ok(text)
+    }
+
+    fn is_test(&self, user: &User) -> bool {
+        match &user.symbol {
+            Some(symbol) => symbol.test,
+            None => user.path.contains("test"),
+        }
+    }
+
+    /// What a change could reach, nearest first.
+    fn impact(&self, parts: &[Symbol]) -> Result<String, String> {
+        let symbol = &parts[0];
+        let mut text = heading(parts);
+        let mut frontier = parts.to_vec();
+        if symbol.is_type() {
+            frontier.extend(self.members(symbol)?);
+        }
+        let mut seen: HashSet<i64> = frontier.iter().map(|symbol| symbol.id).collect();
+        let mut files = HashSet::new();
+        let mut tests = BTreeMap::new();
+        let mut possible = Vec::new();
+        for depth in 1..=4 {
+            let mut reached = Vec::new();
+            let mut next = Vec::new();
+            for symbol in &frontier {
+                for user in self.users(symbol)? {
+                    let id = user
+                        .symbol
+                        .as_ref()
+                        .map_or(-user.lines[0].cast_signed() as i64, |s| s.id);
+                    if !seen.insert(id) {
+                        continue;
+                    }
+                    if self.is_test(&user) {
+                        tests.insert(user.label(), ());
+                        continue;
+                    }
+                    files.insert(user.path.clone());
+                    if !user.sure {
+                        // What is only possible is named, but not followed further.
+                        possible.push(user);
+                        continue;
+                    }
+                    next.extend(user.symbol.clone());
+                    reached.push(user);
+                }
+            }
+            let title = match depth {
+                1 => "Directly affected".to_owned(),
+                _ => format!("Through those, {depth} steps away"),
+            };
+            list(
+                &mut text,
+                &title,
+                reached.iter(),
+                if depth == 1 { 60 } else { 25 },
+            );
+            if next.is_empty() || seen.len() > MAX_VISITED {
+                break;
+            }
+            frontier = next;
+        }
+        list(&mut text, "Possibly affected", possible.iter(), 15);
+        let _ = writeln!(text, "\nTests that reach it ({}):", tests.len());
+        for test in tests.keys().take(20) {
+            let _ = writeln!(text, "  {test}");
+        }
+        more(&mut text, tests.len(), 20);
+        let _ = writeln!(text, "\n{} files outside tests are affected.", files.len());
+        Ok(text)
+    }
+
+    /// The definitions that stand for one end of a connection.
+    fn end(&self, target: &str) -> Result<Vec<Symbol>, String> {
+        if let Some((id, _)) = self.file(target)? {
+            return self.symbols("s.file = ?1 AND s.kind <> 'impl'", [id]);
+        }
+        let mut found = self.find(target)?;
+        for symbol in found.clone() {
+            if symbol.is_type() || symbol.kind == "mod" {
+                found.extend(self.members(&symbol)?);
+            }
+        }
+        Ok(found)
+    }
+
+    fn connection(&self, from: &str, to: &str) -> Result<String, String> {
+        if from.is_empty() || to.is_empty() {
+            return Err("path needs a target and a to".into());
+        }
+        let (start, goal) = (self.end(from)?, self.end(to)?);
+        if start.is_empty() {
+            return self.suggest(from);
+        }
+        if goal.is_empty() {
+            return self.suggest(to);
+        }
+        // A longer certain route says more than a short possible one.
+        for certain in [true, false] {
+            if let Some(text) = self.route(&start, &goal, certain)? {
+                return Ok(format!("{from} reaches {to}:\n{text}"));
+            }
+            if let Some(text) = self.route(&goal, &start, certain)? {
+                return Ok(format!(
+                    "{from} does not reach {to} in the map, but {to} reaches {from}:\n{text}"
+                ));
+            }
+        }
+        Ok(format!(
+            "No connection between {from} and {to} was found in either direction. Calls through \
+             values of unknown type, and other languages, are not followed."
+        ))
+    }
+
+    fn route(
+        &self,
+        start: &[Symbol],
+        goal: &[Symbol],
+        certain: bool,
+    ) -> Result<Option<String>, String> {
+        /// Who led to a definition, on which line, and whether that is certain.
+        type Step = Option<(i64, usize, bool)>;
+        let goals: HashSet<i64> = goal.iter().map(|symbol| symbol.id).collect();
+        let mut before: HashMap<i64, (Symbol, Step)> = HashMap::new();
+        let mut queue = VecDeque::new();
+        for symbol in start {
+            before.insert(symbol.id, (symbol.clone(), None));
+            queue.push_back(symbol.clone());
+        }
+        while let Some(symbol) = queue.pop_front() {
+            if goals.contains(&symbol.id) {
+                let mut steps = Vec::new();
+                let mut at = symbol.id;
+                loop {
+                    let (symbol, from) = &before[&at];
+                    let Some((previous, line, sure)) = from else {
+                        steps.push(format!("  {}  {}\n", symbol.label(), symbol.place()));
+                        break;
+                    };
+                    let path = &before[previous].0.path;
+                    let note = if *sure { "" } else { ", possibly" };
+                    steps.push(format!(
+                        "  → {}  {}  (from {path}:{line}{note})\n",
+                        symbol.label(),
+                        symbol.place()
+                    ));
+                    at = *previous;
+                }
+                steps.reverse();
+                return Ok(Some(steps.concat()));
+            }
+            if before.len() > MAX_VISITED {
+                break;
+            }
+            for (used, line, sure) in self.uses(&symbol)? {
+                // A type leads nowhere by itself; what is called on it has its own link.
+                let stop = !used.is_function() && !goals.contains(&used.id);
+                if !stop && (sure || !certain) && !before.contains_key(&used.id) {
+                    before.insert(used.id, (used.clone(), Some((symbol.id, line, sure))));
+                    queue.push_back(used);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn file(&self, path: &str) -> Result<Option<(i64, String)>, String> {
+        Ok(self
+            .rows(
+                "SELECT id, path FROM source_files WHERE path = ?1",
+                [path.replace('\\', "/")],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .pop())
+    }
+
+    fn overview(&self, target: &str) -> Result<String, String> {
+        if let Some((id, path)) = self.file(target)? {
+            return self.file_overview(id, &path);
+        }
+        let folder = target.replace('\\', "/");
+        let folder = folder.trim_matches('/').trim_start_matches("./");
+        let prefix = if matches!(folder, "" | ".") {
+            String::new()
+        } else {
+            format!("{folder}/")
+        };
+        struct File {
+            id: i64,
+            path: String,
+            lines: Option<usize>,
+            doc: String,
+        }
+        let files = self.rows(
+            "SELECT f.id, f.path, c.lines, c.doc FROM source_files f
+             LEFT JOIN code_files c ON c.file = f.id
+             WHERE substr(f.path, 1, length(?1)) = ?1 ORDER BY f.path",
+            [&prefix],
+            |row| {
+                Ok(File {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    lines: row.get(2)?,
+                    doc: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                })
+            },
+        )?;
+        if files.is_empty() {
+            return self.suggest(target);
+        }
+        let mapped: Vec<_> = files.iter().filter(|file| file.lines.is_some()).collect();
+        let mut text = format!(
+            "{} source files, {} in the map, {} lines.\n",
+            files.len(),
+            mapped.len(),
+            mapped.iter().filter_map(|file| file.lines).sum::<usize>()
+        );
+        if mapped.len() > MAX_FILES {
+            let mut folders: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+            for file in &mapped {
+                let rest = &file.path[prefix.len()..];
+                let part = rest.find('/').map_or(rest, |end| &rest[..=end]);
+                let entry = folders.entry(part).or_default();
+                entry.0 += 1;
+                entry.1 += file.lines.unwrap_or(0);
+            }
+            text.push_str("Ask for an overview of one of these:\n");
+            for (folder, (files, lines)) in folders {
+                let _ = writeln!(text, "  {prefix}{folder}  {files} files, {lines} lines");
+            }
+            return Ok(text);
+        }
+        for file in mapped {
+            let _ = write!(text, "{} ({})", file.path, file.lines.unwrap_or(0));
+            if !file.doc.is_empty() {
+                let _ = write!(text, " {}", file.doc);
+            }
+            let used = self.file_uses(file.id)?;
+            if !used.is_empty() {
+                let names: Vec<_> = used
+                    .iter()
+                    .map(|path| path.strip_prefix(&prefix).unwrap_or(path))
+                    .collect();
+                let _ = write!(text, "\n  uses {}", names.join(", "));
+            }
+            text.push('\n');
+        }
+        Ok(text)
+    }
+
+    /// The other files whose definitions a file names.
+    fn file_uses(&self, file: i64) -> Result<Vec<String>, String> {
+        let targets = self.rows(
+            "SELECT DISTINCT l.target, coalesce(s.scope || '::' || s.name, c.module)
+             FROM code_links l JOIN code_files c ON c.file = l.file
+             LEFT JOIN code_symbols s ON s.id = l.symbol
+             WHERE l.file = ?1 AND l.kind NOT IN ('method', 'field') AND l.target <> ''
+               AND (s.id IS NULL OR NOT s.test OR c.test)",
+            [file],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        let mut used = HashSet::new();
+        for (target, scope) in targets {
+            for symbol in self.resolve(&target, file, &scope, 0)?.iter().take(1) {
+                if symbol.file != file {
+                    used.insert(symbol.path.clone());
+                }
+            }
+        }
+        let mut used: Vec<_> = used.into_iter().collect();
+        used.sort();
+        Ok(used)
+    }
+
+    fn file_overview(&self, id: i64, path: &str) -> Result<String, String> {
+        let about = self.rows(
+            "SELECT lines, doc FROM code_files WHERE file = ?1",
+            [id],
+            |row| Ok((row.get::<_, usize>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        let Some((lines, doc)) = about.into_iter().next() else {
+            return Ok(format!(
+                "{path} is indexed for search, but its language is not in the map. Use read."
+            ));
+        };
+        let mut text = format!("{path}, {lines} lines. {doc}\n");
+        let mut symbols = self.symbols(
+            "s.file = ?1 AND s.kind NOT IN ('field', 'variant') AND NOT s.test",
+            [id],
+        )?;
+        // Values inside a function matter only there.
+        let functions: HashSet<String> = symbols
+            .iter()
+            .filter(|symbol| symbol.is_function())
+            .map(Symbol::full)
+            .collect();
+        symbols.retain(|symbol| symbol.kind != "const" || !functions.contains(&symbol.scope));
+        let used = self.file_uses(id)?;
+        if !used.is_empty() {
+            let _ = writeln!(text, "Uses {}", used.join(", "));
+        }
+        // Files that name something defined here.
+        let names: HashSet<&str> = symbols.iter().map(|symbol| symbol.name.as_str()).collect();
+        let others: Vec<(i64, String)> = self.rows(
+            "SELECT DISTINCT l.file, f.path FROM code_symbols s JOIN code_links l ON l.name = s.name
+             JOIN source_files f ON f.id = l.file
+             WHERE s.file = ?1 AND l.file <> ?1 ORDER BY f.path",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let mut users = Vec::new();
+        if !names.is_empty() {
+            for (file, name) in others {
+                if self.file_uses(file)?.iter().any(|used| used == path) {
+                    users.push(name);
+                }
+            }
+        }
+        if !users.is_empty() {
+            let _ = writeln!(text, "Used by {}", users.join(", "));
+        }
+        text.push('\n');
+        for symbol in symbols {
+            let indent = if symbol.kind == "method" { "  " } else { "" };
+            let _ = write!(text, "{indent}{}: {}", symbol.line, symbol.signature);
+            if !symbol.doc.is_empty() {
+                let _ = write!(text, "  // {}", symbol.doc);
+            }
+            text.push('\n');
+        }
+        Ok(text)
+    }
+}
+
+fn heading(parts: &[Symbol]) -> String {
+    let symbol = &parts[0];
+    let mut text = format!(
+        "{} {}  {}\n{}\n",
+        symbol.kind,
+        symbol.label(),
+        symbol.place(),
+        symbol.signature
+    );
+    if let Some(part) = parts.iter().find(|part| !part.doc.is_empty()) {
+        let _ = writeln!(text, "{}", part.doc);
+    }
+    if parts.len() > 1 {
+        let _ = writeln!(text, "\nAlso declared, and answered for together:");
+        for part in parts[1..].iter().take(12) {
+            let _ = writeln!(text, "  {}  {}", part.signature, part.place());
+        }
+        more(&mut text, parts.len() - 1, 12);
+    }
+    text
+}
+
+fn list<'u>(text: &mut String, title: &str, users: impl Iterator<Item = &'u User>, max: usize) {
+    let users: Vec<_> = users.collect();
+    if users.is_empty() {
+        return;
+    }
+    let _ = writeln!(text, "\n{title} ({}):", users.len());
+    for user in users.iter().take(max) {
+        let _ = writeln!(text, "  {}", user.label());
+    }
+    more(text, users.len(), max);
+}
+
+fn more(text: &mut String, total: usize, shown: usize) {
+    if total > shown {
+        let _ = writeln!(text, "  … and {} more", total - shown);
+    }
+}
+
+/// Methods that give the same value, its copy or another view of the same elements.
+const SAME: &[&str] = &[
+    "clone",
+    "cloned",
+    "copied",
+    "to_owned",
+    "as_ref",
+    "as_mut",
+    "as_deref",
+    "as_deref_mut",
+    "by_ref",
+    "iter",
+    "iter_mut",
+    "into_iter",
+    "rev",
+    "skip",
+    "filter",
+    "or_else",
+    "to_vec",
+    "slice",
+    "sort",
+    "Where",
+    "OrderBy",
+    "OrderByDescending",
+    "ToList",
+    "ToArray",
+    "ToListAsync",
+    "ConfigureAwait",
+];
+
+/// Methods that libraries have on many types. On an unknown value they are almost never ours.
+const COMMON: &[&str] = &[
+    "add",
+    "all",
+    "any",
+    "append",
+    "apply",
+    "as_str",
+    "ask",
+    "bind",
+    "body",
+    "build",
+    "call",
+    "chars",
+    "clear",
+    "clone",
+    "close",
+    "collect",
+    "connect",
+    "contains",
+    "copy",
+    "count",
+    "create",
+    "data",
+    "delete",
+    "display",
+    "end",
+    "entry",
+    "enumerate",
+    "error",
+    "execute",
+    "exists",
+    "extend",
+    "fill",
+    "filter",
+    "find",
+    "first",
+    "flush",
+    "format",
+    "get",
+    "has",
+    "id",
+    "index",
+    "info",
+    "insert",
+    "into",
+    "is_empty",
+    "items",
+    "iter",
+    "join",
+    "key",
+    "keys",
+    "kill",
+    "label",
+    "last",
+    "len",
+    "line",
+    "lines",
+    "load",
+    "lock",
+    "log",
+    "map",
+    "match",
+    "max",
+    "min",
+    "name",
+    "new",
+    "next",
+    "open",
+    "parse",
+    "path",
+    "pop",
+    "pos",
+    "position",
+    "push",
+    "put",
+    "query",
+    "read",
+    "recv",
+    "remove",
+    "render",
+    "replace",
+    "reset",
+    "row",
+    "run",
+    "save",
+    "scan",
+    "search",
+    "send",
+    "set",
+    "size",
+    "sort",
+    "source",
+    "split",
+    "start",
+    "state",
+    "status",
+    "step",
+    "stop",
+    "strip",
+    "submit",
+    "take",
+    "test",
+    "text",
+    "then",
+    "to_string",
+    "trim",
+    "type",
+    "update",
+    "value",
+    "values",
+    "wait",
+    "width",
+    "write",
+];
+
+/// Types that are used as if they were what they contain.
+const TRANSPARENT: &[&str] = &[
+    "Box",
+    "Rc",
+    "Arc",
+    "Ref",
+    "RefMut",
+    "MutexGuard",
+    "Cow",
+    "Pin",
+    "LazyLock",
+    "OnceLock",
+    "Task",
+    "ValueTask",
+    "Nullable",
+    "Lazy",
+    "Promise",
+    "Awaitable",
+    "Awaited",
+    "Readonly",
+    "Partial",
+    "Required",
+    "Optional",
+    "Annotated",
+    "ClassVar",
+    "Final",
+];
+
+/// What an undefined name is: part of the language or a library, or something not understood.
+fn unresolved(path: &str) -> Type {
+    const KNOWN: &[&str] = &[
+        "String", "Vec", "Option", "Result", "Array", "Map", "Set", "Date", "Error", "Promise",
+    ];
+    let own = ["crate::", "js::"]
+        .iter()
+        .any(|root| path.starts_with(root));
+    let lowercase = path.starts_with(|first: char| !first.is_uppercase());
+    if !own
+        && (path.contains("::")
+            || path.starts_with(RELATIVE)
+            || KNOWN.contains(&path)
+            || lowercase && !path.is_empty())
+    {
+        Type::External
+    } else {
+        Type::Unknown
+    }
+}
+
+/// Split at a character outside brackets.
+fn split(text: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+    for (index, character) in text.char_indices() {
+        match character {
+            '<' | '(' | '[' | '{' => depth += 1,
+            '>' | ')' | ']' | '}' => depth -= 1,
+            _ if character == separator && depth == 0 => {
+                parts.push(text[start..index].trim());
+                start = index + character.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim());
+    parts
+}
+
+/// The name of a written type and its arguments. An array's argument is its element.
+fn written_parts(text: &str) -> (String, Vec<String>) {
+    let mut text = text.trim().trim_end_matches('?').trim();
+    for _ in 0..8 {
+        if let Some(element) = text.strip_suffix("[]") {
+            return ("Array".into(), vec![element.to_owned()]);
+        }
+        if let Some(inner) = text.strip_prefix('[') {
+            let inner = inner.trim_end_matches(']');
+            return ("Array".into(), vec![split(inner, ';')[0].to_owned()]);
+        }
+        let Some((head, rest)) = text.split_once('<') else {
+            return (text.to_owned(), Vec::new());
+        };
+        let arguments = split(rest.strip_suffix('>').unwrap_or(rest), ',');
+        let name = last(head).trim_start_matches(RELATIVE);
+        if !TRANSPARENT.contains(&name) {
+            let arguments = arguments.into_iter().map(str::to_owned).collect();
+            return (head.to_owned(), arguments);
+        }
+        text = arguments[0].trim_end_matches('?');
+    }
+    (text.to_owned(), Vec::new())
+}
+
+fn error(message: impl std::fmt::Display) -> String {
+    format!("Code map: {message}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        root
+    }
+
+    fn ask(root: &tempfile::TempDir, question: &str) -> String {
+        command(root.path(), question).unwrap()
+    }
+
+    #[test]
+    fn rust_connections_cross_files_and_follow_edits() {
+        let root = project(&[
+            (
+                "src/main.rs",
+                "mod store;\nmod view;\npub use store::Store as Saved;\nfn main() { view::show(&Saved::open()); }\n",
+            ),
+            (
+                "src/store.rs",
+                "//! Keeps things.\npub struct Store { log: Log }\nimpl Store {\n    pub fn open() -> Self { todo!() }\n    pub fn save(&self) { self.log.write(); }\n}\nstruct Log;\nimpl Log { fn write(&self) {} }\n",
+            ),
+            (
+                "src/view.rs",
+                "use crate::Saved;\npub fn show(store: &Saved) { store.save(); }\n#[test]\nfn shows() { show(&Saved::open()); }\n",
+            ),
+        ]);
+        let answer = ask(&root, "explain Store::save");
+        assert!(
+            answer.contains("store::Log::write  src/store.rs:8"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("Used by (1):\n  view::show  src/view.rs:2"),
+            "{answer}"
+        );
+        let answer = ask(&root, "explain Store");
+        assert!(answer.contains("main  src/main.rs:4"), "{answer}");
+        let answer = ask(&root, "path main Log::write");
+        assert!(answer.contains("→ store::Log::write"), "{answer}");
+        assert!(!answer.contains("possibly"), "{answer}");
+        let answer = ask(&root, "impact Log::write");
+        assert!(answer.contains("main  src/main.rs:4"), "{answer}");
+        assert!(answer.contains("view::shows  src/view.rs:4"), "{answer}");
+        assert!(ask(&root, "overview").contains("src/store.rs (8) Keeps things."));
+        // An edit by any program is in the next answer.
+        std::fs::write(root.path().join("src/view.rs"), "pub fn show() {}\n").unwrap();
+        let answer = ask(&root, "explain Store::save");
+        assert!(answer.contains("No users found"), "{answer}");
+        assert!(answer.contains("1 read again"), "{answer}");
+    }
+
+    #[test]
+    fn csharp_connections_follow_namespaces_bases_and_interfaces() {
+        let root = project(&[
+            (
+                "Data/Store.cs",
+                "namespace Shop.Data;\npublic interface IStore { void Save(); }\npublic abstract class Base { protected void Note() {} }\npublic class Store : Base, IStore {\n  public void Save() { Note(); }\n}\n",
+            ),
+            (
+                "Orders/Service.cs",
+                "using Shop.Data;\nnamespace Shop.Orders;\npublic class Service {\n  private readonly IStore _store;\n  private Store Own { get; } = new();\n  public void Place() { _store.Save(); }\n  public void Place(int count) { Note(); }
+  void Note() {}  public void Direct() { Own.Save(); }\n}\n",
+            ),
+            (
+                "Orders/Other.cs",
+                "namespace Shop.Orders { class Other { void Go(Service service) => service.Place(); } }\n",
+            ),
+        ]);
+        let answer = ask(&root, "explain Store.Save");
+        assert!(answer.contains("Shop::Data::Base::Note"), "{answer}");
+        assert!(
+            answer.contains("Used by (1):\n  Shop::Orders::Service::Direct"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("Possibly used by (1):\n  Shop::Orders::Service::Place"),
+            "{answer}"
+        );
+        let answer = ask(&root, "explain Service.Place");
+        assert!(answer.contains("Shop::Orders::Other::Go"), "{answer}");
+        // Overloads are answered for together.
+        assert!(answer.contains("public void Place(int count)"), "{answer}");
+        assert!(answer.contains("Shop::Orders::Service::Note"), "{answer}");
+    }
+
+    #[test]
+    fn script_and_python_connections_follow_imports() {
+        let root = project(&[
+            (
+                "web/store.ts",
+                "export default class Store { save() {} }\nexport function open(): Store { return new Store() }\n",
+            ),
+            ("web/index.ts", "export { open as start } from './store'\n"),
+            (
+                "web/app.tsx",
+                "import { start } from '.'\nimport Keeper from './store'\nexport const run = () => { start().save() }\nconst other = (keeper: Keeper) => keeper.save()\n",
+            ),
+            (
+                "app/store.py",
+                "class Base:\n    def save(self): pass\n    def archive(self): pass\nclass Store(Base): pass\n",
+            ),
+            (
+                "app/main.py",
+                "from store import Store\ndef run():\n    store = Store()\n    store.save()\ndef guess(store):\n    store.save()\n    store.archive()\n",
+            ),
+        ]);
+        let answer = ask(&root, "explain web/store.ts:1");
+        assert!(answer.contains("save"), "{answer}");
+        let answer = ask(&root, "explain store.Store.save");
+        assert!(answer.contains("web::app::run  web/app.tsx:3"), "{answer}");
+        assert!(
+            answer.contains("web::app::other  web/app.tsx:4"),
+            "{answer}"
+        );
+        let answer = ask(&root, "explain Base.save");
+        assert!(
+            answer.contains("Used by (1):\n  app::main::run"),
+            "{answer}"
+        );
+        assert!(!answer.contains("guess"), "{answer}");
+        let answer = ask(&root, "explain Base.archive");
+        assert!(
+            answer.contains("Possibly used by (1):\n  app::main::guess"),
+            "{answer}"
+        );
+    }
+
+    /// Write every link between functions, for tests/map_accuracy.py.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn write_links() {
+        let project = std::env::var("SIECODE_MAP_PROJECT").unwrap();
+        let cancel = AtomicBool::new(false);
+        let index = project_search::sync(Path::new(&project), &cancel).unwrap();
+        let map = Map::new(&index.db, &cancel).unwrap();
+        for symbol in map.symbols("s.kind IN ('fn', 'method')", []).unwrap() {
+            println!("fn\t{}\t{}:{}", symbol.full(), symbol.path, symbol.line);
+            for (used, line, sure) in map.uses(&symbol).unwrap() {
+                if used.is_function() {
+                    println!(
+                        "link\t{}\t{}\t{sure}\t{}:{line}",
+                        symbol.full(),
+                        used.full(),
+                        symbol.path
+                    );
+                }
+            }
+        }
+    }
+}

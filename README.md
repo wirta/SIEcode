@@ -4,6 +4,8 @@
 
 SIECode on natiivi Rust-sovellus Windowsille. Vasemmalla valitaan keskustelu, keskellä työskennellään paikallismallin, Codexin tai Claude Coden kanssa, ja oikealla näkyvät tapahtumat ja tiedostomuutokset. Agentin oma terminaali on käytettävissä asetuksista.
 
+SIECode pitää projektista koneluettavaa karttaa: mitä projektissa on, mikä käyttää mitäkin ja mihin muutos vaikuttaa. Paikallisagentti kysyy kartalta ja lukee vain tarvitsemansa kohdat, joten koko koodia ei tarvitse lukea joka kerta uudelleen.
+
 ## Käyttö
 
 Tarvitset Rust-työkalut kääntämiseen ja valitun agentin natiivin komentoriviohjelman. Git tarvitaan muutosten tarkasteluun. Windowsissa SIECode etsii agentin `.exe`-tiedoston PATHista. Vaihtoehtoisesti aseta absoluuttinen polku ympäristömuuttujaan `SIECODE_CODEX` tai `SIECODE_CLAUDE`.
@@ -21,6 +23,7 @@ cargo build --release --locked
 .\target\release\siecode.exe inspect-codex --project C:\Projects\MyApp -- "Tutki projektin käynnistyspolku"
 .\target\release\siecode.exe inspect-claude --project C:\Projects\MyApp -- "Tutki projektin käynnistyspolku"
 .\target\release\siecode.exe pending --project C:\Projects\MyApp
+.\target\release\siecode.exe map --project C:\Projects\MyApp -- "explain Store.Save"
 ```
 
 `--project` käyttää oletuksena nykyistä hakemistoa. Ilman aloitusviestiä avautuu agentin normaali interaktiivinen näkymä. `--last` jatkaa valitun agentin viimeisintä projektin istuntoa. Nimen tai tunnisteen voi antaa komennolla `--resume`. Käytä Codexissa `--resume ID`, jos haluat antaa jatkoviestin jo käynnistyksessä. Kirjaudu agenttiin sen omalla CLI:llä, jos kirjautumista pyydetään.
@@ -44,6 +47,17 @@ Isäntäkomennot ovat estettyjä, kunnes sallit ne sivulla **PERMISSIONS**. Sen 
 Voit lähettää uuden ohjeen agentin työskennellessä. Keskeytettyä tehtävää voi jatkaa. Keskustelut tallentuvat projektin kansioon `.siecode`. Vanhat SIEForge-keskustelut näkyvät samassa luettelossa, eikä niiden tietokantaa muuteta.
 
 `ask` ajaa saman agentin komentorivillä ilman isäntäkomentoja. `history -- HAKUSANA` hakee arkistoista. Jatka keskustelua komennolla `ask --resume TEHTÄVÄTUNNISTE -- VIESTI`.
+
+### Projektin kartta
+
+Kartta kattaa Rustin, C#:n, JavaScriptin, TypeScriptin ja Pythonin. Anna kysymys yhtenä lainattuna argumenttina komennolle `map`:
+
+- `overview` tai `overview KANSIO`: tiedostot, niiden tarkoitus ja riippuvuudet
+- `explain NIMI`: mitä määrittely tekee, mitä se käyttää ja mikä käyttää sitä
+- `impact NIMI`: mihin muutos vaikuttaa ja mitkä testit kattavat sen
+- `path MISTÄ MIHIN`: kutsuketju kahden kohdan välillä
+
+Ennen jokaista vastausta SIECode lukee uudelleen tiedostot, joiden koko tai muokkausaika on muuttunut. Sillä ei ole väliä, mikä ohjelma muutti niitä. Vastaus erottaa varmat yhteydet mahdollisista. Puuttuva yhteys ei todista, ettei sellaista ole. Kartta ei ole vielä Codexin ja Claude Coden käytössä muuten kuin tällä komennolla.
 
 ### Codex ja Claude Code
 

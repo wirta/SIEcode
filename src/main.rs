@@ -2,6 +2,8 @@ mod agent;
 #[cfg(windows)]
 mod agent_bridge;
 mod agent_process;
+mod code_map;
+mod code_parser;
 #[cfg(windows)]
 mod desktop;
 mod file_review;
@@ -35,6 +37,7 @@ Usage:
   siecode propose-claude [--project DIR] --file FILE [--file FILE ...] -- PROMPT
   siecode ask [--project DIR] [--resume SIEFORGE_TASK] -- PROMPT
   siecode history [--project DIR] [-- SEARCH]
+  siecode map [--project DIR] [-- QUESTION]
   siecode source-search [--project DIR] -- QUERY
   siecode reindex [--project DIR]
   siecode changes [--project DIR]
@@ -44,6 +47,8 @@ Usage:
   siecode revert [--project DIR] -- FILE
 
 The project defaults to the current directory.
+A map question is one quoted argument: 'overview', 'overview FOLDER', 'explain NAME',
+'impact NAME' or 'path FROM TO'.
 Install and authenticate Codex or Claude Code separately.
 The local command uses the local model configured in Codex.
 The ask command runs the local agent with llama-server on loopback.
@@ -56,6 +61,7 @@ enum Action {
     Changes,
     Ask,
     History,
+    Map,
     SourceSearch,
     Reindex,
     Pending,
@@ -102,6 +108,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         Some("changes") => Action::Changes,
         Some("ask") => Action::Ask,
         Some("history") => Action::History,
+        Some("map") => Action::Map,
         Some("source-search") => Action::SourceSearch,
         Some("reindex") => Action::Reindex,
         Some("pending") => Action::Pending,
@@ -166,6 +173,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                         | Action::Propose(_)
                         | Action::Ask
                         | Action::History
+                        | Action::Map
                         | Action::SourceSearch
                         | Action::Decide(_)
                         | Action::Preview
@@ -244,6 +252,15 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                 .to_str()
                 .ok_or("Invalid UTF-8 search query")?;
             println!("{}", memory::history(&project, search)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Action::Map => {
+            let question = prompt
+                .as_deref()
+                .unwrap_or_default()
+                .to_str()
+                .ok_or("map requires a UTF-8 question")?;
+            println!("{}", code_map::command(&project, question)?);
             Ok(ExitCode::SUCCESS)
         }
         Action::SourceSearch => {

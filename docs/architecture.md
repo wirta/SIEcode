@@ -12,7 +12,9 @@
 | llama-server-yhteys, suoratoisto ja työkalukutsujen kokoaminen | [src/local_model.rs](../src/local_model.rs) |
 | Mallin asetukset ja prototyypin asetusten tuonti | [src/model_settings.rs](../src/model_settings.rs) |
 | Lähdekoodin listaus, sivutettu luku, rakenne ja tekstihaku agentille | [src/source_tools.rs](../src/source_tools.rs) |
-| Projektin tekstihakuindeksi | [src/project_search.rs](../src/project_search.rs) |
+| Projektin indeksi: muuttuneiden tiedostojen tunnistus ja tekstihaku | [src/project_search.rs](../src/project_search.rs) |
+| Projektin kartta: määrittelyt, niiden yhteydet ja kysymyksiin vastaaminen | [src/code_map.rs](../src/code_map.rs) |
+| Lähdekoodin jäsennys määrittelyiksi ja viittauksiksi | [src/code_parser.rs](../src/code_parser.rs) · [tokens](../src/code_parser/tokens.rs) · [rust](../src/code_parser/rust.rs) · [typed](../src/code_parser/typed.rs) (C#) · [script](../src/code_parser/script.rs) (JS ja TS) · [python](../src/code_parser/python.rs) |
 | Projektitiedostojen rajaus, välittömät muokkaukset varmuuskopioineen, hyväksyntä ja palautus | [src/file_review.rs](../src/file_review.rs) |
 | Komennon ajo, tulosteen keruu, aikaraja ja lapsiprosessien rajaus | [src/agent_process.rs](../src/agent_process.rs) |
 | Keskustelun pitkäkestoiset prosessit, esimerkiksi kehityspalvelin | [src/processes.rs](../src/processes.rs) |
@@ -29,5 +31,13 @@ Työpöytäikkuna piirtää prototyypin kolmen paneelin rakenteen eframella ja G
 - **Projektin käsittely** omistaa polkujen rajauksen, tiedosto-operaatiot ja muutosten tarkistuksen sekä palautuksen. Projektin tilaa muuttavat toiminnot käyttävät samaa omistajaa kaikista käyttöliittymän näkymistä.
 - **Keskustelu ja SIE-muisti** omistavat haun, tallennetut viestit, havainnot ja kontekstin tiivistyksen. Tallenna alkuperäisen aineiston viite, kun aktiivinen konteksti tiivistyy.
 - **Agentti-integraatiot** sovittavat Codexin, Claude Coden ja paikallisen mallin tapahtumat sovelluksen käyttötapauksiin. Pidä palvelukohtaiset protokollat niiden omissa sovittimissa. Yhdistä vain merkitykseltään yhtenevät tapahtumat. Säilytä agenttikohtaiset istuntotunnisteet ja lupapyyntöjen merkitys.
+
+## Projektin kartta
+
+Tietokanta sisältää vain sen, mitä kukin tiedosto itse sanoo: määrittelyt, tuonnit ja kirjoitetut viittaukset. Tiedostojen väliset yhteydet selvitetään vasta kysyttäessä. Siksi tiedoston muuttuessa riittää lukea se uudelleen, eikä vanhentuneita yhteyksiä jää. `project_search::sync` ajetaan ennen jokaista hakua ja karttakysymystä, joten muokkaajien ei tarvitse ilmoittaa muutoksistaan.
+
+Jäsennin on oma, eikä se käytä kääntäjää tai ulkoista kirjastoa. Kielet jakavat merkkien luvun, lausekkeet ja nimien seurannan. Uusi kieli tarvitsee rivin `LANGUAGES`-taulukkoon ja oman määrittelyjen lukijan. Kun jäsentimen tulos muuttuu, kasvata vakiota `code_parser::VERSION`, jotta vanhat indeksit luetaan uudelleen.
+
+Yhteys on varma, kun nimi tai arvon tyyppi johtaa määrittelyyn. Jos arvon tyyppiä ei tunneta, harvinainen nimi antaa mahdollisen yhteyden. Yleiset nimet, kuten `get`, jätetään silloin pois. C#:n ylikuormitukset käsitellään yhtenä, koska argumenttien tyyppejä ei päätellä.
 
 Päivitä yllä oleva omistajuustaulukko oikeilla poluilla sitä mukaa, kun vastuut siirtyvät Rustiin. Pidä esityksen, tallennuksen ja agentin riippuvuudet yksisuuntaisina. Tee siirrettävän toiminnon virhe- ja keskeytyspolku näkyväksi kutsujalle.

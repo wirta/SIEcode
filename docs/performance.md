@@ -34,3 +34,22 @@ Sama kone, release-käännös, ikkuna ilman projektia ja mallia. Viisi peräkkä
 Uusi versio kysyy mallipalvelimen tilan kahden sekunnin välein. Tyhjäkäynnin kasvun syytä ei eritelty.
 
 `tests/benchmark_native.py`, 2 001 tiedostoa ja 1,8 Mt: ensimmäinen indeksointi Rustilla 4,3 s ja Pythonilla 20,7 s. Haun mediaani oli Rustilla 153 ms ja Pythonilla 324 ms, prosessin käynnistys mukaan lukien. Indeksointi ajettiin kerran kummallakin.
+
+## Projektin kartan jälkeen
+
+Intel Core i5-8250U, Windows 11 Home 10.0.26300, release-käännös 5.12.2026. Ajat sisältävät prosessin käynnistyksen. Muisti on prosessin työjoukon huippu yhdestä ajosta. Kysymysten ajat ovat viiden ajon mediaaneja.
+
+| Projekti | Kartan lähdekoodi | Ensimmäinen indeksointi | `explain` | Laaja `impact` | Muistin huippu | Tietokanta |
+| --- | --- | --- | --- | --- | --- | --- |
+| SIECode ilman prototyyppiä | 19 000 riviä | 1,5 s | 208 ms | 229 ms | 15,5 MiB | 2,9 MiB |
+| Newtonsoft.Json (C#) | 197 000 riviä | 9,3 s | 1,7 s | 4,6 s | 32,9 MiB | 29 MiB |
+
+`tests/benchmark_native.py`, 2 001 tiedostoa: ensimmäinen indeksointi Rustilla 7,7 s ja Pythonilla 20,3 s, haun mediaani 190 ms ja 332 ms. Ennen karttaa Rustin indeksointi kesti 4,3 s. Lisäaika kuluu määrittelyjen ja viittausten lukemiseen ja tallennukseen. Se maksetaan kerran, koska myöhemmin luetaan vain muuttuneet tiedostot.
+
+### Yhteyksien tarkkuus
+
+`tests/map_accuracy.py` vertaa kartan funktioiden välisiä yhteyksiä Rust-kääntäjän MIR-tulosteeseen. SIECoden omassa koodissa kääntäjä näkee 1 671 yhteyttä 540 funktion välillä. Kartta löysi varmoina 1 630 (97,5 %) ja mahdollisina 19, ja 22 puuttui. Varmoista yhteyksistä 5 ja mahdollisista 11 ei ollut kääntäjän tulosteessa. Jäsennintä kehitettiin samalla koodilla, joten tulos voi olla muissa projekteissa heikompi. Muille kielille vastaavaa vertailua ei ole tehty.
+
+### Luettavan tekstin määrä
+
+Kymmenen kysymystä SIECodesta, esimerkiksi mitä Stop-painikkeesta tapahtuu ja miten viesti päätyy mallille. Kartan vastaukset olivat yhteensä 14 000 merkkiä, kun mukaan lasketaan väärin arvattujen nimien vastaukset. Kunkin kysymyksen ensimmäinen asiaan kuuluva tiedosto kokonaan luettuna olisi ollut yhteensä 269 000 merkkiä. Vertailu on karkea: agentti voi lukea tiedostosta vain osan, ja kartan jälkeenkin se lukee kohdat, joita se muuttaa. Oikean mallin kanssa säästöä ei ole mitattu.

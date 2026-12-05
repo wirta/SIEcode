@@ -1,6 +1,6 @@
 //! Live, read-only source access for the local agent: listing, paged reads,
 //! structural outlines and text search. Outlines are lexical hints, not a compiler.
-use crate::{file_review, project_search};
+use crate::{code_parser, file_review, project_search};
 use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -254,7 +254,7 @@ pub fn search(
     let mut next = None;
     let wanted = query.to_lowercase();
     if mode != "semantic" || regex {
-        project_search::walk(project, cancel, &mut |name| {
+        project_search::walk(project, cancel, &mut |name, _| {
             if scope.is_some_and(|scope| !within(scope, &name)) {
                 return Ok(true);
             }
@@ -327,8 +327,24 @@ fn within(scope: &str, name: &str) -> bool {
 pub fn outline(path: &str, text: &str) -> (Vec<Symbol>, &'static str) {
     let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
     let lines = LineMap::new(text);
+    if code_parser::supports(path) {
+        let symbols = code_parser::parse(path, text)
+            .definitions
+            .iter()
+            .filter(|definition| !matches!(definition.kind, "field" | "variant"))
+            .map(|definition| {
+                lines.symbol(
+                    &definition.name,
+                    definition.kind,
+                    definition.depth,
+                    definition.start,
+                    definition.end,
+                )
+            })
+            .collect();
+        return (symbols, "Definitions as in the code map");
+    }
     match extension.to_ascii_lowercase().as_str() {
-        "py" => (python(text, &lines), "Python indentation outline"),
         "html" | "htm" => (html(text, &lines), "HTML tags with CSS and script outlines"),
         "css" | "scss" => {
             let mut symbols = Vec::new();
@@ -336,18 +352,9 @@ pub fn outline(path: &str, text: &str) -> (Vec<Symbol>, &'static str) {
             (symbols, "CSS brace outline")
         }
         "md" => (markdown(text, &lines), "Markdown headings"),
-        extension @ ("rs" | "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "cs" | "go" | "java"
-        | "c" | "cpp" | "h" | "hpp" | "sh" | "ps1") => {
+        "go" | "java" | "c" | "cpp" | "h" | "hpp" | "sh" | "ps1" => {
             let mut symbols = Vec::new();
-            lexical(
-                text,
-                0,
-                text.len(),
-                0,
-                extension == "rs",
-                &lines,
-                &mut symbols,
-            );
+            lexical(text, 0, text.len(), 0, &lines, &mut symbols);
             (symbols, "Lexical declaration hints")
         }
         _ => (Vec::new(), "No structural parser for this file type"),
@@ -395,51 +402,6 @@ impl LineMap {
     }
 }
 
-fn python(text: &str, lines: &LineMap) -> Vec<Symbol> {
-    static DECLARATION: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\s*(?:async\s+)?(def|class)\s+(\w+)").unwrap());
-    let mut symbols: Vec<Symbol> = Vec::new();
-    let mut open: Vec<(usize, usize)> = Vec::new();
-    let mut position = 0;
-    let mut content_end = 0;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() && !trimmed.starts_with('#') {
-            let indent = line.len() - line.trim_start().len();
-            // A closing bracket at column zero still belongs to the open signature.
-            if !trimmed.starts_with([')', ']', '}']) {
-                while let Some((_, symbol)) = open.pop_if(|(level, _)| *level >= indent) {
-                    symbols[symbol].end = content_end;
-                }
-            }
-            if let Some(found) = DECLARATION.captures(line) {
-                let kind = if &found[1] == "class" {
-                    "class"
-                } else {
-                    "function"
-                };
-                open.push((indent, symbols.len()));
-                symbols.push(lines.symbol(
-                    &found[2],
-                    kind,
-                    open.len() - 1,
-                    position + indent,
-                    text.len(),
-                ));
-            }
-            content_end = position + line.trim_end().len();
-        }
-        position += line.len();
-    }
-    for (_, symbol) in open {
-        symbols[symbol].end = content_end;
-    }
-    for symbol in &mut symbols {
-        symbol.end_line = lines.line(symbol.end.saturating_sub(1).max(symbol.start));
-    }
-    symbols
-}
-
 fn markdown(text: &str, lines: &LineMap) -> Vec<Symbol> {
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut position = 0;
@@ -469,7 +431,7 @@ fn markdown(text: &str, lines: &LineMap) -> Vec<Symbol> {
 }
 
 /// Hide comments and strings without moving any byte position.
-fn mask(text: &str, rust: bool) -> Vec<u8> {
+fn mask(text: &str) -> Vec<u8> {
     let source = text.as_bytes();
     let mut out = source.to_vec();
     let mut index = 0;
@@ -485,22 +447,7 @@ fn mask(text: &str, rust: bool) -> Vec<u8> {
             text[index + 2..]
                 .find("*/")
                 .map_or(source.len(), |end| index + 2 + end + 2)
-        } else if rest[0] == b'\'' && rust {
-            // Distinguish a character literal from a lifetime.
-            let mut chars = text[index + 1..].char_indices();
-            match chars.next() {
-                Some((_, '\\')) => text[index + 3..]
-                    .find('\'')
-                    .filter(|length| *length < 12)
-                    .map_or(index + 1, |length| index + 3 + length + 1),
-                Some((_, character))
-                    if text[index + 1 + character.len_utf8()..].starts_with('\'') =>
-                {
-                    index + 2 + character.len_utf8()
-                }
-                _ => index + 1,
-            }
-        } else if matches!(rest[0], b'"' | b'\'') || (rest[0] == b'`' && !rust) {
+        } else if matches!(rest[0], b'"' | b'\'' | b'`') {
             let quote = rest[0];
             let mut end = index + 1;
             while end < source.len() && source[end] != quote {
@@ -535,7 +482,6 @@ fn lexical(
     from: usize,
     to: usize,
     depth: usize,
-    rust: bool,
     lines: &LineMap,
     symbols: &mut Vec<Symbol>,
 ) {
@@ -551,7 +497,7 @@ fn lexical(
         "if", "for", "while", "switch", "catch", "with", "else", "try", "finally", "do", "return",
         "new", "match", "loop",
     ];
-    let masked = mask(&text[from..to], rust);
+    let masked = mask(&text[from..to]);
     let masked = std::str::from_utf8(&masked).expect("masked source is ASCII");
     let bytes = masked.as_bytes();
     let mut pairs = std::collections::HashMap::new();
@@ -579,8 +525,7 @@ fn lexical(
     for found in DECLARATION.captures_iter(masked) {
         let whole = found.get(0).expect("whole match");
         let name = (1..=3).find_map(|group| found.get(group)).expect("name");
-        // Rust locals would drown the outline; keep items and blocks.
-        if CONTROL.contains(&name.as_str()) || (rust && found.get(2).is_some()) {
+        if CONTROL.contains(&name.as_str()) {
             continue;
         }
         let mut end = None;
@@ -613,10 +558,6 @@ fn lexical(
             }
         }
         while parents.pop_if(|parent| *parent <= whole.start()).is_some() {}
-        // A bare call followed by a block inside Rust code is not a declaration.
-        if rust && found.get(3).is_some() {
-            continue;
-        }
         symbols.push(lines.symbol(
             &text[from + name.start()..from + name.end()],
             "declaration",
@@ -759,7 +700,7 @@ fn html(text: &str, lines: &LineMap) -> Vec<Symbol> {
             if tag == "style" {
                 css(text, position, end, stack.len(), lines, &mut symbols);
             } else {
-                lexical(text, position, end, stack.len(), false, lines, &mut symbols);
+                lexical(text, position, end, stack.len(), lines, &mut symbols);
             }
             position = end;
         }
@@ -800,7 +741,8 @@ mod tests {
             [
                 ("A".into(), 1, 6),
                 ("one".into(), 2, 3),
-                ("two".into(), 5, 6)
+                ("two".into(), 5, 6),
+                ("x".into(), 8, 8)
             ]
         );
         assert_eq!(
