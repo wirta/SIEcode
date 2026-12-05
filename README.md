@@ -244,7 +244,7 @@ took 0.2 s.
 ## Getting started
 
 **Download (Windows, 64-bit):** get `siecode-VERSION-windows-x64.zip` from the
-[latest release](https://github.com/wirta/SIEcode/releases/latest), unzip it anywhere and run
+[Releases page](https://github.com/wirta/SIEcode/releases), unzip it anywhere and run
 `siecode.exe`. It is a single program with nothing to install. The zip also holds the license
 and the licenses of the libraries built into it.
 
