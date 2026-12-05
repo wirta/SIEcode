@@ -71,6 +71,23 @@ Kartta puolitti hinnan ja työkalukutsut kummallakin mallilla, ja syötetokenit 
 
 Ensimmäisessä ajossa kysymykset, joissa ei ollut koodin nimeä (Stop-painike, mallin asetukset), alkoivat yleiskuvalla ja jatkuivat tekstihaulla. Siksi kartta sai `find`-kysymyksen. Sen jälkeen Sonnet vastasi asetuskysymykseen yhdellä kutsulla neljän sijaan ja Stop-kysymykseen neljällä seitsemän sijaan. Haiku käy Stop-polun yhä läpi noin kymmenellä kutsulla, koska se lukee pysäytyksen toteutuksen. Ajo tuotti myös kaksi korjausta: kartta hyväksyy nimen, jonka edessä on määrittelyn laji (`method a::B::c`), ja testien apufunktiot eivät enää näy testeinä.
 
+### Työn jatkaminen uudessa istunnossa
+
+`tests/claude_session_benchmark.py` jakaa kolme tehtävää kahteen istuntoon. Ensimmäisessä istunnossa käyttäjä antaa vaatimukset tai vikailmoituksen ja pyytää vain osan työstä. Toinen istunto saa pelkän jatkopyynnön, kuten "Make the fix we discussed last time". Tarvittava tieto on sanottu vain ensimmäisessä istunnossa, ei koodissa. Toisen istunnon ehdot: uusi istunto ilman SIECodea, uusi istunto SIECoden kartan ja keskusteluhistorian kanssa sekä ensimmäisen istunnon jatkaminen (`--resume`), jossa kaikki on yhä kontekstissa. Jokainen pari toimii omassa kopiossaan, ja tulos tarkistetaan piilotetulla testillä ja koko testisarjalla. Yksi ajo kustakin, luvut ovat toisen istunnon summia kolmesta tehtävästä.
+
+| Malli ja ehto | Ratkaistu | Työkalukutsut | Syötetokenit | Hinta | Aika |
+| --- | --- | --- | --- | --- | --- |
+| Haiku, uusi istunto | 0/3 | 32 | 353 000 | 0,026 $ | 82 s |
+| Haiku, uusi istunto ja SIECode | 3/3 | 22 | 270 000 | 0,020 $ | 74 s |
+| Haiku, jatkettu istunto | 3/3 | 14 | 311 000 | 0,027 $ | 78 s |
+| Sonnet, uusi istunto | 0/3 | 14 | 140 000 | 0,135 $ | 38 s |
+| Sonnet, uusi istunto ja SIECode | 3/3 | 22 | 187 000 | 0,189 $ | 57 s |
+| Sonnet, jatkettu istunto | 3/3 | 10 | 126 000 | 0,274 $ | 38 s |
+
+Ilman historiaa kaksi tehtävää kolmesta päättyi kysymykseen, mitä käyttäjä tarkoittaa, ja kolmannessa malli teki vain osan vaatimuksista. Haikun ratkaisu ei myöskään kääntynyt. SIECoden kanssa jokainen istunto aloitti kysymällä `history` ja luki tarvittavat viestit sanatarkasti (`message`), ja jokainen ratkaisi tehtävän. Hinta oli pienempi kuin jatketulla istunnolla, koska vanhaa keskustelua ei luettu kokonaan uudelleen. Tämä osoittaa, että uuden istunnon voi aloittaa ennen kuin pitkä konteksti heikentää laatua, ilman että aiempi työ katoaa.
+
+Historian ensimmäinen luku tämän projektin 48 Mt:n istuntotiedostosta kesti 0,7 s, ja sen jälkeen kysymys vei 0,2 s. Muistitietokanta kasvoi 5 Mt.
+
 ### Koodaustehtävät kartan kanssa ja ilman
 
 `tests/claude_coding_benchmark.py` antaa kuusi oikeaa tehtävää tuoreeseen kopioon tästä repositoriosta (commit `aba3e88`): funktion uudelleennimeäminen, takaisinkutsun tyypin muutos kaikkiin kutsujiin, kartan uusi operaatio, Python-parametri palvelimelle asti sekä kaksi vikaa oireen kuvauksesta, toinen Rustissa ja toinen Pythonissa. Agentti saa vain lukea ja muokata. Sen jälkeen kopioon lisätään piilotettu testi, ja Rust-tehtävissä ajetaan koko testisarja. Python-tehtävä hyväksytään, kun piilotettu testi menee läpi eikä prototyypin valmiiksi epäonnistuvien testien määrä (13) kasva. Yksi ajo kustakin.
