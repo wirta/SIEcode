@@ -14,7 +14,12 @@ const VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-2
 
 /// Sent to every client, and added to Claude Code's system prompt by SIECode: without it, Claude
 /// used Grep and Read even when the map was offered.
-pub const INSTRUCTIONS: &str = "This project has a SIECode map (the map tool of the siecode MCP server, mcp__siecode__map in Claude Code) that is current with the files on disk. Use it before Grep, Glob or Read: explain NAME for what a definition uses and what uses it, impact NAME before changing something, path FROM TO for how one part reaches another, overview to orient. Read only the line ranges the map points to. For words that are not names in the code, search first and then ask the map about the names you find.";
+pub const INSTRUCTIONS: &str = "This project has a SIECode map (the map tool of the siecode MCP \
+server, mcp__siecode__map in Claude Code) that is current with the files on disk. Use it before \
+Grep, Glob or Read. When the question names code, ask explain NAME for what it uses and what uses \
+it, impact NAME before changing it, or path FROM TO. When it describes behaviour in words, ask \
+find WORDS first. Use overview only for questions about the whole project. Then read only the \
+line ranges the map points to.";
 
 /// Answer requests until the input ends.
 pub fn serve(project: &Path, input: impl BufRead, mut output: impl Write) -> Result<(), String> {
@@ -62,7 +67,7 @@ fn answer(project: &Path, line: &str) -> Option<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "operation": {"type": "string", "enum": ["overview", "explain", "impact", "path"]},
+                    "operation": {"type": "string", "enum": ["find", "explain", "impact", "path", "overview"]},
                     "target": {"type": "string"},
                     "to": {"type": "string"},
                 },

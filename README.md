@@ -52,6 +52,7 @@ Voit lähettää uuden ohjeen agentin työskennellessä. Keskeytettyä tehtävä
 
 Kartta kattaa Rustin, C#:n, JavaScriptin, TypeScriptin ja Pythonin. Anna kysymys yhtenä lainattuna argumenttina komennolle `map`:
 
+- `find SANAT`: sanoista koodiin, esimerkiksi `find stop button`. Vastaus listaa määrittelyt, joiden nimessä tai kuvauksessa sanat ovat, ja rivit, joilla ne esiintyvät, kunkin ympäröivän funktion nimellä.
 - `overview` tai `overview KANSIO`: tiedostot, niiden tarkoitus ja riippuvuudet
 - `explain NIMI`: mitä määrittely tekee, mitä se käyttää ja mikä käyttää sitä
 - `impact NIMI`: mihin muutos vaikuttaa ja mitkä testit kattavat sen

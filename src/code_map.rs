@@ -165,7 +165,7 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
 }
 
 /// How an agent should use the map. Every agent that is offered the map gets this text.
-pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript and Python. operation=overview: files, what they are for and which files they use (target: folder or file, optional). explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
+pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript and Python. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions and the functions whose source mentions them. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
 
 /// Answer one question about the project as it is on disk now.
 pub fn query(
@@ -186,9 +186,11 @@ pub fn query(
         "explain" => map.about(target, Map::explain)?,
         "impact" => map.about(target, Map::impact)?,
         "path" => map.connection(target, to.trim())?,
+        "find" if target.is_empty() => return Err("find needs words to look for".into()),
+        "find" => map.words(target)?,
         _ => {
             return Err(format!(
-                "Unknown map operation: {operation}. Use overview, explain, impact or path."
+                "Unknown map operation: {operation}. Use find, overview, explain, impact or path."
             ));
         }
     };
@@ -211,9 +213,15 @@ pub fn query(
 pub fn command(project: &Path, text: &str) -> Result<String, String> {
     let mut words = text.split_whitespace();
     let operation = words.next().unwrap_or("overview");
-    let target = words.next().unwrap_or_default();
-    let to = words.next().unwrap_or_default();
-    query(project, operation, target, to, &AtomicBool::new(false))
+    let cancel = AtomicBool::new(false);
+    if operation == "path" {
+        let target = words.next().unwrap_or_default();
+        let to = words.next().unwrap_or_default();
+        return query(project, operation, target, to, &cancel);
+    }
+    // Every other question has one target, which may be several words.
+    let target: Vec<&str> = words.collect();
+    query(project, operation, &target.join(" "), "", &cancel)
 }
 
 #[derive(Clone, Debug)]
@@ -1024,6 +1032,11 @@ impl<'a> Map<'a> {
 
     /// Definitions that a question's target names.
     fn find(&self, target: &str) -> Result<Vec<Symbol>, String> {
+        // Agents copy names from answers, kind and all: "method a::B::c".
+        let target = match target.split_once(' ') {
+            Some((kind, rest)) if KINDS.contains(&kind) => rest.trim(),
+            _ => target,
+        };
         if let Some((path, line)) = target.rsplit_once(':')
             && let Ok(line) = line.parse::<usize>()
         {
@@ -1091,6 +1104,111 @@ impl<'a> Map<'a> {
                 symbol.place()
             );
         }
+        Ok(text)
+    }
+
+    /// From words to code: definitions named or documented with them, and the definitions
+    /// whose source mentions them.
+    fn words(&self, text: &str) -> Result<String, String> {
+        let words: Vec<String> = text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|word| word.len() > 1)
+            .map(str::to_lowercase)
+            .take(8)
+            .collect();
+        if words.is_empty() {
+            return Err("find needs words to look for".into());
+        }
+        let mut ranked: HashMap<i64, (usize, Symbol)> = HashMap::new();
+        for word in &words {
+            let found = self.symbols(
+                "NOT s.test AND s.kind NOT IN ('impl', 'field') AND
+                 (instr(lower(s.name), ?1) > 0 OR instr(lower(s.doc), ?1) > 0)",
+                [word],
+            )?;
+            for symbol in found {
+                let name = symbol.name.to_lowercase();
+                let score = if name == *word {
+                    4
+                } else if name.contains(word.as_str()) {
+                    2
+                } else {
+                    1
+                };
+                ranked.entry(symbol.id).or_insert((0, symbol)).0 += score;
+            }
+        }
+        let mut ranked: Vec<_> = ranked.into_values().collect();
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.path.cmp(&b.1.path)));
+        let mut text = String::new();
+        if !ranked.is_empty() {
+            let _ = writeln!(text, "Definitions ({}):", ranked.len());
+            for (_, symbol) in ranked.iter().take(15) {
+                let _ = write!(
+                    text,
+                    "  {} {}  {}",
+                    symbol.kind,
+                    symbol.label(),
+                    symbol.place()
+                );
+                if !symbol.doc.is_empty() {
+                    let doc: String = symbol.doc.chars().take(100).collect();
+                    let _ = write!(text, "  // {doc}");
+                }
+                text.push('\n');
+            }
+            more(&mut text, ranked.len(), 15);
+        }
+        // Where the words are written: lines with more of the words first, by the definition
+        // around each line, and outside tests.
+        let mut places = Vec::new();
+        let files = project_search::best_files(self.db, &words.join(" "), 40)?;
+        for (rank, (file, path, body)) in files.iter().enumerate() {
+            if self.test_files.contains(file) {
+                continue;
+            }
+            let symbols = self.symbols(
+                "s.file = ?1 AND s.kind NOT IN ('impl', 'field', 'variant', 'const')",
+                [file],
+            )?;
+            for (index, line) in body.lines().enumerate() {
+                let lower = line.to_lowercase();
+                let matched = words
+                    .iter()
+                    .filter(|word| lower.contains(word.as_str()))
+                    .count();
+                if matched == 0 {
+                    continue;
+                }
+                let number = index + 1;
+                let around = symbols
+                    .iter()
+                    .filter(|symbol| symbol.line <= number && number <= symbol.end_line)
+                    .min_by_key(|symbol| symbol.end_line - symbol.line);
+                if around.is_some_and(|symbol| symbol.test) {
+                    continue;
+                }
+                let around =
+                    around.map_or_else(String::new, |symbol| format!("in {}: ", symbol.label()));
+                let line: String = line.trim().chars().take(110).collect();
+                places.push((matched, rank, format!("  {path}:{number}  {around}{line}")));
+            }
+        }
+        places.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        if !places.is_empty() {
+            let _ = writeln!(text, "\nWritten in ({}):", places.len());
+            for (_, _, place) in places.iter().take(25) {
+                let _ = writeln!(text, "{place}");
+            }
+            more(&mut text, places.len(), 25);
+        }
+        if text.is_empty() {
+            return Ok(format!(
+                "Nothing in the project mentions {}.",
+                words.join(" or ")
+            ));
+        }
+        text.push_str("\nAsk explain or impact about a name above, then read only its lines.");
         Ok(text)
     }
 
@@ -1608,6 +1726,26 @@ const SAME: &[&str] = &[
     "ConfigureAwait",
 ];
 
+/// The kinds of definition that answers name before a definition.
+const KINDS: &[&str] = &[
+    "class",
+    "const",
+    "enum",
+    "field",
+    "fn",
+    "impl",
+    "interface",
+    "macro",
+    "method",
+    "mod",
+    "record",
+    "struct",
+    "trait",
+    "type",
+    "union",
+    "variant",
+];
+
 /// Methods that libraries have on many types. On an unknown value they are almost never ours.
 const COMMON: &[&str] = &[
     "add",
@@ -1867,6 +2005,19 @@ mod tests {
         );
         let answer = ask(&root, "explain Store");
         assert!(answer.contains("main  src/main.rs:4"), "{answer}");
+        let answer = ask(&root, "explain method store::Store::save");
+        assert!(answer.starts_with("method store::Store::save"), "{answer}");
+        let answer = ask(&root, "find keeps");
+        assert!(
+            answer.contains("src/store.rs:1  //! Keeps things."),
+            "{answer}"
+        );
+        let answer = ask(&root, "find write");
+        assert!(
+            answer.contains("method store::Log::write  src/store.rs:8"),
+            "{answer}"
+        );
+        assert!(answer.contains("in store::Store::save:"), "{answer}");
         let answer = ask(&root, "path main Log::write");
         assert!(answer.contains("→ store::Log::write"), "{answer}");
         assert!(!answer.contains("possibly"), "{answer}");

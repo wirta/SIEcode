@@ -177,7 +177,8 @@ pub fn rebuild(project: &Path, cancel: &AtomicBool) -> Result<String, String> {
     Ok(format!("Indexed {} source files.", index.files))
 }
 
-pub fn search(project: &Path, query: &str, cancel: &AtomicBool) -> Result<String, String> {
+/// The words of a query as a full-text match for any of them.
+fn match_any(query: &str) -> Result<String, String> {
     let terms = query
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|text| !text.is_empty())
@@ -188,6 +189,33 @@ pub fn search(project: &Path, query: &str, cancel: &AtomicBool) -> Result<String
     if terms.is_empty() || query.len() > 256 {
         return Err("Use a source query of 1–256 bytes".into());
     }
+    Ok(terms)
+}
+
+/// The indexed files that best match any of the words, with their text.
+pub fn best_files(
+    db: &Connection,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<(i64, String, String)>, String> {
+    let terms = match_any(query)?;
+    db.prepare_cached(
+        "SELECT f.id, f.path, source_text.body
+         FROM source_text JOIN source_files f ON f.id = source_text.rowid
+         WHERE source_text MATCH ?1 ORDER BY bm25(source_text) LIMIT ?2",
+    )
+    .and_then(|mut statement| {
+        statement
+            .query_map(params![terms, limit], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect()
+    })
+    .map_err(error)
+}
+
+pub fn search(project: &Path, query: &str, cancel: &AtomicBool) -> Result<String, String> {
+    let terms = match_any(query)?;
     let db = sync(project, cancel)?.db;
     let mut statement = db
         .prepare(

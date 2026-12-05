@@ -54,6 +54,23 @@ Intel Core i5-8250U, Windows 11 Home 10.0.26300, release-käännös 5.12.2026. A
 
 Kymmenen kysymystä SIECodesta, esimerkiksi mitä Stop-painikkeesta tapahtuu ja miten viesti päätyy mallille. Kartan vastaukset olivat yhteensä 14 000 merkkiä, kun mukaan lasketaan väärin arvattujen nimien vastaukset. Kunkin kysymyksen ensimmäinen asiaan kuuluva tiedosto kokonaan luettuna olisi ollut yhteensä 269 000 merkkiä. Vertailu on karkea: agentti voi lukea tiedostosta vain osan, ja kartan jälkeenkin se lukee kohdat, joita se muuttaa. Oikean mallin kanssa säästöä ei ole mitattu.
 
+### Pienemmät mallit kartan kanssa ja ilman
+
+`tests/claude_benchmark.py` kysyy kahdeksan kysymystä SIECoden lähdekoodista sellaisena kuin se oli commitissa `fcdb62f`. Jokaisen vastauksen oikeat nimet ja rivit on tarkistettu lähdekoodista. Ehdot: pelkät Read, Glob ja Grep (*ilman*), kartta MCP-työkaluna (*tarjottu*) ja kartta sekä SIECoden järjestelmäkehotteeseen lisäämä ohje (*kartta*). Claude Code 2.1.334, yksi ajo kustakin kysymyksestä, summat kahdeksasta kysymyksestä.
+
+| Malli ja ehto | Oikein | Työkalukutsut | Työkalujen tulos, merkkiä | Syötetokenit | Hinta | Aika |
+| --- | --- | --- | --- | --- | --- | --- |
+| Haiku, ilman | 100 % | 53 | 144 000 | 432 000 | 0,027 $ | 113 s |
+| Haiku, tarjottu | 100 % | 31 | 64 000 | 243 000 | 0,015 $ | 76 s |
+| Haiku, kartta ja `find` | 100 % | 27 | 36 000 | 256 000 | 0,013 $ | 72 s |
+| Sonnet, ilman | 81 % | 28 | 77 000 | 230 000 | 0,273 $ | 89 s |
+| Sonnet, tarjottu | 100 % | 17 | 24 000 | 153 000 | 0,164 $ | 66 s |
+| Sonnet, kartta ja `find` | 100 % | 15 | 20 000 | 135 000 | 0,141 $ | 58 s |
+
+Kartta puolitti hinnan ja työkalukutsut kummallakin mallilla, ja syötetokenit vähenivät noin 40 %. Sonnet ilman karttaa antoi kahdessa kysymyksessä rivinumerot ilman funktioiden nimiä. Ne eivät olleet vääriä, mutta tarkistus vaatii nimet. Pienemmillä malleilla tarjottu kartta riitti: ne käyttivät sitä ilman järjestelmäkehotteen ohjetta.
+
+Ensimmäisessä ajossa kysymykset, joissa ei ollut koodin nimeä (Stop-painike, mallin asetukset), alkoivat yleiskuvalla ja jatkuivat tekstihaulla. Siksi kartta sai `find`-kysymyksen. Sen jälkeen Sonnet vastasi asetuskysymykseen yhdellä kutsulla neljän sijaan ja Stop-kysymykseen neljällä seitsemän sijaan. Haiku käy Stop-polun yhä läpi noin kymmenellä kutsulla, koska se lukee pysäytyksen toteutuksen. Ajo tuotti myös kaksi korjausta: kartta hyväksyy nimen, jonka edessä on määrittelyn laji (`method a::B::c`), ja testien apufunktiot eivät enää näy testeinä.
+
 ### Claude Code kartan kanssa ja ilman
 
 Claude Code 2.1.334, suunnittelutila, työkaluina Read, Glob ja Grep sekä kartta MCP:n kautta. Yksi ajo kustakin, joten tulokset ovat suuntaa antavia.

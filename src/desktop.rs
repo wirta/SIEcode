@@ -1183,7 +1183,6 @@ fn report(project: &Path, emit: &dyn Fn(Event), progress: Progress<'_>) {
     });
 }
 
-/// Block the worker until the user answers, steers or stops the task, or time runs out.
 /// The new position of a dragged edge, or an inner `None` to restore the usual width.
 fn panel_edge(ui: &mut egui::Ui, screen: Rect, x: f32, id: &str) -> Option<Option<f32>> {
     // The chat's scroll bar ends where the strip begins.
@@ -1208,6 +1207,7 @@ fn panel_edge(ui: &mut egui::Ui, screen: Rect, x: f32, id: &str) -> Option<Optio
     moved.map(|at| Some(at.x))
 }
 
+/// Block the worker until the user answers, steers or stops the task, or time runs out.
 fn request_approval(
     control: &Control,
     emit: &dyn Fn(Event),

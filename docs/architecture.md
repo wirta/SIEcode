@@ -41,6 +41,6 @@ Jäsennin on oma, eikä se käytä kääntäjää tai ulkoista kirjastoa. Kielet
 
 Yhteys on varma, kun nimi tai arvon tyyppi johtaa määrittelyyn. Jos arvon tyyppiä ei tunneta, harvinainen nimi antaa mahdollisen yhteyden. Yleiset nimet, kuten `get`, jätetään silloin pois. C#:n ylikuormitukset käsitellään yhtenä, koska argumenttien tyyppejä ei päätellä.
 
-Kartan kuvaus agentille on vakiossa `code_map::DESCRIPTION`. Paikallisagentti ja MCP-palvelin käyttävät samaa kuvausta. `Agent::attach_map` liittää palvelimen Claude Coden ja Codexin käynnistyksiin.
+Sanoista koodiin vievä `find` käyttää indeksin tekstihakua (`project_search::best_files`) ja nimeää jokaisen osuman ympäröivän määrittelyn. Kartan kuvaus agentille on vakiossa `code_map::DESCRIPTION`. Paikallisagentti ja MCP-palvelin käyttävät samaa kuvausta. `Agent::attach_map` liittää palvelimen Claude Coden ja Codexin käynnistyksiin.
 
 Päivitä yllä oleva omistajuustaulukko oikeilla poluilla sitä mukaa, kun vastuut siirtyvät Rustiin. Pidä esityksen, tallennuksen ja agentin riippuvuudet yksisuuntaisina. Tee siirrettävän toiminnon virhe- ja keskeytyspolku näkyväksi kutsujalle.
