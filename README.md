@@ -2,13 +2,15 @@
 
 **Your coding agent forgets. SIECode remembers.**
 
-SIECode is a native, lightweight workspace for AI coding agents: Claude Code, Codex and local
-models. It keeps a machine-readable map of your project and a searchable record of every earlier
-agent conversation, and hands agents small, exact answers instead of making them reread code
-and guess what happened before.
+SIECode is a **semantic engine for AI coding agents**: Claude Code, Codex and local models. It
+understands your project the way a developer does—what each piece of code is, what it uses, what
+uses it, what a change would break and which tests reach it—and keeps that knowledge current
+on every question. It also remembers every earlier agent session, in every agent.
 
-The aim is practically unlimited context with fewer tokens: an agent that can start a fresh
-session at any time and still know your project and what was decided in it.
+Agents ask SIECode instead of rereading the code base and guessing what happened before. They
+get small, exact answers with file and line, so they need fewer tokens, make fewer mistakes, and
+can start a fresh session at any time without losing the thread. Less context also means a
+local model needs less memory, so a larger model fits on the same GPU.
 
 > **Status: early development.** SIECode works and is measured on Windows today. Windows, Linux
 > and macOS are all targets. See [Platforms](#platforms).
@@ -20,6 +22,29 @@ session at any time and still know your project and what was decided in it.
 Measured on SIECode's own source, each answer checked against the code and each change by a
 hidden test. Early figures, mostly one run per task: see [the details](#early-benchmark-results).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/answers-dark.svg">
+  <img alt="Questions answered correctly: Claude Sonnet 81% to 100%, GPT-6.1-Sol 86% to 96%, GPT-6-Luna 62% to 96%, a local Qwen3.6 35B 63% to 96%" src="docs/images/answers-light.svg" width="820">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sessions-dark.svg">
+  <img alt="A fresh session finishes earlier work: 0 of 3 without SIECode for every model; with it 3/3 for Claude Haiku, Claude Sonnet and GPT-6.1-Sol, 2/3 for GPT-6-Luna and the local model" src="docs/images/sessions-light.svg" width="820">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/context-dark.svg">
+  <img alt="Largest context the local model needed: answering a question 13k to 18k tokens, changing the code 68k to 34k, continuing earlier work 105k to 37k" src="docs/images/context-light.svg" width="820">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/calls-dark.svg">
+  <img alt="Tool calls Claude needed for 8 questions: Haiku 53 to 27, Sonnet 28 to 15" src="docs/images/calls-light.svg" width="820">
+</picture>
+
+<details>
+<summary>The same results as a table</summary>
+
 | | Without SIECode | With SIECode |
 | --- | --- | --- |
 | A fresh Claude session continues earlier work (Haiku and Sonnet) | 0/3 | **3/3**, cheaper than resuming the old session |
@@ -29,25 +54,39 @@ hidden test. Early figures, mostly one run per task: see [the details](#early-be
 | A local model on one RTX 3080 Ti, questions | 63% correct, 87 calls (Claude Code) | **96%** correct, 33 calls (SIECode's agent) |
 | The same local model, code changes | 3/6 (Claude Code) | **5/6** (SIECode's agent) |
 | The same local model continues earlier work | 0/3 (Claude Code) | **2/3** |
+| Largest context the local model needed for a task | 105,000 tokens | **37,000 tokens** |
+
+</details>
 
 ## Why it is different
 
+- **It understands code, not just text.** Search tools find where a word appears. SIECode knows
+  what the code means: each definition, what it calls and uses, what calls and uses it, which
+  tests reach it, and how one piece of code leads to another. An agent asks "what does a change
+  to `walk` affect?" and gets every caller, the tests and the files, in one answer.
+- **Knowledge that cannot go stale.** SIECode rereads every changed file before it answers, so
+  there is no index to rebuild and no outdated answer, whoever changed the code. Its own parser
+  needs no compiler or language server, and it found 97.5% of the calls the Rust compiler sees.
+- **Evidence, not guesses.** The engine itself uses no AI model. Every answer points to file and
+  line, and **certain** connections (the name or type leads to the definition) are kept apart from
+  **possible** ones. The same question gets the same answer every time.
 - **Start fresh instead of fighting a full context.** Long sessions degrade and compaction loses
   details. With SIECode a brand-new session picks up where the last one stopped: Claude went from
   0/3 to 3/3 and paid less than resuming the old session, Codex from 0/3 to 3/3.
 - **One memory for every agent.** Claude Code, Codex and SIECode's own agent share one searchable
   history of every session in the project, including the parts compaction removed. Work started
   in one agent can be continued in another.
-- **A map that cannot go stale.** SIECode rereads every changed file before it answers, so there is
-  no index to rebuild and no outdated answer. Its own parser needs no compiler or language server,
-  and it found 97.5% of the calls the Rust compiler sees.
-- **Small and local models do real work.** The answers are short and exact, so a small model does
-  not need to read whole files. A local model on one consumer GPU answered 96% of the questions
-  with SIECode's agent, against 63% in Claude Code; GPT-6-Luna in Codex went from 62% to 96%.
-- **Evidence, not guesses.** The engine uses no AI model. Every answer points to file and line, and
-  certain and possible connections are kept apart, so the same question gets the same answer.
+- **Larger local models on the same GPU.** The memory a model needs grows with its context. With
+  SIECode the local model's largest task needed 37,000 tokens of context instead of 105,000, so
+  the context can be set three times smaller. On a 12 GB RTX 3080 Ti that freed 1.2 GB for the
+  model's own weights and made it 7% faster; for a typical dense model it frees about 9 GB, room
+  for a model one size larger. [How this was measured](#bigger-local-models-on-the-same-gpu).
+- **Small models do real work.** The answers are short and exact, so a small model does not need
+  to read whole files: a local model on one consumer GPU answered 96% of the questions with
+  SIECode's agent, against 63% in Claude Code, and GPT-6-Luna in Codex went from 62% to 96%.
 - **Native and light.** One Rust binary with SQLite built in. It mapped its own 19,000 lines in
-  1.5 s with 15.5 MiB of memory, and nothing leaves your machine except what your agent sends.
+  1.5 s with 15.5 MiB of memory. Nothing leaves your machine except what your agent sends to its
+  own provider.
 
 ## What it does
 
@@ -168,6 +207,26 @@ took it from 3/6 to 5/6. Small models miscount indentation and repeat failing ca
 now applies an edit that is off only in indentation and stops a call that keeps failing. They
 also search text before they ask the map, so a search for a code name now includes the map's list
 of everything that uses it; that took the questions from 86% with 55 calls to 96% with 33.
+
+### Bigger local models on the same GPU
+
+A local model keeps its whole context in memory, next to its weights, and that memory is reserved
+for the largest context the server allows. Without SIECode the agent read files to learn the
+code, and the largest task filled 105,000 tokens. With SIECode no task in any run went past
+37,000 tokens: the map's answers replace most of the reading.
+
+So the context can be set to 48,000 tokens instead of the 178,000 used in these runs. Measured
+with the same model (Qwen3.6-35B-A3B, 4-bit) on the 12 GB RTX 3080 Ti, llama-server then reserved
+0.9 GB less for the context and 0.3 GB less for its work buffers. It used the 1.2 GB for three
+more layers of the model's weights on the GPU, and answered 7% faster (35 instead of 33 tokens
+per second) and read the prompt 10–19% faster.
+
+This model uses an efficient attention design that keeps its context small, so the gain is
+modest here. A dense model with ordinary attention, such as a 32B model with 64 layers and 8
+key-value heads, needs about 136 KB per token with an 8-bit cache: 13.6 GiB for 105,000 tokens
+and 4.9 GiB for 37,000 (calculated, not measured). The difference, about 9 GB, holds the weights
+of a model one size larger, or lets the whole model fit on the GPU instead of spilling to slower
+system memory.
 
 **Map accuracy.** Compared with the Rust compiler's own call graph of SIECode, the map found
 97.5% of 1,671 calls as certain connections; 5 of its connections were wrong.

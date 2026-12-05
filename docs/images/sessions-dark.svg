@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="382" viewBox="0 0 820 382" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" role="img">
+<title>A fresh session finishes work an earlier session started</title>
+<rect width="820" height="382" rx="8" fill="#191919"/>
+<text x="20" y="30" font-size="17" font-weight="600" fill="#efefef">A fresh session finishes work an earlier session started</text>
+<text x="20" y="51" font-size="12.5" fill="#9c9c9c">3 tasks each, checked by hidden tests; without SIECode the new session starts blind</text>
+<rect x="20" y="66" width="12" height="12" rx="3" fill="#e76624"/>
+<text x="38" y="76.5" font-size="12.5" fill="#efefef">Without SIECode</text>
+<rect x="170" y="66" width="12" height="12" rx="3" fill="#338ced"/>
+<text x="188" y="76.5" font-size="12.5" fill="#efefef">With SIECode</text>
+<line x1="290.0" y1="86" x2="290.0" y2="370" stroke="#333333" stroke-width="1"/>
+<line x1="405.0" y1="86" x2="405.0" y2="370" stroke="#333333" stroke-width="1"/>
+<line x1="520.0" y1="86" x2="520.0" y2="370" stroke="#333333" stroke-width="1"/>
+<line x1="635.0" y1="86" x2="635.0" y2="370" stroke="#333333" stroke-width="1"/>
+<line x1="750.0" y1="86" x2="750.0" y2="370" stroke="#333333" stroke-width="1"/>
+<text x="278" y="115" font-size="13" text-anchor="end" fill="#efefef">Claude Haiku</text>
+<rect x="290" y="92" width="3.0" height="18" fill="#e76624"/>
+<text x="299.0" y="106" font-size="12.5" fill="#efefef">0/3</text>
+<path d="M290,112 h456.0 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-456.0 z" fill="#338ced"/>
+<text x="756.0" y="126" font-size="12.5" font-weight="600" fill="#efefef">3/3</text>
+<text x="278" y="171" font-size="13" text-anchor="end" fill="#efefef">Claude Sonnet</text>
+<rect x="290" y="148" width="3.0" height="18" fill="#e76624"/>
+<text x="299.0" y="162" font-size="12.5" fill="#efefef">0/3</text>
+<path d="M290,168 h456.0 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-456.0 z" fill="#338ced"/>
+<text x="756.0" y="182" font-size="12.5" font-weight="600" fill="#efefef">3/3</text>
+<text x="278" y="227" font-size="13" text-anchor="end" fill="#efefef">GPT-6.1-Sol (Codex)</text>
+<rect x="290" y="204" width="3.0" height="18" fill="#e76624"/>
+<text x="299.0" y="218" font-size="12.5" fill="#efefef">0/3</text>
+<path d="M290,224 h456.0 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-456.0 z" fill="#338ced"/>
+<text x="756.0" y="238" font-size="12.5" font-weight="600" fill="#efefef">3/3</text>
+<text x="278" y="283" font-size="13" text-anchor="end" fill="#efefef">GPT-6-Luna (Codex)</text>
+<rect x="290" y="260" width="3.0" height="18" fill="#e76624"/>
+<text x="299.0" y="274" font-size="12.5" fill="#efefef">0/3</text>
+<path d="M290,280 h302.7 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-302.7 z" fill="#338ced"/>
+<text x="602.7" y="294" font-size="12.5" font-weight="600" fill="#efefef">2/3</text>
+<text x="278" y="339" font-size="13" text-anchor="end" fill="#efefef">Local Qwen3.6 35B</text>
+<rect x="290" y="316" width="3.0" height="18" fill="#e76624"/>
+<text x="299.0" y="330" font-size="12.5" fill="#efefef">0/3</text>
+<path d="M290,336 h302.7 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-302.7 z" fill="#338ced"/>
+<text x="602.7" y="350" font-size="12.5" font-weight="600" fill="#efefef">2/3</text>
+</svg>

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="214" viewBox="0 0 820 214" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" role="img">
+<title>Tool calls Claude needed for the same 8 questions</title>
+<rect width="820" height="214" rx="8" fill="#ffffff"/>
+<text x="20" y="30" font-size="17" font-weight="600" fill="#191919">Tool calls Claude needed for the same 8 questions</text>
+<text x="20" y="51" font-size="12.5" fill="#666666">Fewer calls means less reading, fewer tokens and a lower bill: the cost fell by half</text>
+<rect x="20" y="66" width="12" height="12" rx="3" fill="#f47230"/>
+<text x="38" y="76.5" font-size="12.5" fill="#191919">Without SIECode</text>
+<rect x="170" y="66" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="188" y="76.5" font-size="12.5" fill="#191919">With SIECode</text>
+<line x1="290.0" y1="86" x2="290.0" y2="202" stroke="#e6e6e6" stroke-width="1"/>
+<line x1="405.0" y1="86" x2="405.0" y2="202" stroke="#e6e6e6" stroke-width="1"/>
+<line x1="520.0" y1="86" x2="520.0" y2="202" stroke="#e6e6e6" stroke-width="1"/>
+<line x1="635.0" y1="86" x2="635.0" y2="202" stroke="#e6e6e6" stroke-width="1"/>
+<line x1="750.0" y1="86" x2="750.0" y2="202" stroke="#e6e6e6" stroke-width="1"/>
+<text x="278" y="115" font-size="13" text-anchor="end" fill="#191919">Claude Haiku</text>
+<path d="M290,92 h402.3 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-402.3 z" fill="#f47230"/>
+<text x="702.3" y="106" font-size="12.5" fill="#191919">53</text>
+<path d="M290,112 h203.0 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-203.0 z" fill="#257de0"/>
+<text x="503.0" y="126" font-size="12.5" font-weight="600" fill="#191919">27</text>
+<text x="278" y="171" font-size="13" text-anchor="end" fill="#191919">Claude Sonnet</text>
+<path d="M290,148 h210.7 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-210.7 z" fill="#f47230"/>
+<text x="510.7" y="162" font-size="12.5" fill="#191919">28</text>
+<path d="M290,168 h111.0 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-111.0 z" fill="#257de0"/>
+<text x="411.0" y="182" font-size="12.5" font-weight="600" fill="#191919">15</text>
+</svg>

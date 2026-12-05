@@ -104,6 +104,27 @@ The map and history help the local model in Claude Code too: questions answered 
 
 No condition solved the `database` question: it asks for 17 functions, and the model listed three of them. It searched the text for `memory::database`, and most calls are written without the module path. Since the text search adds the map's direct users of a code name, the question took one call instead of six and the model listed 12 of 17. It left out the six functions inside `memory.rs` itself, reading the question as calls from other modules. All eight questions went from 86% to 96% correct, with 33 tool calls instead of 55 (one run). Without the loop guard, one two-session task in the first run went on for 37 minutes and 193 calls, because the broken `history_get` failed 40 times. In the second run the guard stopped two runs: one read the same file eight times, the other tried the same failing edit five times.
 
+### Context size and memory for a local model
+
+The largest context of any model call, from the local agent's run logs (`context N tokens`), over every run in the table above:
+
+| Task | Without the map | With the map, largest of all runs |
+| --- | --- | --- |
+| Questions | 13,000 tokens | 18,000 tokens |
+| Coding | 68,000 tokens | 34,000 tokens |
+| Two-session tasks | 105,000 tokens | 37,000 tokens |
+
+Questions are short either way, and the map's answers made them a little longer. In the longer tasks the map replaced most of the file reading.
+
+llama-server reserves memory for the largest context it allows. The same model and arguments as `local_model::start_server`, with the user's settings (`--fit on`, 8-bit keys, `turbo3` values), started once with 178,072 tokens of context and once with 49,152, each followed by the same 7,800-token prompt and a 300-token answer; two runs each, 5 December 2026, RTX 3080 Ti 12 GB:
+
+| Context | GPU context buffer | GPU work buffers | Expert layers left in system memory | Reading the prompt | Answering |
+| --- | --- | --- | --- | --- | --- |
+| 178,072 tokens | 1,327 MiB | 723 MiB | 27 of 41 | 702–752 tokens/s | 31.9–32.9 tokens/s |
+| 49,152 tokens | 411 MiB | 451 MiB | 24 of 41 | 824–834 tokens/s | 34.0–35.5 tokens/s |
+
+`--fit` filled the freed 1.2 GiB with three more layers of the model's experts. Qwen3.6-35B-A3B keeps full attention in only some of its layers, so its context is small for its size. For a dense model with ordinary attention the context is much larger: 64 layers with 8 key-value heads of 128 dimensions and an 8-bit cache (34 bytes per 32 values) take 136 KiB per token, 13.6 GiB for 105,000 tokens and 4.9 GiB for 37,000. That is calculated, not measured.
+
 ### Codex
 
 The same three benchmarks in Codex (codex-cli 0.167.1) with GPT-6-Luna, OpenAI's small fast model, and GPT-6.1-Sol, the model the user works with. A model named `gpt-...` runs through `tests/codex_agent.py`: the same prompts and checks, except that Codex reads files with shell commands, so it is told not to build, run or test instead of having no commands. Questions run read-only, code changes in a sandbox that can write the copy. Codex memories are off for these runs. The map is attached as SIECode attaches it (`Agent::attach_map`), with the instruction as `developer_instructions`. 5 December 2026, one run each, two at a time. Codex runs on the ChatGPT plan's allowance, so there is no cost per run.
