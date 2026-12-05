@@ -243,10 +243,18 @@ took 0.2 s.
 
 ## Getting started
 
-You need the Rust toolchain and a C compiler for the bundled SQLite (see
-[development notes](docs/development.md)). Git is used to show changes. Install and sign in to
-Codex or Claude Code with their own command-line tools. On Windows SIECode finds their `.exe` on
-PATH; you can instead set an absolute path in `SIECODE_CODEX` or `SIECODE_CLAUDE`.
+**Download (Windows, 64-bit):** get `siecode-VERSION-windows-x64.zip` from the
+[latest release](https://github.com/wirta/SIEcode/releases/latest), unzip it anywhere and run
+`siecode.exe`. It is a single program with nothing to install. The zip also holds the license
+and the licenses of the libraries built into it.
+
+Git is used to show changes. Install and sign in to Codex or Claude Code with their own
+command-line tools. On Windows SIECode finds their `.exe` on PATH; you can instead set an
+absolute path in `SIECODE_CODEX` or `SIECODE_CLAUDE`. In the commands below, `siecode` means the
+downloaded `siecode.exe`, or `target/release/siecode.exe` when you build it yourself.
+
+**Build it yourself:** you need the Rust toolchain and a C compiler for the bundled SQLite (see
+[development notes](docs/development.md)).
 
 ```powershell
 cargo build --release --locked
