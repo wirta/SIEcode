@@ -46,8 +46,14 @@ pub enum Level {
 }
 
 pub struct Activity {
+    /// Unique while SIECode runs.
+    pub id: u64,
     pub glyph: &'static str,
     pub text: String,
+    /// What the row shows when opened: a call's arguments or a request's details.
+    pub detail: String,
+    /// The agent's id for the tool call on this line, which its result names.
+    pub call: String,
     pub time: String,
     pub level: Level,
 }
@@ -59,7 +65,10 @@ pub struct Inspector {
     activity_open: bool,
     /// The process whose output is shown instead of everything.
     process: Option<u64>,
-    open: HashSet<String>,
+    /// Activity rows opened to show their content.
+    expanded: HashSet<u64>,
+    /// The file whose difference fills the window.
+    review: Option<String>,
 }
 
 impl Workspace {
@@ -147,20 +156,12 @@ impl Workspace {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 for change in &self.changes {
                     ui.push_id(&change.path, |ui| {
-                        if let Some(choice) = change_row(ui, change, idle) {
+                        let (choice, open) = change_row(ui, change, idle);
+                        if let Some(choice) = choice {
                             decision = Some((vec![change.path.clone()], choice));
                         }
-                        let open = self.inspector.open.contains(&change.path);
-                        if review_toggle(ui, open) {
-                            if open {
-                                self.inspector.open.remove(&change.path);
-                            } else {
-                                self.inspector.open.insert(change.path.clone());
-                            }
-                        }
-                        if open {
-                            ui.add_space(10.0);
-                            diff(ui, &change.diff);
+                        if open || review_link(ui) {
+                            self.inspector.review = Some(change.path.clone());
                         }
                         ui.add_space(12.0);
                         let size = vec2(ui.available_width(), theme::LINE);
@@ -171,16 +172,93 @@ impl Workspace {
             },
         );
         if let Some((paths, choice)) = decision {
-            if choice == Decision::Revert {
-                self.confirm = Some(paths);
-            } else {
-                self.decide(ui.ctx(), paths, choice);
-            }
+            self.choose(ui.ctx(), paths, choice);
         }
     }
 
-    fn activity_list(&self, ui: &mut Ui, rect: Rect) {
+    /// A revert is confirmed first; an approval is carried out at once.
+    fn choose(&mut self, ctx: &egui::Context, paths: Vec<String>, choice: Decision) {
+        if choice == Decision::Revert {
+            self.confirm = Some(paths);
+        } else {
+            self.decide(ctx, paths, choice);
+        }
+    }
+
+    /// The difference of one pending file over the whole window, with its decisions.
+    pub(super) fn review(&mut self, ctx: &egui::Context) {
+        let Some(path) = &self.inspector.review else {
+            return;
+        };
+        // A decided file leaves the list, and its view closes with it.
+        let Some(change) = self.changes.iter().find(|change| &change.path == path) else {
+            self.inspector.review = None;
+            return;
+        };
+        let idle = self.work.is_none();
+        let size = ctx.screen_rect().shrink(theme::SECTION).size() - vec2(36.0, 36.0);
+        let mut decision = None;
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("review-diff"))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::CARD)
+                    .stroke(Stroke::new(theme::LINE, theme::TEXT))
+                    .inner_margin(18),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
+                let head = vec2(size.x, DECISION_HEIGHT.max(theme::BOX));
+                ui.allocate_ui_with_layout(head, theme::row_right(), |ui| {
+                    if theme::icon_button(ui, Icon::Close, theme::BOX, true, "Close (Esc)")
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                    decision = decisions(ui, change, idle);
+                    let text = format!("{}  ·  {}", change.path, kind(change));
+                    let width = ui.available_width();
+                    let galley = theme::single_line(ui.painter(), &text, 19.0, theme::BODY, width);
+                    let rect = ui.max_rect();
+                    let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+                    ui.painter().galley(at, galley, theme::BODY);
+                });
+                block(
+                    ui,
+                    "diff",
+                    egui::ScrollArea::both().auto_shrink([false, false]),
+                    diff(&change.diff),
+                    false,
+                );
+            });
+        if close || modal.should_close() {
+            self.inspector.review = None;
+        }
+        if let Some(choice) = decision {
+            let paths = vec![change.path.clone()];
+            self.choose(ctx, paths, choice);
+        }
+    }
+
+    fn activity_list(&mut self, ui: &mut Ui, rect: Rect) {
         let mut ui = theme::area(ui, rect, "activity", theme::column());
+        // The changes heading is taller, so the same space under each heading starts its buttons.
+        ui.add_space(7.0);
+        if button("CLEAR ALL")
+            .icon(Icon::Minus)
+            .size(DECISION_TEXT)
+            .height(DECISION_HEIGHT)
+            .fill(theme::ACCENT)
+            .enabled(!self.activity.is_empty())
+            .clicked(&mut ui)
+        {
+            self.activity.clear();
+            self.inspector.expanded.clear();
+        }
+        ui.add_space(5.0);
+        let expanded = &mut self.inspector.expanded;
         theme::scroll(
             &mut ui,
             "activity",
@@ -189,7 +267,11 @@ impl Workspace {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 ui.add_space(3.0);
                 for entry in self.activity.iter().rev().take(70) {
-                    activity_row(ui, entry);
+                    let open = expanded.contains(&entry.id);
+                    let toggled = ui.push_id(entry.id, |ui| activity_row(ui, entry, open));
+                    if toggled.inner && !expanded.remove(&entry.id) {
+                        expanded.insert(entry.id);
+                    }
                 }
             },
         );
@@ -320,8 +402,10 @@ fn heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, open: &mut bool) {
     }
 }
 
-fn activity_row(ui: &mut Ui, entry: &Activity) {
+/// One activity line. A line with content opens and closes on a click, and returns true then.
+fn activity_row(ui: &mut Ui, entry: &Activity, open: bool) -> bool {
     let width = ui.available_width();
+    let expandable = !entry.detail.is_empty();
     let color = match entry.level {
         Level::Normal => theme::DETAIL,
         Level::Warning => theme::WARNING,
@@ -332,9 +416,29 @@ fn activity_row(ui: &mut Ui, entry: &Activity) {
         .painter()
         .layout(entry.text.clone(), font.clone(), color, width - 100.0);
     let size = vec2(width, galley.size().y.max(16.0) + 24.0);
-    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+    let sense = if expandable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (row, response) = ui.allocate_exact_size(size, sense);
+    let response = if expandable {
+        let hint = if open {
+            "Hide the content"
+        } else {
+            "Show the content"
+        };
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(hint)
+    } else {
+        response
+    };
     let top = row.top() + 11.0;
     let painter = ui.painter();
+    if response.hovered() && expandable || open {
+        painter.rect_filled(row, 0.0, theme::HOVER);
+    }
     painter.text(
         pos2(row.left() + 4.0, top),
         egui::Align2::LEFT_TOP,
@@ -350,22 +454,42 @@ fn activity_row(ui: &mut Ui, entry: &Activity) {
         font,
         theme::DIM,
     );
-    theme::rule(ui, row, row.bottom() - theme::LINE, theme::RULE);
+    if open {
+        let format = TextFormat {
+            line_height: Some(22.0),
+            ..TextFormat::simple(theme::font(16.0), theme::DETAIL)
+        };
+        let job = LayoutJob::single_section(entry.detail.clone(), format);
+        let area = egui::ScrollArea::vertical()
+            .max_height(260.0)
+            .auto_shrink([false, true]);
+        block(ui, "detail", area, job, true);
+        ui.add_space(10.0);
+        let (line, _) = ui.allocate_exact_size(vec2(width, theme::LINE), Sense::hover());
+        ui.painter().rect_filled(line, 0.0, theme::RULE);
+    } else {
+        theme::rule(ui, row, row.bottom() - theme::LINE, theme::RULE);
+    }
+    response.clicked()
 }
 
 /// The approve and reject buttons, for one file and for all of them.
 const DECISION_TEXT: f32 = 16.0;
 const DECISION_HEIGHT: f32 = 26.0;
 
-fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
-    let mut decision = None;
-    ui.add_space(10.0);
-    let kind = match change.status {
+fn kind(change: &Change) -> &'static str {
+    match change.status {
         "conflict" => "external change",
         "proposed" => "proposed",
         _ => "modified",
-    };
-    let text = format!("{}  ·  {kind}", change.path);
+    }
+}
+
+/// A pending file and its decisions. Returns the decision, and true when the file was
+/// clicked to open its difference.
+fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> (Option<Decision>, bool) {
+    ui.add_space(10.0);
+    let text = format!("{}  ·  {}", change.path, kind(change));
     let color = theme::BODY;
     let width = ui.available_width();
     let galley = ui.painter().layout(
@@ -381,7 +505,15 @@ fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
     } else {
         galley.size().y.max(32.0)
     };
-    let (mut row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let (mut row, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    // The buttons are added later and so take their own clicks.
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Open the difference");
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(row.expand2(vec2(4.0, 4.0)), 0.0, theme::HOVER);
+    }
     let mut top = row.center().y - galley.size().y / 2.0;
     if stacked {
         top = row.top();
@@ -389,13 +521,19 @@ fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
     }
     ui.painter().galley(pos2(row.left(), top), galley, color);
     let mut buttons = theme::area(ui, row, "decide", theme::row_right());
-    buttons.spacing_mut().item_spacing.x = 8.0;
+    (decisions(&mut buttons, change, idle), response.clicked())
+}
+
+/// Revert and approve for one file, laid out from the right.
+fn decisions(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
+    let mut decision = None;
+    ui.spacing_mut().item_spacing.x = 8.0;
     if button("Revert")
         .size(DECISION_TEXT)
         .height(DECISION_HEIGHT)
         .fill(theme::ACCENT)
         .enabled(idle && change.status != "conflict")
-        .clicked(&mut buttons)
+        .clicked(ui)
     {
         decision = Some(Decision::Revert);
     }
@@ -404,21 +542,23 @@ fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
         .height(DECISION_HEIGHT)
         .fill(theme::ACCEPT)
         .enabled(idle)
-        .clicked(&mut buttons)
+        .clicked(ui)
     {
         decision = Some(Decision::Approve);
     }
     decision
 }
 
-fn review_toggle(ui: &mut Ui, open: bool) -> bool {
-    let text = if open { "v Hide diff" } else { "> Review diff" };
+/// Opens the difference over the whole window, like clicking the file.
+fn review_link(ui: &mut Ui) -> bool {
+    let text = "> Open diff";
     ui.add(egui::Label::new(pixel(text, 16.0).color(theme::MUTED)).sense(Sense::click()))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
 
-fn diff(ui: &mut Ui, text: &str) {
+/// A difference coloured by its added, removed and header lines.
+fn diff(text: &str) -> LayoutJob {
     let mut job = LayoutJob::default();
     for line in text.split_inclusive('\n') {
         let color = match line.as_bytes() {
@@ -433,22 +573,20 @@ fn diff(ui: &mut Ui, text: &str) {
         };
         job.append(line, 0.0, format);
     }
+    job
+}
+
+/// Selectable code-like text on the dark background, scrolled within `area`.
+fn block(ui: &mut Ui, salt: &str, area: egui::ScrollArea, job: LayoutJob, wrap: bool) {
     egui::Frame::new()
         .fill(theme::DIFF)
         .stroke(Stroke::new(theme::LINE, theme::SLATE))
         .inner_margin(10)
         .show(ui, |ui| {
-            theme::scroll(
-                ui,
-                "diff",
-                egui::ScrollArea::both()
-                    .max_height(300.0)
-                    .min_scrolled_height(300.0)
-                    .auto_shrink([false, true]),
-                |ui| {
-                    ui.add(egui::Label::new(job).selectable(true).extend());
-                    ui.add_space(8.0);
-                },
-            );
+            theme::scroll(ui, salt, area, |ui| {
+                let label = egui::Label::new(job).selectable(true);
+                ui.add(if wrap { label.wrap() } else { label.extend() });
+                ui.add_space(8.0);
+            });
         });
 }

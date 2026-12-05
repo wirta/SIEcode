@@ -280,7 +280,8 @@ siecode map --project C:\Projects\MyApp -- "history"
 `siecode gui` (or starting `siecode` with no arguments) opens the window. Choose a project with
 **CHANGE** at the top, pick a model or agent at the bottom, and send with Enter or the arrow;
 Shift+Enter starts a new line. Conversations are on the left and events and file changes on the
-right. F11 toggles full screen. While an agent works, the mascot at the end of the conversation
+right: click a changed file to see its difference over the whole window, and click an event to
+see what the call sent and got back. F11 toggles full screen. While an agent works, the mascot at the end of the conversation
 shows that it is busy, for how long, and what it did last. You can send new instructions while
 the agent works, and continue a task that was stopped.
 
@@ -330,8 +331,8 @@ conversation; `--resume NAME` continues a named one, and a new name starts a new
 cannot ask for permission, so it runs only the commands that a rule saved for the project allows.
 `local` instead runs Codex in its `--oss` mode with the local model configured in Codex.
 
-The local agent edits files directly and backs up every edit. Review the diff on the right and
-approve or revert each file, or use `pending`, `preview`, `approve` and `revert`. Each command
+The local agent edits files directly and backs up every edit. Review each difference from the
+changes on the right and approve or revert the file, or use `pending`, `preview`, `approve` and `revert`. Each command
 asks for permission unless a saved rule covers it; **PERMISSIONS** can block the local agent's
 commands entirely. Commands are not sandboxed and their changes are not backed up.
 

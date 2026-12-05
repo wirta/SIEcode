@@ -15,7 +15,13 @@ use std::time::{Duration, Instant};
 pub struct Turn<'a> {
     pub cancelled: &'a AtomicBool,
     pub delta: &'a dyn Fn(&str),
-    pub activity: &'a dyn Fn(&str),
+    /// A line for the activity list and what it shows when opened, which may be empty.
+    pub activity: &'a dyn Fn(&str, &str),
+    /// A tool call, shown in the conversation and the activity list: its id, its name, what
+    /// it works on, and its whole input.
+    pub call: &'a dyn Fn(&str, &str, &str, &str),
+    /// What the call with this id returned.
+    pub result: &'a dyn Fn(&str, &str),
     pub output: &'a dyn Fn(&str),
     pub approval: &'a dyn Fn(Request<'_>) -> bool,
 }
@@ -186,8 +192,14 @@ fn codex(
                 "item/started" | "item/completed" => {
                     let item = &params["item"];
                     if let Some(kind) = item["type"].as_str() {
-                        if kind != "agentMessage" {
-                            (turn.activity)(kind);
+                        let id = item["id"].as_str().unwrap_or_default();
+                        if let Some(name) = codex_step(kind, item) {
+                            if method == "item/started" {
+                                let input = crate::local_agent::pretty(item);
+                                (turn.call)(id, &name, &reference(item), &input);
+                            } else {
+                                (turn.result)(id, &crate::local_agent::pretty(item));
+                            }
                         }
                         if kind == "fileChange"
                             && method == "item/started"
@@ -363,7 +375,10 @@ fn claude(
                         if block["type"] == "tool_use"
                             && let Some(name) = block["name"].as_str()
                         {
-                            (turn.activity)(name);
+                            let id = block["id"].as_str().unwrap_or_default();
+                            let input = &block["input"];
+                            let pretty = crate::local_agent::pretty(input);
+                            (turn.call)(id, name, &reference(input), &pretty);
                         }
                     }
                 }
@@ -377,6 +392,7 @@ fn claude(
                         if block["type"] == "tool_result"
                             && let Some(id) = block["tool_use_id"].as_str()
                         {
+                            (turn.result)(id, &tool_text(&block["content"]));
                             finish_protected(
                                 project,
                                 id,
@@ -424,9 +440,66 @@ fn capture_protected(
             true
         }
         Err(error) => {
-            (turn.activity)(&error);
+            (turn.activity)(&error, "");
             false
         }
+    }
+}
+
+/// The name a Codex item is shown under, or None for messages and reasoning.
+fn codex_step(kind: &str, item: &Value) -> Option<String> {
+    Some(match kind {
+        "agentMessage" | "userMessage" | "reasoning" => return None,
+        "commandExecution" => "run".into(),
+        "fileChange" => "edit".into(),
+        "webSearch" => "web search".into(),
+        "mcpToolCall" => item["tool"].as_str().unwrap_or("tool").to_owned(),
+        other => other.to_owned(),
+    })
+}
+
+/// What a call works on, for its line: a path, a command or a search.
+fn reference(input: &Value) -> String {
+    for key in [
+        "file_path",
+        "notebook_path",
+        "path",
+        "pattern",
+        "query",
+        "url",
+    ] {
+        if let Some(text) = input[key].as_str() {
+            return text.to_owned();
+        }
+    }
+    match &input["command"] {
+        Value::String(command) => return command.clone(),
+        Value::Array(parts) => {
+            let parts = parts.iter().filter_map(Value::as_str);
+            return parts.collect::<Vec<_>>().join(" ");
+        }
+        _ => {}
+    }
+    // A Codex file change lists its files.
+    let paths = input["changes"].as_array().into_iter().flatten();
+    let paths = paths.filter_map(|change| change["path"].as_str());
+    paths.collect::<Vec<_>>().join(", ")
+}
+
+/// A tool result's text: a string, or the text parts of a list of blocks.
+fn tool_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .map(|block| match block["text"].as_str() {
+                Some(text) => text.to_owned(),
+                None => crate::local_agent::pretty(block),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        other => crate::local_agent::pretty(other),
     }
 }
 
@@ -439,9 +512,9 @@ fn finish_protected(
 ) {
     if let Some(paths) = backups.remove(id) {
         match file_review::finish_agent_files(project, &paths, verified) {
-            Ok(()) if verified => (turn.activity)("Agent file changes are ready for review"),
-            Ok(()) => (turn.activity)("Unverified agent changes were kept as conflicts"),
-            Err(error) => (turn.activity)(&error),
+            Ok(()) if verified => (turn.activity)("Agent file changes are ready for review", ""),
+            Ok(()) => (turn.activity)("Unverified agent changes were kept as conflicts", ""),
+            Err(error) => (turn.activity)(&error, ""),
         }
     }
 }
@@ -591,7 +664,9 @@ mod tests {
             &Turn {
                 cancelled: &AtomicBool::new(false),
                 delta: &|text| streamed.borrow_mut().push_str(text),
-                activity: &|_| {},
+                activity: &|_, _| {},
+                call: &|_, _, _, _| {},
+                result: &|_, _| {},
                 output: &|_| {},
                 approval: &|request| {
                     matches!(request.kind, Kind::Command("git status"))
@@ -646,7 +721,9 @@ mod tests {
             &Turn {
                 cancelled: &AtomicBool::new(false),
                 delta: &|_| {},
-                activity: &|_| {},
+                activity: &|_, _| {},
+                call: &|_, _, _, _| {},
+                result: &|_, _| {},
                 output: &|_| {},
                 approval: &|_| false,
             },
@@ -654,5 +731,52 @@ mod tests {
         .unwrap();
         assert_eq!(result.answer, "declined");
         assert_eq!(result.session.as_deref(), Some("fixture"));
+    }
+    #[test]
+    fn claude_tool_results_are_paired_with_their_calls() {
+        let root = tempfile::tempdir().unwrap();
+        let mut wire = fixture(
+            r#"
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}')
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"x.rs"}},{"type":"tool_use","id":"b","name":"Grep","input":{"pattern":"fn"}}]}}')
+            [Console]::WriteLine('{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":"found"}]},{"type":"tool_result","tool_use_id":"a","content":"fn main"}]}}')
+            [Console]::WriteLine('{"type":"result","session_id":"fixture","result":"done","is_error":false}')
+        "#,
+            root.path(),
+        );
+        let calls = std::cell::RefCell::new(Vec::new());
+        let results = std::cell::RefCell::new(Vec::new());
+        claude(
+            &mut wire,
+            root.path(),
+            "",
+            "look",
+            &Turn {
+                cancelled: &AtomicBool::new(false),
+                delta: &|_| {},
+                activity: &|_, _| {},
+                call: &|id, name, reference, input| {
+                    calls.borrow_mut().push((
+                        id.to_owned(),
+                        format!("{name} {reference}"),
+                        input.contains("x.rs"),
+                    ))
+                },
+                result: &|id, text| results.borrow_mut().push((id.to_owned(), text.to_owned())),
+                output: &|_| {},
+                approval: &|_| false,
+            },
+        )
+        .unwrap();
+        let calls = calls.into_inner();
+        assert_eq!(calls[0], ("a".into(), "Read x.rs".into(), true));
+        assert_eq!((calls[1].0.as_str(), calls[1].1.as_str()), ("b", "Grep fn"));
+        let results = results.into_inner();
+        assert_eq!(
+            results,
+            [("b".into(), "found".into()), ("a".into(), "fn main".into())]
+        );
     }
 }

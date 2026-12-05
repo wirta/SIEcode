@@ -24,6 +24,8 @@ pub enum Progress<'a> {
         arguments: &'a Value,
     },
     Failed(&'a str),
+    /// What the last action returned to the model.
+    Result(&'a str),
     Activity(&'a str),
     /// Raw command output.
     Output(&'a str),

@@ -96,7 +96,12 @@ enum Event {
         reference: String,
         arguments: String,
     },
-    Activity(&'static str, String, Level),
+    /// An agent's tool call: its id, name, what it works on, and its input.
+    Call(String, String, String, String),
+    /// What a call returned: the call's id, or empty for the local agent's last step.
+    Result(String, String),
+    /// A glyph, a line, what the line shows when opened, and its level.
+    Activity(&'static str, String, String, Level),
     Output(String),
     Context(Context),
     Compacted(usize),
@@ -306,6 +311,7 @@ impl eframe::App for Workspace {
         if self.settings_open {
             self.settings(ctx, sidebar.max(10.0));
         }
+        self.review(ctx);
         self.confirmation(ctx);
         self.show_toast(ctx, inspector);
     }
@@ -643,7 +649,23 @@ impl Workspace {
                 &agent_bridge::Turn {
                     cancelled: &control.cancelled,
                     delta: &|text| emit(Event::Delta(text.into())),
-                    activity: &|text| emit(Event::Activity("›", text.into(), Level::Normal)),
+                    activity: &|text, detail| {
+                        emit(Event::Activity(
+                            "›",
+                            text.into(),
+                            detail.into(),
+                            Level::Normal,
+                        ))
+                    },
+                    call: &|id, name, reference, input| {
+                        emit(Event::Call(
+                            id.into(),
+                            name.into(),
+                            reference.into(),
+                            input.into(),
+                        ))
+                    },
+                    result: &|id, text| emit(Event::Result(id.into(), text.into())),
                     output: &|text| emit(Event::Output(text.into())),
                     approval: &|request| {
                         ask(project, &everything, control, emit, &request).allows()
@@ -738,18 +760,54 @@ impl Workspace {
             } => {
                 let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
                 self.doing = label.chars().take(160).collect();
-                self.note(">", label.chars().take(160).collect(), Level::Normal);
+                let line = label.chars().take(160).collect();
+                self.record(">", line, arguments.clone(), Level::Normal);
                 self.say(Body::Step {
                     name,
                     reference,
                     arguments,
                 });
             }
-            Event::Activity(glyph, text, level) => {
+            Event::Call(id, name, reference, arguments) => {
+                // Shown like the local agent's own steps.
+                let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
+                let line: String = label.chars().take(160).collect();
+                self.doing = line.clone();
+                self.record(">", line, arguments.clone(), Level::Normal);
+                if let Some(entry) = self.activity.last_mut() {
+                    entry.call = id;
+                }
+                self.say(Body::Step {
+                    name,
+                    reference,
+                    arguments,
+                });
+            }
+            Event::Result(id, text) => {
+                // The local agent runs one step at a time; the others name their call.
+                let step = self.activity.iter_mut().rev().find(|entry| {
+                    if id.is_empty() {
+                        entry.glyph == ">"
+                    } else {
+                        entry.call == id
+                    }
+                });
+                if let Some(step) = step {
+                    let shown = &text[..text.floor_char_boundary(16_000)];
+                    step.detail = format!(
+                        "{}
+
+RESULT
+{shown}",
+                        step.detail
+                    );
+                }
+            }
+            Event::Activity(glyph, text, detail, level) => {
                 if glyph == "›" {
                     self.doing = text.clone();
                 }
-                self.note(glyph, text, level);
+                self.record(glyph, text, detail, level);
             }
             Event::Output(text) => {
                 self.command_output.push_str(&text);
@@ -1119,12 +1177,23 @@ impl Workspace {
     }
 
     fn note(&mut self, glyph: &'static str, text: String, level: Level) {
+        self.record(glyph, text, String::new(), level);
+    }
+
+    /// Adds a line to the activity list, with what it shows when opened.
+    fn record(&mut self, glyph: &'static str, text: String, detail: String, level: Level) {
         if self.activity.len() >= 500 {
             self.activity.drain(..250);
         }
+        // Unique for the whole run, so an opened row never reopens on a later entry.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         self.activity.push(Activity {
+            id,
             glyph,
             text,
+            detail,
+            call: String::new(),
             time: clock(),
             level,
         });
@@ -1159,7 +1228,7 @@ fn read_transcript(project: &Path, session: &memory::DesktopSession) -> Result<T
 fn emit_changes(project: &Path, emit: &dyn Fn(Event)) {
     match inspector::changes(project) {
         Ok(changes) => emit(Event::Changes(changes)),
-        Err(error) => emit(Event::Activity("!", error, Level::Error)),
+        Err(error) => emit(Event::Activity("!", error, String::new(), Level::Error)),
     }
 }
 
@@ -1178,8 +1247,9 @@ fn report(project: &Path, emit: &dyn Fn(Event), progress: Progress<'_>) {
             reference: reference.into(),
             arguments: local_agent::pretty(arguments),
         },
-        Progress::Failed(text) => Event::Activity("!", text.into(), Level::Warning),
-        Progress::Activity(text) => Event::Activity("·", text.into(), Level::Normal),
+        Progress::Failed(text) => Event::Activity("!", text.into(), String::new(), Level::Warning),
+        Progress::Activity(text) => Event::Activity("·", text.into(), String::new(), Level::Normal),
+        Progress::Result(text) => Event::Result(String::new(), text.into()),
         Progress::Output(text) => Event::Output(text.into()),
         Progress::Context {
             tokens,
@@ -1233,7 +1303,12 @@ fn ask(
     let subject = request.details.lines().next().unwrap_or_default();
     let allowed = |reason: &str| {
         let text = format!("{reason} · {} · {subject}", request.title);
-        emit(Event::Activity("+", text, Level::Normal));
+        emit(Event::Activity(
+            "+",
+            text,
+            request.details.into(),
+            Level::Normal,
+        ));
         Permission::Once
     };
     if everything.load(Ordering::Acquire) {
@@ -1247,9 +1322,9 @@ fn ask(
         Permission::Always => match permissions::remember(project, &request.kind) {
             Ok(rule) => {
                 let text = format!("Saved for this project: always allow {}", rule.label);
-                emit(Event::Activity("+", text, Level::Normal));
+                emit(Event::Activity("+", text, String::new(), Level::Normal));
             }
-            Err(error) => emit(Event::Activity("!", error, Level::Warning)),
+            Err(error) => emit(Event::Activity("!", error, String::new(), Level::Warning)),
         },
         Permission::Conversation => everything.store(true, Ordering::Release),
         Permission::Once | Permission::Deny => {}

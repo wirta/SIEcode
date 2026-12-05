@@ -659,7 +659,9 @@ fn execute_call(
     } else {
         12_000
     };
-    Ok((tool_content(result, id, limit), outcome))
+    let content = tool_content(result, id, limit);
+    (run.report)(Progress::Result(&content));
+    Ok((content, outcome))
 }
 
 /// Bound what the model sees. The journal keeps the exact result.
