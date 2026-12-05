@@ -330,6 +330,8 @@ source, certain and possible are kept apart, and nothing original is thrown away
 
 ## License
 
+Copyright (C) 2026 Pursi Media Oy. Developed by Riku Wirta.
+
 SIECode is free software under the [GNU Affero General Public License, version 3 only](LICENSE)
 (AGPL-3.0-only). You may use, study, change and share it. If you distribute it, or offer a
 changed version to others over a network, you must make the complete source of that version

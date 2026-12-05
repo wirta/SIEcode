@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use crate::{Agent, agent::Inspection, agent_process::Job, file_review};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};

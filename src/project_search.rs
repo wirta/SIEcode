@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! The project's source on disk as a searchable index that is brought up to date on every use.
 use crate::{code_map, code_parser, file_review, memory};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};

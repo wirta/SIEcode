@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Pursi Media Oy
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Codex runs for the benchmarks: the same tasks and checks as Claude Code's, through `codex exec`.
 
 A model whose name starts with gpt- runs in Codex with your Codex login. Codex memories are off for

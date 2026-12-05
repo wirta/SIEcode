@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Pursi Media Oy
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Drive the release binary against a scripted model server. Never a model quality claim."""
 import hashlib
 import json

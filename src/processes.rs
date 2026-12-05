@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Long-running programs the user allowed, such as development servers. They belong
 //! to a conversation and end with the window. This is not an OS sandbox.
 use crate::agent_process::{Job, shell};

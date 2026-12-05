@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! What the project consists of and what is connected to what, with the place in the source
 //! that shows each connection.
 //!

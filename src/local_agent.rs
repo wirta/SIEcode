@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! The local model's coding agent: typed tools, permissions and the model loop.
 use crate::journal::{Budget, Journal, approx_tokens, slice};
 use crate::local_model::{self, Permission, Progress, Reply, Request, Run};

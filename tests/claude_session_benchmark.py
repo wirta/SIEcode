@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Pursi Media Oy
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Work that one Claude Code session starts and a fresh session must finish.
 
     python tests/claude_session_benchmark.py run OUT_DIR MODEL[,MODEL] [CONDITION[,...]] [TASK[,...]]

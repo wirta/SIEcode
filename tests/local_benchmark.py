@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Pursi Media Oy
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """SIECode's own agent with a local model, with and without the map.
 
     python tests/local_benchmark.py run OUT_DIR [SUITE[,SUITE]] [CONDITION[,...]]

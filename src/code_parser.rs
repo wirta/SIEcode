@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Reads source into definitions and the links between them, without a compiler.
 //!
 //! Tokens, brackets, names and expressions are shared. Each language adds a row to

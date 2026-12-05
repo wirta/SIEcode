@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use crate::{agent_process, executable, file_review};
 use std::ffi::{OsStr, OsString};
 use std::path::Path;

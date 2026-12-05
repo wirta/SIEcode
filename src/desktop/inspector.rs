@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! The right-hand side: pending changes, activity and raw output.
 use super::theme::{self, Icon, button, pixel};
 use super::{Workspace, chat};

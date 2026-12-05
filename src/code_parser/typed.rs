@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! C# namespaces, types and members, whose declarations start with a type.
 use super::{Context, Kind, Parser, Variables, join, summary};
 

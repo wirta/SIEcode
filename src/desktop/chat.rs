@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! The conversation: messages, tool steps and the reply being written.
 use super::theme::{self, format, pixel};
 use eframe::egui::{

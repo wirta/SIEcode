@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! The prompt field, its attachments and the buttons beside it.
 use super::theme::{self, Icon, button, icon_button};
 use super::{Provider, Workspace};

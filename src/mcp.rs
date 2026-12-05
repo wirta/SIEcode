@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! The project map for other agents, as an MCP server on standard input and output.
 //!
 //! Messages are JSON-RPC 2.0, one per line. Only the map is offered: it reads and never writes,

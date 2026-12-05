@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Live, read-only source access for the local agent: listing, paged reads,
 //! structural outlines and text search. Outlines are lexical hints, not a compiler.
 use crate::{code_parser, file_review, project_search};

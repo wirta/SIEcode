@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Colours, type and controls shared by the whole window. The measurements come
 //! from the prototype's rendered page and the button fills from docs/SIECode.pdf.
 use eframe::egui::{

@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Pursi Media Oy
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Draw the README's result charts as SVG, in a light and a dark version.
 
     python tests/readme_charts.py

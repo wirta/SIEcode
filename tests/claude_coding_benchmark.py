@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Pursi Media Oy
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Real coding tasks for Claude Code with and without the SIECode map.
 
     python tests/claude_coding_benchmark.py run OUT_DIR MODEL[,MODEL] [CONDITION[,...]] [TASK[,...]]

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Python blocks, imports and assignments.
 use super::{Context, Kind, Parser, Style, Variables, join, parent, summary};
 

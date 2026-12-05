@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Persistent working memory of the local agent. The active window is append-only
 //! until a real token threshold; every message and tool observation stays in the
 //! archive and remains addressable after compaction.

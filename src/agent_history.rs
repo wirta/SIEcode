@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Earlier conversations of every agent in a project, searchable and readable exactly.
 //!
 //! Claude Code keeps each session of a project as JSON lines under its own folder. SIECode reads

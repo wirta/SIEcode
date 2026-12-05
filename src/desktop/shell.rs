@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! The frame around a conversation: project, conversations, permissions and footer.
 use super::chat::{self, Live};
 use super::theme::{self, Icon, button, icon_button, pixel};

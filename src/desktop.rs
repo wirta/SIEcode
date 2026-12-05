@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! The window: its state, background tasks and their events. The submodules draw it.
 mod chat;
 mod composer;

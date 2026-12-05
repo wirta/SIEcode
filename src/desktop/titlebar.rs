@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! The window's own frame in place of the system title bar: moving, resizing and the
 //! minimize, maximize and close buttons, and full screen with F11.
 use super::theme::{self, Icon};

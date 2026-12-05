@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use super::*;
 
 /// Each link as `from kind target name`, with steps separated by spaces.

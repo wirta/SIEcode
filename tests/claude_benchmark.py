@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Pursi Media Oy
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Claude Code with and without the SIECode map, on SIECode's own source as of one commit.
 
     python tests/claude_benchmark.py OUT_DIR MODEL[,MODEL] [CONDITION[,CONDITION]] [QUESTION_IDS]

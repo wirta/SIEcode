@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Rust items, patterns and closures.
 use super::{Context, Kind, Parser, Variables, join, last, summary};
 

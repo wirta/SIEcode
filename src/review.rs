@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use crate::executable;
 use std::path::Path;
 use std::process::{Command, ExitStatus};

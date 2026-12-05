@@ -2,8 +2,9 @@
 name = "siecode"
 version = "0.1.0"
 edition = "2024"
+authors = ["Pursi Media Oy", "Riku Wirta"]
 license = "AGPL-3.0-only"
-description = "A native workspace that gives AI coding agents an always-current project map and memory of earlier sessions"
+description = "The semantic engine for AI coding agents: a project map that is always current and a memory of every earlier session"
 
 [dependencies]
 base64 = "0.22"

@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Pursi Media Oy
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Compare the code map's links between this project's own functions with the Rust compiler's.
 
     cargo rustc --locked --bin siecode -- --emit=mir
