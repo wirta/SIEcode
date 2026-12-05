@@ -1,0 +1,94 @@
+"""Codex runs for the benchmarks: the same tasks and checks as Claude Code's, through `codex exec`.
+
+A model whose name starts with gpt- runs in Codex with your Codex login. Codex memories are off for
+these runs, and sessions are kept only when a later run resumes them or reads them as history.
+"""
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SIECODE = ROOT / "target" / "release" / "siecode.exe"
+# Codex reads files with shell commands, so it cannot be told it has none; it is kept from building
+# and testing instead, as Claude Code is.
+NO_RUNNING = "Do not build, run or test the project; read and edit files only."
+CLAUDE_NO_COMMANDS = "You cannot run commands."
+
+
+def is_codex(model):
+    return model.startswith("gpt-")
+
+
+def prompt_for(model, prompt):
+    """A benchmark prompt as this agent can follow it."""
+    return prompt.replace(CLAUDE_NO_COMMANDS, NO_RUNNING) if is_codex(model) else prompt
+
+
+def instructions():
+    """The instruction SIECode gives agents with the map, from its one source."""
+    source = (ROOT / "src" / "mcp.rs").read_text(encoding="utf8")
+    text = re.search(r'pub const INSTRUCTIONS: &str = "(.*?)";', source, re.S).group(1)
+    return re.sub(r"\\\n\s*", "", text)
+
+
+def run(folder, model, prompt, *, with_map, write, instruct=True, keep=False, resume=None, timeout=1800):
+    """Codex's JSON events for one request, and the seconds it took."""
+    command = ["codex", "exec"] + (["resume", resume] if resume else [])
+    command += ["--json", "--skip-git-repo-check", "-m", model,
+                "-c", f'sandbox_mode="{"workspace-write" if write else "read-only"}"',
+                "-c", "memories.generate_memories=false", "-c", "memories.use_memories=false"]
+    if not keep:
+        command.append("--ephemeral")
+    if with_map:
+        # As SIECode attaches the map when it starts Codex (Agent::attach_map).
+        command += ["-c", f"mcp_servers.siecode.command='{SIECODE}'",
+                    "-c", f"mcp_servers.siecode.args=['mcp', '--project', '{folder}']"]
+        if instruct:
+            command += ["-c", f"developer_instructions={json.dumps(instructions())}"]
+    command.append(prompt)
+    start = time.time()
+    result = subprocess.run(command, cwd=folder, capture_output=True, text=True, encoding="utf8",
+                            stdin=subprocess.DEVNULL, timeout=timeout)
+    return result.stdout or result.stderr, time.time() - start
+
+
+def events(text):
+    found = []
+    for line in text.splitlines():
+        try:
+            found.append(json.loads(line))
+        except ValueError:
+            continue
+    return found
+
+
+def usage(text, seconds):
+    """The same figures as the Claude Code reports, from Codex's events."""
+    items = [e["item"] for e in events(text) if e.get("type") == "item.completed"]
+    tools = [i for i in items if i["type"] in ("command_execution", "mcp_tool_call", "file_change", "web_search")]
+    tokens = [e["usage"] for e in events(text) if e.get("type") == "turn.completed"]
+    output = [json.dumps(i.get("result")) if i["type"] == "mcp_tool_call" else i.get("aggregated_output", "")
+              for i in tools]
+    return {
+        "calls": len(tools),
+        "map_calls": sum(i["type"] == "mcp_tool_call" and i.get("server") == "siecode" for i in tools),
+        "edits": sum(i["type"] == "file_change" for i in tools),
+        "tool_chars": sum(len(text or "") for text in output),
+        "input": sum(t.get("input_tokens", 0) for t in tokens),
+        "output": sum(t.get("output_tokens", 0) for t in tokens),
+        # Codex runs on the ChatGPT plan's allowance, not a per-request price.
+        "cost": 0,
+        "seconds": round(seconds),
+    }
+
+
+def answer(text):
+    messages = [e["item"]["text"] for e in events(text)
+                if e.get("type") == "item.completed" and e["item"]["type"] == "agent_message"]
+    return messages[-1] if messages else ""
+
+
+def session(text):
+    return next((e["thread_id"] for e in events(text) if e.get("type") == "thread.started"), None)

@@ -7,7 +7,8 @@
 Each run gets a fresh copy of this repository at SNAPSHOT, with the task's bug injected when there
 is one, and may only read and edit files: Read, Edit, Write, Glob, Grep, and the map in the map
 condition. `verify` then adds a hidden test to each copy, runs it with the project's whole test
-suite, and checks for regressions. Runs use your Claude Code login and are billed to it.
+suite, and checks for regressions. Runs use your Claude Code login and are billed to it. A model
+named gpt-... runs in Codex instead (see codex_agent.py), in a sandbox that can write the copy.
 To run Claude Code against another server, such as a local llama-server, set ANTHROPIC_BASE_URL and
 pass that server's model name. BENCH_WORKERS (default 4) runs that many at once, and BENCH_TIMEOUT
 (seconds) ends a run that takes longer.
@@ -24,6 +25,8 @@ import tarfile
 import time
 from collections import defaultdict
 from pathlib import Path
+
+import codex_agent
 
 ROOT = Path(__file__).resolve().parent.parent
 SNAPSHOT = "8a92793"
@@ -185,11 +188,6 @@ class Hidden(unittest.TestCase):
 }
 
 
-def instructions():
-    source = (ROOT / "src" / "mcp.rs").read_text(encoding="utf8")
-    return re.sub(r"\\\n\s*", "", re.search(r'pub const INSTRUCTIONS: &str = "(.*?)";', source, re.S).group(1))
-
-
 def prepare(folder, spec):
     archive = subprocess.run(["git", "archive", SNAPSHOT], cwd=ROOT, capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
@@ -207,6 +205,12 @@ def run(out, model, condition, task):
     folder = out / f"{model}-{condition}-{task}"
     shutil.rmtree(folder, ignore_errors=True)
     prepare(folder, TASKS[task])
+    if codex_agent.is_codex(model):
+        prompt = codex_agent.prompt_for(model, TASKS[task]["prompt"] + SUFFIX)
+        text, seconds = codex_agent.run(folder, model, prompt, with_map=condition != "plain", write=True,
+                                        timeout=TIMEOUT)
+        (out / f"{folder.name}.json").write_text(text, encoding="utf8")
+        return codex_agent.usage(text, seconds)
     tools = "Read,Edit,Write,Glob,Grep"
     command = ["claude", "--print", "--output-format", "json", "--verbose", "--model", model,
                "--tools", tools, "--strict-mcp-config", "--setting-sources", "",
@@ -217,7 +221,7 @@ def run(out, model, condition, task):
         servers = {"mcpServers": {"siecode": {"type": "stdio", "command": str(SIECODE),
                                               "args": ["mcp", "--project", str(folder)]}}}
         command += [f"--mcp-config={json.dumps(servers)}", f"--allowedTools={tools},mcp__siecode__map",
-                    f"--append-system-prompt={instructions()}"]
+                    f"--append-system-prompt={codex_agent.instructions()}"]
     command.append(TASKS[task]["prompt"] + SUFFIX)
     start = time.time()
     result = subprocess.run(command, cwd=folder, capture_output=True, text=True, encoding="utf8",

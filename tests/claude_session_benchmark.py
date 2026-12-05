@@ -14,7 +14,8 @@ session and is not in the code. Conditions for the second session:
 
 The first session is the same in every condition. Each pair works in its own copy of this
 repository at the coding benchmark's snapshot, and `verify` judges it with a hidden test and
-the whole test suite, as tests/claude_coding_benchmark.py does. Runs are billed to your login.
+the whole test suite, as tests/claude_coding_benchmark.py does. Runs are billed to your login A model named gpt-... runs in
+Codex instead (see codex_agent.py); its first session is kept for the second to resume or read.
 To run Claude Code against another server, such as a local llama-server, set ANTHROPIC_BASE_URL and
 pass that server's model name. BENCH_WORKERS (default 4) runs that many at once, and BENCH_TIMEOUT
 (seconds) ends a run that takes longer.
@@ -30,6 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claude_coding_benchmark as coding  # noqa: E402
+import codex_agent  # noqa: E402
 
 NO_COMMANDS = " You cannot run commands. Work with the read and edit tools and keep the project's style."
 
@@ -130,6 +132,8 @@ def run(out, model, condition, task):
     folder = out / f"{model}-{condition}-{task}"
     shutil.rmtree(folder, ignore_errors=True)
     coding.prepare(folder, spec)
+    if codex_agent.is_codex(model):
+        return codex_run(out, folder, model, condition, spec)
     plain = ['--mcp-config={"mcpServers":{}}', "--allowedTools=Read,Edit,Write,Glob,Grep"]
     first, seconds = claude(folder, model, spec["first"], plain)
     (out / f"{folder.name}-1.json").write_text(first, encoding="utf8")
@@ -150,6 +154,19 @@ def run(out, model, condition, task):
     row = coding.usage(path, seconds)
     row["first_cost"] = coding.usage(out / f"{folder.name}-1.json", 0)["cost"]
     return row
+
+
+def codex_run(out, folder, model, condition, spec):
+    """The same two sessions in Codex. The first is kept so the second can resume it or read it."""
+    def ask(prompt, **options):
+        return codex_agent.run(folder, model, codex_agent.prompt_for(model, prompt + NO_COMMANDS), write=True,
+                               timeout=coding.TIMEOUT, **options)
+    first, _ = ask(spec["first"], with_map=False, keep=True)
+    (out / f"{folder.name}-1.json").write_text(first, encoding="utf8")
+    resume = codex_agent.session(first) if condition == "resume" else None
+    second, seconds = ask(spec["second"], with_map=condition == "siecode", resume=resume)
+    (out / f"{folder.name}-2.json").write_text(second, encoding="utf8")
+    return {**codex_agent.usage(second, seconds), "first_cost": 0}
 
 
 def report(out):

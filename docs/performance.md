@@ -104,6 +104,25 @@ The map and history help the local model in Claude Code too: questions answered 
 
 No condition solved the `database` question: it asks for 17 functions, and the model listed three of them. It searched the text for `memory::database`, and most calls are written without the module path. Since the text search adds the map's direct users of a code name, the question took one call instead of six and the model listed 12 of 17. It left out the six functions inside `memory.rs` itself, reading the question as calls from other modules. All eight questions went from 86% to 96% correct, with 33 tool calls instead of 55 (one run). Without the loop guard, one two-session task in the first run went on for 37 minutes and 193 calls, because the broken `history_get` failed 40 times. In the second run the guard stopped two runs: one read the same file eight times, the other tried the same failing edit five times.
 
+### Codex
+
+The same three benchmarks in Codex (codex-cli 0.167.1) with GPT-6-Luna, OpenAI's small fast model, and GPT-6.1-Sol, the model the user works with. A model named `gpt-...` runs through `tests/codex_agent.py`: the same prompts and checks, except that Codex reads files with shell commands, so it is told not to build, run or test instead of having no commands. Questions run read-only, code changes in a sandbox that can write the copy. Codex memories are off for these runs. The map is attached as SIECode attaches it (`Agent::attach_map`), with the instruction as `developer_instructions`. 5 December 2026, one run each, two at a time. Codex runs on the ChatGPT plan's allowance, so there is no cost per run.
+
+| Model and condition | Questions correct | Question tool calls | Code changes solved | Coding tool calls | Second sessions solved | Second-session tool calls |
+| --- | --- | --- | --- | --- | --- | --- |
+| GPT-6-Luna, without | 62% | 21 | 5/6 | 33 | 0/3 | 12 |
+| GPT-6-Luna, map and history | 96% | 30 | 5/6 | 54 | 2/3 | 24 |
+| GPT-6-Luna, first session resumed | | | | | 1/3 | 8 |
+| GPT-6.1-Sol, without | 86% | 22 | 5/6 | 40 | 0/3 | 9 |
+| GPT-6.1-Sol, map and history | 96% | 32 | 6/6 | 87 | 3/3 | 62 |
+| GPT-6.1-Sol, first session resumed | | | | | 3/3 | 11 |
+
+In a first try without the instruction, Codex answered with `rg` alone and never asked the map, though the tool was offered; told to use it, GPT-6-Luna listed all 17 callers of `memory::database` in one call. Codex does not pass an MCP server's instructions to its model, so SIECode now gives them as `developer_instructions`.
+
+Without the map, Codex answered quickly from little reading: GPT-6-Luna missed names and lines in four questions. With the map both models answered 96%. Unlike Claude, Codex used the map alongside its shell searches rather than instead of them, so it made more tool calls and read more input, not less. The gain is correct answers and finished work. In the coding tasks GPT-6.1-Sol also solved `callers` with the map; both models missed one task in each condition otherwise.
+
+In the two-session tasks a fresh Codex session without SIECode solved nothing. With SIECode, which now reads Codex's own session files, GPT-6.1-Sol solved all three, as many as resuming the first session, and GPT-6-Luna solved two, one more than resuming. The fresh sessions looked up the earlier conversation and read the code more than a resumed session needs to, so they made more calls.
+
 ### Continuing work in a new session
 
 `tests/claude_session_benchmark.py` splits three tasks over two sessions. In the first session the user gives requirements or a bug report and asks for only part of the work. The second session gets only a request to continue, such as "Make the fix we discussed last time". The information needed was said only in the first session, not in the code. Conditions for the second session: a new session without SIECode, a new session with SIECode's map and conversation history, and continuing the first session (`--resume`), where everything is still in the context. Each pair works in its own copy, and the result is checked with a hidden test and the whole test suite. One run each; the figures are totals of the second session over three tasks.

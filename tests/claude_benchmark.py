@@ -5,7 +5,8 @@
 
 Conditions: plain (Read, Glob and Grep), offered (the map as an MCP tool) and map (the tool and the
 instruction SIECode adds to Claude Code's system prompt). Runs use your Claude Code login and are
-billed to it. Each answer is checked for the names and file:line references the source shows.
+billed to it. A model named gpt-... runs in Codex instead (see codex_agent.py), read-only, with the
+same conditions. Each answer is checked for the names and file:line references the source shows.
 The checks are strict about form, so read the saved answers before trusting a low score.
 To run Claude Code against another server, such as a local llama-server, set ANTHROPIC_BASE_URL and
 pass that server's model name. BENCH_WORKERS (default 4) runs that many at once, and BENCH_TIMEOUT
@@ -23,6 +24,8 @@ import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
+
+import codex_agent
 
 ROOT = Path(__file__).resolve().parent.parent
 # The expected answers below are true of this commit.
@@ -59,12 +62,6 @@ TIMEOUT = int(os.environ.get("BENCH_TIMEOUT", "900"))
 SUFFIX = " Answer briefly with file:line references. Do not plan or ask; just answer."
 
 
-def instructions():
-    source = (ROOT / "src" / "mcp.rs").read_text(encoding="utf8")
-    text = re.search(r'pub const INSTRUCTIONS: &str = "(.*?)";', source, re.S).group(1)
-    return re.sub(r"\\\n\s*", "", text)
-
-
 def snapshot():
     if PROJECT.exists():
         return
@@ -75,6 +72,12 @@ def snapshot():
 
 
 def run(out, model, condition, key):
+    path = out / f"{model}-{condition}-{key}.json"
+    if codex_agent.is_codex(model):
+        text, seconds = codex_agent.run(PROJECT, model, QUESTIONS[key][0] + SUFFIX, with_map=condition != "plain",
+                                        instruct=condition == "map", write=False, timeout=TIMEOUT)
+        path.write_text(text, encoding="utf8")
+        return {"key": key, **codex_agent.usage(text, seconds), **score(key, codex_agent.answer(text))}
     command = ["claude", "--print", "--output-format", "json", "--verbose", "--model", model,
                "--tools", "Read,Glob,Grep", "--strict-mcp-config", "--setting-sources", "",
                "--permission-mode", "default"]
@@ -85,12 +88,11 @@ def run(out, model, condition, key):
                                               "args": ["mcp", "--project", str(PROJECT)]}}}
         command += [f"--mcp-config={json.dumps(servers)}", "--allowedTools=Read,Glob,Grep,mcp__siecode__map"]
         if condition == "map":
-            command.append(f"--append-system-prompt={instructions()}")
+            command.append(f"--append-system-prompt={codex_agent.instructions()}")
     command.append(QUESTIONS[key][0] + SUFFIX)
     start = time.time()
     result = subprocess.run(command, cwd=PROJECT, capture_output=True, text=True, encoding="utf8",
                             stdin=subprocess.DEVNULL, timeout=TIMEOUT)
-    path = out / f"{model}-{condition}-{key}.json"
     path.write_text(result.stdout or result.stderr, encoding="utf8")
     return summary(path, key, time.time() - start)
 
@@ -103,8 +105,6 @@ def summary(path, key, seconds):
                for c in e["message"]["content"] if c.get("type") == "tool_result"]
     final = [e for e in events if e.get("type") == "result"][0]
     usage = final["usage"]
-    checks = QUESTIONS[key][1]
-    found = [bool(re.search(check, final.get("result", ""))) for check in checks]
     return {
         "key": key,
         "calls": len(calls),
@@ -115,9 +115,14 @@ def summary(path, key, seconds):
         "output": usage["output_tokens"],
         "cost": final.get("total_cost_usd", 0),
         "seconds": round(seconds),
-        "score": sum(found) / len(found),
-        "missing": [check for check, ok in zip(checks, found) if not ok],
+        **score(key, final.get("result", "")),
     }
+
+
+def score(key, answer):
+    checks = QUESTIONS[key][1]
+    found = [bool(re.search(check, answer)) for check in checks]
+    return {"score": sum(found) / len(found), "missing": [check for check, ok in zip(checks, found) if not ok]}
 
 
 def report(out):

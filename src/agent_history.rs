@@ -233,9 +233,12 @@ fn open(project: &Path) -> Result<Connection, String> {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|ext| ext == "jsonl") {
-                read_transcript(&tx, &path)?;
+                read_transcript(&tx, &path, Format::Claude)?;
             }
         }
+    }
+    for path in codex_sessions(&tx, project)? {
+        read_transcript(&tx, &path, Format::Codex)?;
     }
     read_own_archive(&tx)?;
     tx.commit().map_err(error)?;
@@ -280,8 +283,102 @@ fn folder_name(path: &str) -> String {
         .collect()
 }
 
+/// The agents whose session files are read, as they write them.
+#[derive(Clone, Copy)]
+enum Format {
+    Claude,
+    Codex,
+}
+
+/// A session file of another project, marked so it is not opened again.
+const ELSEWHERE: i64 = -1;
+
+/// This project's Codex sessions. Codex keeps every project's sessions by date and names the
+/// working folder on each file's first line, so each new file is opened once to see whose it is.
+fn codex_sessions(tx: &Transaction, project: &Path) -> Result<Vec<PathBuf>, String> {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|home| PathBuf::from(home).join(".codex"))
+        });
+    let Some(home) = home else {
+        return Ok(Vec::new());
+    };
+    let mut ours = vec![same_folder(&project.to_string_lossy())];
+    if let Ok(canonical) = project.canonicalize() {
+        ours.push(same_folder(&canonical.to_string_lossy()));
+    }
+    let mut files = Vec::new();
+    let mut folders = vec![home.join("sessions")];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+                files.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for path in files {
+        let source = path.to_string_lossy().to_string();
+        let known: Option<i64> = tx
+            .query_row(
+                "SELECT read FROM history_sources WHERE source = ?1",
+                [&source],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        match known {
+            Some(ELSEWHERE) => {}
+            Some(_) => found.push(path),
+            None => {
+                let mut first = String::new();
+                let Ok(file) = File::open(&path) else {
+                    continue;
+                };
+                if BufReader::new(file).read_line(&mut first).is_err() || !first.ends_with('\n') {
+                    // Not written yet; looked at again next time.
+                    continue;
+                }
+                let meta: Value = serde_json::from_str(&first).unwrap_or_default();
+                let folder = meta["payload"]["cwd"].as_str().map(same_folder);
+                if folder.is_some_and(|folder| ours.contains(&folder)) {
+                    found.push(path);
+                } else {
+                    tx.execute(
+                        "INSERT INTO history_sources(source, read) VALUES (?1, ?2)",
+                        params![source, ELSEWHERE],
+                    )
+                    .map_err(error)?;
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// A folder as written in different ways, compared as Windows compares them.
+fn same_folder(path: &str) -> String {
+    let path = path
+        .trim_start_matches(r"\\?\")
+        .trim_end_matches(['\\', '/']);
+    if cfg!(windows) {
+        path.replace('/', "\\").to_lowercase()
+    } else {
+        path.to_owned()
+    }
+}
+
 /// Read the lines a transcript gained. A file that shrank was rewritten, so it is read again.
-fn read_transcript(tx: &Transaction, path: &Path) -> Result<(), String> {
+fn read_transcript(tx: &Transaction, path: &Path, format: Format) -> Result<(), String> {
     let source = path.to_string_lossy().to_string();
     let Ok(mut file) = File::open(path) else {
         return Ok(());
@@ -319,15 +416,34 @@ fn read_transcript(tx: &Transaction, path: &Path) -> Result<(), String> {
         }
         read += length as u64;
         // Most lines are bookkeeping; only messages are parsed.
-        if (contains(&line, b"\"type\":\"user\"") || contains(&line, b"\"type\":\"assistant\""))
-            && let Ok(event) = serde_json::from_slice::<Value>(&line)
-        {
+        let wanted = match format {
+            Format::Claude => {
+                contains(&line, b"\"type\":\"user\"") || contains(&line, b"\"type\":\"assistant\"")
+            }
+            Format::Codex => contains(&line, b"\"type\":\"response_item\""),
+        };
+        if wanted && let Ok(event) = serde_json::from_slice::<Value>(&line) {
             // Times are UTC, as the transcript records them.
             let time = event["timestamp"].as_str().unwrap_or_default();
             let time = time.get(..16).unwrap_or(time).replace('T', " ");
-            let session = event["sessionId"].as_str().unwrap_or_default();
-            for (role, text) in claude_messages(&event) {
-                insert(tx, &source, "claude", session, &time, role, &text)?;
+            let (agent, session, messages) = match format {
+                Format::Claude => (
+                    "claude",
+                    event["sessionId"].as_str().unwrap_or_default().to_owned(),
+                    claude_messages(&event),
+                ),
+                // A Codex file is named rollout-TIME-ID.jsonl, and the ID is a UUID.
+                Format::Codex => (
+                    "codex",
+                    path.file_stem()
+                        .map(|stem| stem.to_string_lossy())
+                        .map(|stem| stem[stem.len().saturating_sub(36)..].to_owned())
+                        .unwrap_or_default(),
+                    codex_messages(&event["payload"]),
+                ),
+            };
+            for (role, text) in messages {
+                insert(tx, &source, agent, &session, &time, role, &text)?;
             }
         }
     }
@@ -384,6 +500,55 @@ fn claude_messages(event: &Value) -> Vec<(&'static str, String)> {
                     _ => {}
                 }
             }
+        }
+        _ => {}
+    }
+    found.retain(|(_, text)| !text.trim().is_empty());
+    found
+}
+
+/// The readable messages of one Codex response item, as for Claude Code. Codex also records its
+/// own instructions and the environment as user messages; they start with a tag or a heading.
+fn codex_messages(item: &Value) -> Vec<(&'static str, String)> {
+    let mut found = Vec::new();
+    match item["type"].as_str().unwrap_or_default() {
+        "message" => {
+            let role = match item["role"].as_str() {
+                Some("user") => "user",
+                Some("assistant") => "assistant",
+                _ => return found,
+            };
+            for part in item["content"].as_array().into_iter().flatten() {
+                let text = part["text"].as_str().unwrap_or_default();
+                let context = text.trim_start().starts_with('<')
+                    || text.starts_with("# AGENTS.md instructions");
+                if !(role == "user" && context) {
+                    found.push((role, text.to_owned()));
+                }
+            }
+        }
+        "function_call" | "custom_tool_call" | "local_shell_call" => {
+            let input = match &item["input"] {
+                Value::String(input) => input.clone(),
+                Value::Null => item["arguments"]
+                    .as_str()
+                    .map_or_else(|| item["action"].to_string(), str::to_owned),
+                other => other.to_string(),
+            };
+            // Asking the history is not worth finding in it again.
+            let history = input.contains("siecode")
+                && (input.contains("\"history\"") || input.contains("\"message\""));
+            if !history {
+                let name = item["name"].as_str().unwrap_or("shell");
+                found.push(("call", format!("{name} {input}")));
+            }
+        }
+        "function_call_output" | "custom_tool_call_output" => {
+            let output = match &item["output"] {
+                Value::Object(output) => result_text(output.get("content").unwrap_or(&Value::Null)),
+                other => result_text(other),
+            };
+            found.push(("result", output));
         }
         _ => {}
     }
@@ -585,8 +750,73 @@ mod tests {
         // The last line is still being written.
         text.push_str("{\"type\":\"assistant\"");
         std::fs::write(&file, &text).unwrap();
-        // SAFETY: tests that read CLAUDE_CONFIG_DIR are only this one.
+        // A Codex session of this project, and one of another project that is never read.
+        let codex = config.path().join("codex");
+        let day = codex.join("sessions").join("2026").join("12").join("05");
+        std::fs::create_dir_all(&day).unwrap();
+        let id = "01a247c7-2a4f-7842-9ff0-89562442612c";
+        let event = |kind: &str, payload: Value| {
+            line(
+                serde_json::json!({"timestamp":"2026-12-05T11:00:00Z","type":kind,"payload":payload}),
+            )
+        };
+        let say = |role: &str, kind: &str, text: &str| {
+            event(
+                "response_item",
+                serde_json::json!({"type":"message","role":role,
+                "content":[{"type":kind,"text":text}]}),
+            )
+        };
+        std::fs::write(
+            day.join(format!("rollout-2026-12-05T11-00-00-{id}.jsonl")),
+            [
+                event(
+                    "session_meta",
+                    serde_json::json!({"id":id,
+                    "cwd":format!("{}{}", project.path().display(), std::path::MAIN_SEPARATOR)}),
+                ),
+                say("developer", "input_text", "You are Codex, quagga rules"),
+                say(
+                    "user",
+                    "input_text",
+                    "<environment_context>quagga</environment_context>",
+                ),
+                say("user", "input_text", "Rename the quagga module"),
+                event(
+                    "response_item",
+                    serde_json::json!({"type":"custom_tool_call","name":"exec",
+                    "input":"await tools.exec_command({cmd:\"rg quagga\"})"}),
+                ),
+                event(
+                    "response_item",
+                    serde_json::json!({"type":"custom_tool_call_output",
+                    "output":[{"type":"input_text","text":"src/quagga.rs:1"}]}),
+                ),
+                say("assistant", "output_text", "Renamed quagga to okapi."),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        std::fs::write(
+            day.join("rollout-2026-12-05T12-00-00-0000.jsonl"),
+            [
+                event("session_meta", serde_json::json!({"cwd":"C:\\elsewhere"})),
+                say("user", "input_text", "Another project's quagga"),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        // SAFETY: tests that read CLAUDE_CONFIG_DIR and CODEX_HOME are only this one.
         unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", config.path()) };
+        unsafe { std::env::set_var("CODEX_HOME", &codex) };
+        let found = search(project.path(), "quagga").unwrap();
+        assert!(found.contains("codex"), "{found}");
+        assert!(found.contains("Rename the [quagga] module"), "{found}");
+        assert!(found.contains("rg [quagga]"), "{found}");
+        assert!(found.contains("Renamed [quagga] to okapi"), "{found}");
+        for absent in ["Another project", "environment_context", "You are Codex"] {
+            assert!(!found.contains(absent), "{absent}: {found}");
+        }
         let found = search(project.path(), "striped").unwrap();
         assert!(
             found.contains("result: fn zebra() { panic!(\"[striped]\") }"),
@@ -631,5 +861,6 @@ mod tests {
                 .starts_with("No earlier message")
         );
         unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") };
+        unsafe { std::env::remove_var("CODEX_HOME") };
     }
 }

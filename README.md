@@ -23,7 +23,9 @@ hidden test. Early figures, mostly one run per task: see [the details](#early-be
 | | Without SIECode | With SIECode |
 | --- | --- | --- |
 | A fresh Claude session continues earlier work (Haiku and Sonnet) | 0/3 | **3/3**, cheaper than resuming the old session |
+| A fresh Codex session continues earlier work (GPT-6.1-Sol) | 0/3 | **3/3**, as good as resuming the old session |
 | Claude answers questions about the code | 53 tool calls (Haiku), 81% correct (Sonnet) | **half the calls and cost**, 100% correct |
+| Codex answers questions about the code (GPT-6-Luna, GPT-6.1-Sol) | 62% and 86% correct | **96%** and **96%** |
 | A local model on one RTX 3080 Ti, questions | 63% correct, 87 calls (Claude Code) | **96%** correct, 33 calls (SIECode's agent) |
 | The same local model, code changes | 3/6 (Claude Code) | **5/6** (SIECode's agent) |
 | The same local model continues earlier work | 0/3 (Claude Code) | **2/3** |
@@ -59,8 +61,8 @@ error, the decision and its reason, what was already tried. SIECode keeps them f
 | `history vendor folder rule` | The earlier messages that match, most relevant first |
 | `message 120` | One message exactly as it was, with its neighbours |
 
-SIECode reads Claude Code's own session files without changing them, and its local agent's
-archive, into one search index. That covers sessions started inside or outside SIECode, and the
+SIECode reads Claude Code's and Codex's own session files without changing them, and its local
+agent's archive, into one search index. A session started in one agent can be continued in another. That covers sessions started inside or outside SIECode, and the
 asking session's own beginning after it was compacted. A new session can therefore pick up
 unfinished work instead of starting over, so you can start one before quality drops.
 
@@ -84,8 +86,8 @@ Nothing leaves your machine except what your chosen agent sends to its own provi
 
 ## Early benchmark results
 
-Real runs on SIECode's own source: Claude through Claude Code (version 2.1.334), and a local
-model through Claude Code and SIECode's own agent. These are early results, mostly from one run
+Real runs on SIECode's own source: Claude through Claude Code (version 2.1.334), OpenAI's models
+through Codex (codex-cli 0.167.1), and a local model through Claude Code and SIECode's own agent. These are early results, mostly from one run
 per task. The scripts are in [tests](tests) so anyone can repeat them, and details are
 in the [performance notes](docs/performance.md).
 
@@ -116,6 +118,19 @@ new feature, a parameter carried through to a server, and two bugs described onl
 symptoms. With the map, Haiku solved 6/6 instead of 5/6 and read 42% less tool output. Sonnet
 solved 6/6 either way at the same cost. When a task already names the code to change, plain
 text search is about as good, and the benefit is mainly fewer mistakes.
+
+**Codex.** The same three benchmarks with GPT-6-Luna and GPT-6.1-Sol in Codex, which SIECode
+starts with the map and its instruction attached. Without the instruction Codex never used the map.
+
+| | GPT-6-Luna | GPT-6.1-Sol |
+| --- | --- | --- |
+| Questions correct | 62% → **96%** | 86% → **96%** |
+| Code changes solved | 5/6 → 5/6 | 5/6 → **6/6** |
+| Continuing in a new session | 0/3 → **2/3** (resuming: 1/3) | 0/3 → **3/3** (resuming: 3/3) |
+
+Codex uses the map alongside its own shell searches rather than instead of them, so with the map
+it made more tool calls, not fewer: the gain is in correct answers and finished work. SIECode
+reads Codex's sessions too, so a fresh session found what an earlier one was told.
 
 **A local model.** The same tasks with Qwen3.6-35B-A3B (4-bit) on one RTX 3080 Ti, through
 Claude Code and through SIECode's own agent. Same model, same machine, so the difference is the

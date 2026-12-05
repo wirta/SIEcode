@@ -16,7 +16,7 @@ const VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-2
 /// used Grep and Read even when the map was offered.
 pub const INSTRUCTIONS: &str = "This project has a SIECode map (the map tool of the siecode MCP \
 server, mcp__siecode__map in Claude Code) that is current with the files on disk. Use it before \
-Grep, Glob or Read. When the question names code, ask explain NAME for what it uses and what uses \
+searching or reading files (Grep, Glob, Read, rg). When the question names code, ask explain NAME for what it uses and what uses \
 it, impact NAME before changing it, or path FROM TO. When it describes behaviour in words, ask \
 find WORDS first. Use overview only for questions about the whole project. Then read only the \
 line ranges the map points to. The map also keeps every earlier conversation in this project, \

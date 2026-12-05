@@ -57,13 +57,19 @@ impl Agent {
                 if program.contains('\'') || project.contains('\'') {
                     return Ok(());
                 }
+                // Codex does not pass an MCP server's instructions to the model, and without them
+                // it searches with rg and never asks the map. A JSON string is a TOML basic string.
+                let instructions = serde_json::to_string(crate::mcp::INSTRUCTIONS)
+                    .map_err(|error| error.to_string())?;
                 command
                     .arg("-c")
                     .arg(format!("mcp_servers.siecode.command='{program}'"))
                     .arg("-c")
                     .arg(format!(
                         "mcp_servers.siecode.args=['mcp', '--project', '{project}']"
-                    ));
+                    ))
+                    .arg("-c")
+                    .arg(format!("developer_instructions={instructions}"));
             }
         }
         Ok(())
@@ -345,5 +351,32 @@ impl Agent {
             command.arg("--").arg(prompt);
         }
         Ok(command)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_gets_the_map_and_its_instruction() {
+        let mut command = Command::new("codex");
+        Agent::Codex
+            .attach_map(&mut command, Path::new(r"C:\work\app"))
+            .unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.contains(&r"mcp_servers.siecode.args=['mcp', '--project', 'C:\work\app']".into())
+        );
+        let instructions = args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("developer_instructions="))
+            .unwrap();
+        // The value is quoted and escaped, so Codex reads it back as the same text.
+        let text: String = serde_json::from_str(instructions).unwrap();
+        assert_eq!(text, crate::mcp::INSTRUCTIONS);
     }
 }
