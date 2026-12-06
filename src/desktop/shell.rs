@@ -3,7 +3,7 @@
 
 //! The frame around a conversation: project, conversations, permissions and footer.
 use super::chat;
-use super::mascot::{self, Busy};
+use super::mascot::{self, Busy, Mood};
 use super::theme::{self, Icon, button, icon_button, pixel};
 use super::{Permission, Provider, Workspace};
 use eframe::egui::{
@@ -33,8 +33,9 @@ impl Workspace {
             pos2(rect.left() + margin, rect.top() + HEADER),
             vec2(rect.width() - margin, 47.0),
         );
-        let title = theme::heading(ui, head, "CONVERSATIONS");
-        let plus = pos2(title.right() + 18.0, head.center().y);
+        theme::heading(ui, head, "CONVERSATIONS");
+        // As far from the panel's edge as the inspector's signs are from the window's.
+        let plus = pos2(rect.right() - margin - 7.0, head.center().y);
         let idle = self.work.is_none();
         let ready = idle && self.project.is_some();
         if theme::bare_icon_button(ui, Icon::Plus, plus, ready, "New conversation").clicked() {
@@ -236,6 +237,7 @@ impl Workspace {
         let outer = Rect::from_min_max(rect.min, rect.max + vec2(divider, 0.0));
         let mut ui = theme::area(ui, outer, "chat", theme::column());
         let mut earlier = false;
+        let mut opened = None;
         let width = rect.width() - 46.0;
         let margin = egui::Margin {
             left: 23,
@@ -249,13 +251,36 @@ impl Workspace {
             Provider::Codex => "CODEX",
             Provider::Claude => "CLAUDE CODE",
         };
-        let busy = self.work.as_ref().map(|work| Busy {
-            seconds: work.started.elapsed().as_secs_f32(),
-            seed: work.seed,
-            doing: &self.doing,
-            tokens: self.live.tokens,
-            waiting: self.approval.is_some(),
-        });
+        // The mascot acts out the newest call, and dozes while only background work runs.
+        let mood = if self.approval.is_some() {
+            Mood::Asking
+        } else if let Some(kind) = self.overview.current() {
+            Mood::Calling(kind)
+        } else if !self.live.text.is_empty() {
+            Mood::Writing
+        } else {
+            Mood::Thinking
+        };
+        let background = format!(
+            "In the background · {}",
+            self.overview.background_names().join(", ")
+        );
+        let busy = match &self.work {
+            Some(work) => Some(Busy {
+                seconds: work.started.elapsed().as_secs_f32(),
+                seed: work.seed,
+                doing: &self.doing,
+                tokens: self.live.tokens,
+                mood,
+            }),
+            None => self.overview.waited().map(|waited| Busy {
+                seconds: waited.as_secs_f32(),
+                seed: 0,
+                doing: &background,
+                tokens: 0,
+                mood: Mood::Dozing,
+            }),
+        };
         theme::follow(
             &mut ui,
             &self.session,
@@ -269,12 +294,18 @@ impl Workspace {
                             .clicked(ui);
                         ui.add_space(16.0);
                     }
-                    chat::messages(ui, agent, &mut self.messages, &self.live.text, busy);
+                    let messages = &mut self.messages;
+                    if let Some(path) = chat::messages(ui, agent, messages, &self.live.text, busy) {
+                        opened = Some(path);
+                    }
                 });
             },
         );
         if earlier {
             self.load_earlier(ui.ctx());
+        }
+        if let Some(path) = opened {
+            self.picture = Some(chat::Viewed::open(ui.ctx(), &path));
         }
     }
 
@@ -332,7 +363,7 @@ impl Workspace {
                         .auto_shrink([false, true]),
                     |ui| {
                         let details = pixel(&approval.details, 19.0);
-                        ui.add(egui::Label::new(details).selectable(true).wrap());
+                        ui.add(egui::Label::new(details).selectable(true).sense(theme::drag_select(ui)).wrap());
                     },
                 );
                 ui.horizontal_wrapped(|ui| {

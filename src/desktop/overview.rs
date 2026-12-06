@@ -10,6 +10,9 @@ struct Call {
     /// The agent's id for the call; empty for the local agent, which runs one at a time.
     id: String,
     label: String,
+    /// What the agent said the call is for, when it said so.
+    purpose: String,
+    kind: Kind,
     started: Instant,
 }
 
@@ -99,20 +102,37 @@ impl Overview {
             .collect();
     }
 
-    pub fn called(&mut self, id: &str, name: &str, reference: &str) {
+    /// The agent called a tool. `arguments` is the call's input as JSON.
+    pub fn called(&mut self, id: &str, name: &str, reference: &str, arguments: &str) {
         self.total += 1;
-        match kind(name, reference) {
+        let kind = kind(name, reference);
+        match kind {
             Kind::Map => self.map += 1,
             Kind::Search => self.searches += 1,
             Kind::Read => self.reads += 1,
-            Kind::Other => {}
+            _ => {}
         }
         let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
         self.calls.push(Call {
             id: id.to_owned(),
             label: label.chars().take(160).collect(),
+            purpose: purpose(arguments),
+            kind,
             started: Instant::now(),
         });
+    }
+
+    /// The kind of the newest call that has not returned.
+    pub fn current(&self) -> Option<Kind> {
+        self.calls.last().map(|call| call.kind)
+    }
+
+    /// How long the oldest background command has run, while any does.
+    pub fn waited(&self) -> Option<Duration> {
+        self.background
+            .iter()
+            .map(|(_, since)| since.elapsed())
+            .max()
     }
 
     /// The call returned `text`. A test command's result is kept as the latest of its kind.
@@ -186,7 +206,11 @@ impl Overview {
         }
         let last = output.trim_end().lines().last().unwrap_or_default();
         for (index, call) in self.calls.iter().enumerate() {
-            let mut text = call.label.clone();
+            let mut text = if call.purpose.is_empty() {
+                call.label.clone()
+            } else {
+                format!("{} · {}", call.purpose, call.label)
+            };
             // Only the newest call, when it runs a command, writes the output.
             let command = call.label.split_whitespace().next().unwrap_or_default();
             let command = matches!(
@@ -270,11 +294,31 @@ fn thousands(number: usize) -> String {
     }
 }
 
-enum Kind {
+/// What kind of work a call is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
     Map,
     Search,
     Read,
+    Edit,
+    Test,
+    /// Waiting: a sleep, or a look at a background command's output.
+    Wait,
+    /// Another command.
+    Run,
     Other,
+}
+
+/// The purpose an agent gives a call, as Claude Code's `description`.
+fn purpose(arguments: &str) -> String {
+    let input = serde_json::from_str::<serde_json::Value>(arguments).unwrap_or_default();
+    let text = input["description"].as_str().unwrap_or_default();
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect()
 }
 
 /// What kind of work a call is, from its tool and what it works on.
@@ -289,6 +333,18 @@ fn kind(name: &str, reference: &str) -> Kind {
     if matches!(name.as_str(), "read" | "view" | "notebookread") {
         return Kind::Read;
     }
+    if matches!(
+        name.as_str(),
+        "edit" | "write" | "multiedit" | "notebookedit" | "apply_patch"
+    ) {
+        return Kind::Edit;
+    }
+    if matches!(
+        name.as_str(),
+        "bashoutput" | "taskoutput" | "monitor" | "wait" | "sleep"
+    ) {
+        return Kind::Wait;
+    }
     if matches!(name.as_str(), "run" | "bash" | "powershell") {
         let command = reference.trim_start().to_ascii_lowercase();
         // A shell wrapper first names the shell; the command follows it.
@@ -296,12 +352,16 @@ fn kind(name: &str, reference: &str) -> Kind {
             .rsplit_once(" -command ")
             .map_or(command.as_str(), |(_, rest)| rest)
             .trim_start_matches(['"', '\'']);
+        if is_test(command) {
+            return Kind::Test;
+        }
         let first = command.split_whitespace().next().unwrap_or_default();
         return match first {
             "rg" | "grep" | "findstr" | "select-string" | "find" | "fd" => Kind::Search,
             "get-childitem" | "dir" | "ls" | "gci" | "tree" => Kind::Search,
             "cat" | "type" | "get-content" | "gc" | "head" | "tail" | "sed" | "more" => Kind::Read,
-            _ => Kind::Other,
+            "sleep" | "start-sleep" | "timeout" => Kind::Wait,
+            _ => Kind::Run,
         };
     }
     Kind::Other
@@ -452,11 +512,21 @@ mod tests {
     #[test]
     fn calls_are_counted_by_kind() {
         let mut overview = Overview::default();
-        overview.called("a", "mcp__siecode__map", "Journal");
-        overview.called("b", "Grep", "fn main");
-        overview.called("c", "run", r#""powershell.exe" -Command "rg -n Turn src""#);
-        overview.called("d", "Read", "src/main.rs");
-        overview.called("e", "Bash", "cargo test --locked");
+        overview.called("a", "mcp__siecode__map", "Journal", "{}");
+        overview.called("b", "Grep", "fn main", "{}");
+        overview.called(
+            "c",
+            "run",
+            r#""powershell.exe" -Command "rg -n Turn src""#,
+            "",
+        );
+        overview.called("d", "Read", "src/main.rs", "{}");
+        overview.called(
+            "e",
+            "Bash",
+            "cargo test --locked",
+            r#"{"command": "cargo test --locked", "description": "Run the tests"}"#,
+        );
         assert_eq!(
             (
                 overview.map,
@@ -465,6 +535,12 @@ mod tests {
                 overview.total
             ),
             (1, 2, 1, 5)
+        );
+        assert_eq!(overview.current(), Some(Kind::Test));
+        let now = overview.now(None, None, "");
+        assert!(
+            now.iter()
+                .any(|row| row.text == "Run the tests · Bash cargo test --locked")
         );
         overview.returned("e", "test result: ok. 2 passed; 0 failed", "10:00".into());
         assert_eq!(overview.tests.len(), 1);

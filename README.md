@@ -283,12 +283,18 @@ siecode map --project C:\Projects\MyApp -- "history"
 Shift+Enter starts a new line. Conversations are on the left and file changes and activity on the
 right: click a changed file to see its difference over the whole window. **ACTIVITY** shows what
 happens **now** (what the agent is doing, for how long, a question waiting for your answer, calls
-that have not returned with their latest output line, and commands in the background), what
+that have not returned with what the agent said they are for and their latest output line, and
+commands in the background), what
 **this conversation** has done (context in use, turns, calls, file reads, map questions against
 the agent's own searches, and the latest result of each test command), and a **log** of what the
-conversation does not show, such as errors, retries and permission decisions. F11 toggles full screen. While an agent works, the mascot at the end of the conversation
-shows that it is busy, for how long, and what it did last. Every tool call appears in the
-conversation, and opening it shows what it sent and got back. You can select and copy any text.
+conversation does not show, such as errors, retries and permission decisions, which its CLEAR
+button empties. F11 toggles full screen. While an agent works, the mascot at the end of the
+conversation acts out what it does: it munches files it reads, digs when it searches, fidgets
+through test runs and ponders while it thinks. It dozes while only background commands run, and
+shows for how long and what the agent did last. Every tool call appears in the conversation, and
+opening it shows what it sent and got back. You can select and copy any text, also on a touch
+screen with a mouse. Images you attach go to the agent and appear in your message; click one to
+see it over the whole window.
 You can send new instructions while the agent works, and continue a task that was stopped.
 
 Codex and Claude Code keep running between your messages, so commands they started in the

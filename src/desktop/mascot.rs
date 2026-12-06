@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The mascot, drawn cell by cell from its SVG so that it can move: the still one on the
-//! start screen, and the busy one beside the conversation while an agent works.
+//! start screen, and the busy one at the end of the conversation, which acts out what the
+//! agent does and dozes while it waits for work in the background.
+use super::overview::Kind;
 use super::theme;
 use eframe::egui::{Color32, Painter, Pos2, Rect, Sense, Ui, pos2, vec2};
 use std::sync::LazyLock;
@@ -96,9 +98,11 @@ fn parse(svg: &str) -> Option<Drawing> {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Eyes {
     Open,
+    /// Half shut, on the way into and out of a blink.
+    Squint,
     Closed,
     /// Looking left or right by one cell.
     Look(i32),
@@ -134,29 +138,53 @@ impl Pose {
     }
 }
 
-/// The animations, each with the words that go with it.
+/// What the agent is up to, which picks the mascot's act.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mood {
+    Thinking,
+    /// Writing its reply.
+    Writing,
+    /// Running a call of this kind.
+    Calling(Kind),
+    /// Waiting for the user's answer.
+    Asking,
+    /// Idle, while commands run in the background.
+    Dozing,
+}
+
 /// An animation: the pose at a time in seconds.
 type Act = fn(f32) -> Pose;
 
-const ACTS: &[(Act, &[&str])] = &[
-    (munch, &["Munching", "Chomping", "Nibbling", "Crunching"]),
-    (
-        ponder,
-        &["Pondering", "Mulling it over", "Noodling", "Ruminating"],
-    ),
-    (
-        hop,
-        &["Hopping through code", "Bouncing around", "Skipping along"],
-    ),
-    (wiggle, &["Wiggling", "Shimmying", "Jiggling the bits"]),
-    (juggle, &["Juggling tokens", "Tinkering", "Shuffling ideas"]),
-    (
-        sparkle,
-        &["Scheming", "Conjuring", "Percolating", "Brewing"],
-    ),
-    (spin, &["Whirling", "Spinning up", "Doing a twirl"]),
-    (dig, &["Digging", "Rummaging", "Sniffing around"]),
-];
+/// The act for a mood, and the words that go with it.
+fn play(mood: Mood) -> (Act, &'static [&'static str]) {
+    match mood {
+        Mood::Thinking => (
+            ponder,
+            &["Pondering", "Mulling it over", "Noodling", "Ruminating"],
+        ),
+        Mood::Writing => (sparkle, &["Scribbling", "Conjuring", "Brewing a reply"]),
+        Mood::Asking => (expect, &["Waiting for you"]),
+        Mood::Dozing => (doze, &["Dozing", "Napping", "Snoozing", "Resting its eyes"]),
+        Mood::Calling(kind) => match kind {
+            Kind::Read => (munch, &["Munching", "Chomping", "Nibbling", "Crunching"]),
+            Kind::Search => (dig, &["Digging", "Rummaging", "Sniffing around"]),
+            Kind::Map => (
+                spin,
+                &["Getting its bearings", "Whirling", "Reading the map"],
+            ),
+            Kind::Edit => (juggle, &["Tinkering", "Juggling lines", "Shuffling bits"]),
+            Kind::Test => (
+                wiggle,
+                &["Fidgeting", "Crossing fingers", "Jiggling the bits"],
+            ),
+            Kind::Wait => (doze, &["Dozing", "Napping", "Snoozing"]),
+            Kind::Run | Kind::Other => (
+                hop,
+                &["Hopping through code", "Bouncing around", "Skipping along"],
+            ),
+        },
+    }
+}
 
 fn wave(t: f32, per_second: f32) -> f32 {
     (t * per_second * std::f32::consts::TAU).sin()
@@ -293,9 +321,96 @@ fn dig(t: f32) -> Pose {
     }
 }
 
-/// Whether the eyes are shut for a blink, about every four seconds.
-fn blinking(t: f32) -> bool {
-    (t % 4.3) > 4.15
+/// Waiting for the user, looking up now and then.
+fn expect(t: f32) -> Pose {
+    Pose {
+        lift: wave(t, 0.4) * 0.2,
+        eyes: if (t * 0.5).fract() < 0.3 {
+            Eyes::Look(1)
+        } else {
+            Eyes::Open
+        },
+        ..Pose::still()
+    }
+}
+
+/// Eyes shut and slow breaths, while z's drift up and away.
+fn doze(t: f32) -> Pose {
+    let bits = (0..3)
+        .map(|n| {
+            let age = (t * 0.35 + n as f32 / 3.0).fract();
+            (9.5 + age * 2.0 + wave(age, 1.0) * 0.6, 1.0 - age * 5.0)
+        })
+        .collect();
+    Pose {
+        squash: 0.97 + wave(t, 0.25) * 0.03,
+        eyes: Eyes::Closed,
+        bits,
+        ..Pose::still()
+    }
+}
+
+/// Time is cut into slots of this many seconds, and each slot has one blink, or two in quick
+/// succession, somewhere in its first `BLINK_WITHIN` seconds.
+const BLINK_SLOT: f32 = 7.0;
+const BLINK_WITHIN: f32 = 4.0;
+/// One blink: squeezed, shut, squeezed again.
+const BLINK: f32 = 0.2;
+/// A double blink's second blink starts this long after its first.
+const AGAIN: f32 = 0.32;
+
+/// A few bits that differ from slot to slot but are the same every time a slot is asked about.
+fn scramble(slot: u64) -> u64 {
+    let mut bits = slot.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    bits ^= bits >> 31;
+    bits = bits.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    bits ^ bits >> 29
+}
+
+/// When the blink in the slot starts, in seconds into it, and whether it blinks twice. The
+/// gaps between blinks vary from three to eleven seconds; one slot in eight rests without a
+/// blink, and one blink in twelve is a double.
+fn slot_blink(slot: u64) -> Option<(f32, bool)> {
+    let bits = scramble(slot);
+    if bits.is_multiple_of(8) {
+        return None;
+    }
+    let start = (bits >> 8) % 1000;
+    let start = start as f32 / 1000.0 * BLINK_WITHIN;
+    Some((start, scramble(slot + (1 << 32)).is_multiple_of(12)))
+}
+
+/// The eyes at time `t` while they blink.
+fn blink(t: f32) -> Option<Eyes> {
+    let slot = (t / BLINK_SLOT) as u64;
+    let (start, double) = slot_blink(slot)?;
+    let mut into = t - slot as f32 * BLINK_SLOT - start;
+    if double && into >= AGAIN {
+        into -= AGAIN;
+    }
+    match into {
+        0.0..0.05 | 0.15..BLINK => Some(Eyes::Squint),
+        0.05..0.15 => Some(Eyes::Closed),
+        _ => None,
+    }
+}
+
+/// Seconds until the eyes may next change, between blinks.
+fn until_blink(t: f32) -> f32 {
+    let slot = (t / BLINK_SLOT) as u64;
+    let into = t - slot as f32 * BLINK_SLOT;
+    let mut changes = vec![BLINK_SLOT];
+    if let Some((start, double)) = slot_blink(slot) {
+        changes.push(start);
+        if double {
+            changes.push(start + AGAIN);
+        }
+    }
+    changes
+        .into_iter()
+        .filter(|&change| change > into)
+        .fold(BLINK_SLOT, f32::min)
+        - into
 }
 
 fn paint(painter: &Painter, at: Pos2, cell: f32, pose: &Pose) {
@@ -310,7 +425,7 @@ fn paint(painter: &Painter, at: Pos2, cell: f32, pose: &Pose) {
     let color = drawing.color;
     let mut cells = drawing.cells;
     match pose.eyes {
-        Eyes::Open => {}
+        Eyes::Open | Eyes::Squint => {}
         Eyes::Closed => EYES
             .iter()
             .for_each(|&(row, column)| cells[row][column] = true),
@@ -346,6 +461,22 @@ fn paint(painter: &Painter, at: Pos2, cell: f32, pose: &Pose) {
             painter.rect_filled(block(left, top, width, height), 0.0, color);
         }
     }
+    if let Eyes::Squint = pose.eyes {
+        // The holes narrow to a slit from above and below.
+        for (row, column) in EYES {
+            let column = if pose.turn < 0.0 {
+                SIZE - 1 - column
+            } else {
+                column
+            };
+            let shift = pose.lean * cell * (1.0 - row as f32 / (SIZE - 1) as f32);
+            let top = ground - (SIZE - row) as f32 * height;
+            let left = middle + (column as f32 - SIZE as f32 / 2.0) * width + shift;
+            let lid = height * 0.35;
+            painter.rect_filled(block(left, top, width, lid), 0.0, color);
+            painter.rect_filled(block(left, top + height - lid, width, lid), 0.0, color);
+        }
+    }
     for &(x, y) in &pose.bits {
         let place = at + vec2(x, y) * cell;
         let size = (cell * 0.8).max(2.0);
@@ -357,61 +488,45 @@ fn paint(painter: &Painter, at: Pos2, cell: f32, pose: &Pose) {
 pub fn still(ui: &Ui, rect: Rect) {
     let t = ui.input(|input| input.time) as f32;
     let pose = Pose {
-        eyes: if blinking(t) {
-            Eyes::Closed
-        } else {
-            Eyes::Open
-        },
+        eyes: blink(t).unwrap_or(Eyes::Open),
         ..Pose::still()
     };
     paint(ui.painter(), rect.min, rect.width() / SIZE as f32, &pose);
-    let wait = if blinking(t) { 0.05 } else { 4.15 - t % 4.3 };
+    // Each step of a blink is drawn; between blinks nothing moves.
+    let wait = match blink(t) {
+        Some(_) => 0.02,
+        None => until_blink(t),
+    };
     ui.ctx()
         .request_repaint_after(Duration::from_secs_f32(wait.max(0.02)));
 }
 
 /// What the agent is up to, for the busy line.
 pub struct Busy<'a> {
-    /// Seconds since the agent started, which also picks the animation.
+    /// Seconds since the agent started, or since it began to wait.
     pub seconds: f32,
-    /// A number that differs between runs, so each run starts with its own act.
+    /// A number that differs between runs, so each run starts with its own words.
     pub seed: u64,
     /// What it reported last, such as the file it reads.
     pub doing: &'a str,
     pub tokens: usize,
-    pub waiting: bool,
+    pub mood: Mood,
 }
 
-/// One line at the end of the conversation: the moving mascot, a playful word that changes
-/// every few seconds, the time and tokens so far, and what the agent reported last.
+/// One line at the end of the conversation: the mascot acting out what the agent does, a
+/// playful word for it that changes every few seconds, the time and tokens so far, and what
+/// the agent reported last.
 pub fn busy(ui: &mut Ui, busy: &Busy<'_>) {
     const CELL: f32 = 4.0;
-    const ACT_SECONDS: f32 = 7.0;
+    const WORD_SECONDS: f32 = 7.0;
     let t = busy.seconds;
-    let round = (t / ACT_SECONDS) as u64 + busy.seed;
-    let (act, words) = ACTS[(round % ACTS.len() as u64) as usize];
-    let mut pose = if busy.waiting {
-        // It waits for the user, looking up now and then.
-        Pose {
-            lift: wave(t, 0.4) * 0.2,
-            eyes: if (t * 0.5).fract() < 0.3 {
-                Eyes::Look(1)
-            } else {
-                Eyes::Open
-            },
-            ..Pose::still()
-        }
-    } else {
-        act(t)
-    };
-    if matches!(pose.eyes, Eyes::Open) && blinking(t) {
-        pose.eyes = Eyes::Closed;
+    let (act, words) = play(busy.mood);
+    let mut pose = act(t);
+    if let (Eyes::Open, Some(eyes)) = (pose.eyes, blink(t)) {
+        pose.eyes = eyes;
     }
-    let word = if busy.waiting {
-        "Waiting for you"
-    } else {
-        words[(round / ACTS.len() as u64 % words.len() as u64) as usize]
-    };
+    let round = (t / WORD_SECONDS) as u64 + busy.seed;
+    let word = words[(round % words.len() as u64) as usize];
     let height = 62.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let figure = pos2(rect.left() + 14.0, rect.top() + 10.0);
@@ -433,8 +548,10 @@ pub fn busy(ui: &mut Ui, busy: &Busy<'_>) {
         let galley = theme::single_line(painter, &line, 16.0, theme::DIM, room);
         painter.galley(text + vec2(0.0, 26.0), galley, theme::DIM);
     }
-    // About 30 frames a second is smooth for pixel art and light on the processor.
-    ui.ctx().request_repaint_after(Duration::from_millis(33));
+    // About 30 frames a second is smooth for pixel art and light on the processor; a doze
+    // that may last long needs far fewer.
+    let frame = if busy.mood == Mood::Dozing { 125 } else { 33 };
+    ui.ctx().request_repaint_after(Duration::from_millis(frame));
 }
 
 #[cfg(test)]
@@ -461,8 +578,56 @@ mod tests {
     }
 
     #[test]
+    fn blinks_come_at_varying_gaps_and_sometimes_twice() {
+        // Sampled every 10 ms over ten minutes, as frames would.
+        let mut starts = Vec::new();
+        let mut was = false;
+        let mut squeezed_first = true;
+        for step in 0..60_000 {
+            let t = step as f32 * 0.01;
+            let eyes = blink(t);
+            if eyes.is_some() && !was {
+                starts.push(t);
+                squeezed_first &= matches!(eyes, Some(Eyes::Squint));
+            }
+            was = eyes.is_some();
+            if eyes.is_none() {
+                // Nothing is missed while waiting for the next change.
+                assert!(blink(t + until_blink(t) - 0.001).is_none(), "{t}");
+            }
+        }
+        assert!(squeezed_first);
+        let gaps: Vec<f32> = starts.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let doubles = gaps.iter().filter(|&&gap| gap < 0.4).count();
+        let longest = gaps.iter().copied().fold(0.0, f32::max);
+        let average = 600.0 / starts.len() as f32;
+        let shortest = gaps
+            .iter()
+            .copied()
+            .filter(|&gap| gap > 0.4)
+            .fold(f32::MAX, f32::min);
+        assert!(starts[0] < BLINK_SLOT * 2.0, "{}", starts[0]);
+        assert!((1..=12).contains(&doubles), "{doubles}");
+        assert!(shortest >= 2.9, "{shortest}");
+        assert!(longest > 12.0 && longest < 22.0, "{longest}");
+        assert!((6.0..10.0).contains(&average), "{average}");
+    }
+
+    #[test]
     fn every_act_has_words_and_stays_near_its_place() {
-        for (act, words) in ACTS {
+        let kinds = [
+            Kind::Map,
+            Kind::Search,
+            Kind::Read,
+            Kind::Edit,
+            Kind::Test,
+            Kind::Wait,
+            Kind::Run,
+            Kind::Other,
+        ];
+        let moods = [Mood::Thinking, Mood::Writing, Mood::Asking, Mood::Dozing];
+        let moods = moods.into_iter().chain(kinds.map(Mood::Calling));
+        for (act, words) in moods.map(play) {
             assert!(!words.is_empty());
             for step in 0..200 {
                 let pose = act(step as f32 * 0.05);

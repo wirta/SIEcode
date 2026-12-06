@@ -448,18 +448,22 @@ pub fn complete(
     reply
 }
 
-pub fn image_message(prompt: &str, paths: &[std::path::PathBuf]) -> Result<Value, String> {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
+/// An attached image, checked and read.
+pub struct Image {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// Read the images attached to a message: up to four PNG, JPEG or BMP files of at most
+/// 16 MiB together and 4K pixels each.
+pub fn read_images(paths: &[std::path::PathBuf]) -> Result<Vec<Image>, String> {
     use image::ImageFormat::{Bmp, Jpeg, Png};
     const LIMIT: u64 = 16 * 1024 * 1024;
-    if paths.is_empty() {
-        return Ok(json!(prompt));
-    }
     if paths.len() > 4 {
         return Err("Attach up to four images per message".into());
     }
     let mut remaining = LIMIT;
-    let mut parts = vec![json!({"type":"text", "text":prompt})];
+    let mut images = Vec::new();
     for path in paths {
         let file =
             std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -497,7 +501,24 @@ pub fn image_message(prompt: &str, paths: &[std::path::PathBuf]) -> Result<Value
         {
             return Err("Attachment dimensions exceed the supported image size".into());
         }
-        parts.push(json!({"type":"image_url", "image_url":{"url":format!("data:{mime};base64,{}", STANDARD.encode(bytes))}}));
+        images.push(Image { mime, bytes });
+    }
+    Ok(images)
+}
+
+pub fn image_message(prompt: &str, paths: &[std::path::PathBuf]) -> Result<Value, String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    if paths.is_empty() {
+        return Ok(json!(prompt));
+    }
+    let mut parts = vec![json!({"type":"text", "text":prompt})];
+    for image in read_images(paths)? {
+        let url = format!(
+            "data:{};base64,{}",
+            image.mime,
+            STANDARD.encode(image.bytes)
+        );
+        parts.push(json!({"type":"image_url", "image_url":{"url":url}}));
     }
     Ok(json!(parts))
 }

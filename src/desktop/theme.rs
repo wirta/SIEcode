@@ -181,6 +181,16 @@ pub fn area(ui: &mut Ui, rect: Rect, salt: &str, layout: egui::Layout) -> Ui {
     child
 }
 
+/// How selectable text senses the pointer. egui stops drag-selecting text once it has seen a
+/// touch screen, so that a finger scrolls instead; a mouse still selects by dragging there.
+pub fn drag_select(ui: &Ui) -> Sense {
+    if ui.input(|input| input.any_touches()) {
+        Sense::click()
+    } else {
+        Sense::click_and_drag()
+    }
+}
+
 /// Show a scroll area whose bar appears while the content moves and then fades out. The
 /// bar also appears under the pointer, so it can be dragged.
 pub fn scroll<R>(
@@ -431,6 +441,44 @@ pub fn icon_button(ui: &mut Ui, kind: Icon, size: f32, enabled: bool, hint: &str
     response.on_hover_text(hint)
 }
 
+/// A view over the whole window, closed by its close button or Esc. `head` fills the header
+/// row from the right, beside the close button, and `body` the rest. True when it closes.
+pub fn full_view(
+    ctx: &egui::Context,
+    id: &str,
+    head: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui),
+) -> bool {
+    let size = ctx.screen_rect().shrink(SECTION).size() - vec2(36.0, 36.0);
+    let mut close = false;
+    let modal = egui::Modal::new(egui::Id::new(id))
+        .frame(
+            egui::Frame::new()
+                .fill(CARD)
+                .stroke(Stroke::new(LINE, TEXT))
+                .inner_margin(18),
+        )
+        .show(ctx, |ui| {
+            ui.set_min_size(size);
+            ui.set_max_size(size);
+            ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
+            ui.allocate_ui_with_layout(vec2(size.x, BOX), row_right(), |ui| {
+                close = icon_button(ui, Icon::Close, BOX, true, "Close (Esc)").clicked();
+                head(ui);
+            });
+            body(ui);
+        });
+    close || modal.should_close()
+}
+
+/// The title of a full view, in what is left of its header row.
+pub fn view_title(ui: &Ui, text: &str) {
+    let galley = single_line(ui.painter(), text, 19.0, BODY, ui.available_width());
+    let rect = ui.max_rect();
+    let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, BODY);
+}
+
 /// An icon button without a border, in the same box as the framed ones.
 pub fn bare_icon_button(
     ui: &mut Ui,
@@ -604,4 +652,55 @@ pub fn chevron(ui: &Ui, rect: Rect, color: Color32) {
         ui.painter()
             .line_segment([tip, tip + vec2(side, -6.0)], stroke);
     }
+}
+
+/// Drag across the top of what `add` draws in a following scroll area, as a mouse would, and
+/// tell whether text was selected.
+#[cfg(test)]
+pub fn drag_selects(touch_screen: bool, add: &mut dyn FnMut(&mut Ui)) -> bool {
+    let ctx = egui::Context::default();
+    install(&ctx);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
+    let mut frame = |events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut ui = area(ui, screen, "chat", column());
+                let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                follow(&mut ui, "session", scroll, |ui| add(ui));
+            });
+        });
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let y = 40.0;
+    frame(vec![]);
+    if touch_screen {
+        // A finger that touched the screen once makes egui treat it as a touch screen.
+        let touch = |phase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(1),
+            phase,
+            pos: egui::pos2(700.0, 500.0),
+            force: None,
+        };
+        frame(vec![touch(egui::TouchPhase::Start)]);
+        frame(vec![touch(egui::TouchPhase::End)]);
+    }
+    frame(vec![egui::Event::PointerMoved(egui::pos2(30.0, y))]);
+    frame(vec![button(egui::pos2(30.0, y), true)]);
+    for x in [60.0, 100.0, 140.0, 180.0] {
+        frame(vec![egui::Event::PointerMoved(egui::pos2(x, y))]);
+    }
+    frame(vec![button(egui::pos2(180.0, y), false)]);
+    frame(vec![]);
+    egui::text_selection::LabelSelectionState::load(&ctx).has_selection()
 }

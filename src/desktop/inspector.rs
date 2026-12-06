@@ -194,35 +194,16 @@ impl Workspace {
             return;
         };
         let idle = self.work.is_none();
-        let size = ctx.screen_rect().shrink(theme::SECTION).size() - vec2(36.0, 36.0);
         let mut decision = None;
-        let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("review-diff"))
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::CARD)
-                    .stroke(Stroke::new(theme::LINE, theme::TEXT))
-                    .inner_margin(18),
-            )
-            .show(ctx, |ui| {
-                ui.set_min_size(size);
-                ui.set_max_size(size);
-                ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
-                let head = vec2(size.x, DECISION_HEIGHT.max(theme::BOX));
-                ui.allocate_ui_with_layout(head, theme::row_right(), |ui| {
-                    if theme::icon_button(ui, Icon::Close, theme::BOX, true, "Close (Esc)")
-                        .clicked()
-                    {
-                        close = true;
-                    }
-                    decision = decisions(ui, change, idle);
-                    let text = format!("{}  ·  {}", change.path, kind(change));
-                    let width = ui.available_width();
-                    let galley = theme::single_line(ui.painter(), &text, 19.0, theme::BODY, width);
-                    let rect = ui.max_rect();
-                    let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
-                    ui.painter().galley(at, galley, theme::BODY);
-                });
+        let closed = theme::full_view(
+            ctx,
+            "review-diff",
+            |ui| {
+                // The decisions stand as tall as the close button beside them.
+                decision = decisions(ui, change, idle, theme::BOX);
+                theme::view_title(ui, &format!("{}  ·  {}", change.path, kind(change)));
+            },
+            |ui| {
                 block(
                     ui,
                     "diff",
@@ -230,8 +211,9 @@ impl Workspace {
                     diff(&change.diff),
                     false,
                 );
-            });
-        if close || modal.should_close() {
+            },
+        );
+        if closed {
             self.inspector.review = None;
         }
         if let Some(choice) = decision {
@@ -242,20 +224,6 @@ impl Workspace {
 
     fn activity_list(&mut self, ui: &mut Ui, rect: Rect) {
         let mut ui = theme::area(ui, rect, "activity", theme::column());
-        // The changes heading is taller, so the same space under each heading starts its buttons.
-        ui.add_space(7.0);
-        if button("CLEAR ALL")
-            .icon(Icon::Minus)
-            .size(DECISION_TEXT)
-            .height(DECISION_HEIGHT)
-            .fill(theme::ACCENT)
-            .enabled(!self.activity.is_empty())
-            .clicked(&mut ui)
-        {
-            self.activity.clear();
-            self.inspector.expanded.clear();
-        }
-        ui.add_space(5.0);
         let working = self
             .work
             .as_ref()
@@ -274,22 +242,36 @@ impl Workspace {
             .map(|context| (context.tokens, context.budget, context.compactions));
         let totals = self.overview.totals(context, self.changes.len());
         let expanded = &mut self.inspector.expanded;
+        let activity = &mut self.activity;
         theme::scroll(
             &mut ui,
             "activity",
             egui::ScrollArea::vertical().auto_shrink([false, false]),
             |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                section(ui, "NOW");
+                section(ui, "NOW", |_| {});
                 for entry in &now {
                     ui.push_id(entry.id, |ui| activity_row(ui, entry, false));
                 }
-                section(ui, "THIS CONVERSATION");
+                section(ui, "THIS CONVERSATION", |_| {});
                 for entry in &totals {
                     ui.push_id(entry.id, |ui| activity_row(ui, entry, false));
                 }
-                section(ui, "LOG");
-                for entry in self.activity.iter().rev().take(70) {
+                // Only the log is cleared; the parts above always show the present.
+                section(ui, "LOG", |ui| {
+                    if button("CLEAR")
+                        .icon(Icon::Minus)
+                        .size(DECISION_TEXT)
+                        .height(DECISION_HEIGHT)
+                        .fill(theme::ACCENT)
+                        .enabled(!activity.is_empty())
+                        .clicked(ui)
+                    {
+                        activity.clear();
+                        expanded.clear();
+                    }
+                });
+                for entry in activity.iter().rev().take(70) {
                     let open = expanded.contains(&entry.id);
                     let toggled = ui.push_id(entry.id, |ui| activity_row(ui, entry, open));
                     if toggled.inner && !expanded.remove(&entry.id) {
@@ -425,14 +407,21 @@ fn heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, open: &mut bool) {
     }
 }
 
-/// The title of a part of the activity list, ruled like the output's title.
-fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(12.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-    let galley = theme::single_line(ui.painter(), title, 16.0, theme::LABEL, rect.width());
-    let at = rect.left_center() - vec2(0.0, galley.size().y / 2.0);
+/// The title of a part of the activity list, as tall as a button, which `add` may put at
+/// its right end. The rows below bring their own rules.
+fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    ui.add_space(theme::GAP);
+    let (head, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), DECISION_HEIGHT), Sense::hover());
+    let galley = theme::single_line(ui.painter(), title, 16.0, theme::LABEL, head.width());
+    let at = head.left_center() - vec2(0.0, galley.size().y / 2.0);
     ui.painter().galley(at, galley, theme::LABEL);
-    theme::rule(ui, rect, rect.bottom() - theme::LINE, theme::SLATE);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(head)
+            .layout(theme::row_right()),
+        add,
+    );
 }
 
 /// One activity line. A line with content opens and closes on a click, and returns true then.
@@ -445,9 +434,11 @@ fn activity_row(ui: &mut Ui, entry: &Activity, open: bool) -> bool {
         Level::Error => theme::ERROR,
     };
     let font = theme::font(16.0);
+    // The text starts after the glyph and leaves room for the time only when there is one.
+    let time = if entry.time.is_empty() { 0.0 } else { 71.0 };
     let galley = ui
         .painter()
-        .layout(entry.text.clone(), font.clone(), color, width - 100.0);
+        .layout(entry.text.clone(), font.clone(), color, width - 33.0 - time);
     let size = vec2(width, galley.size().y.max(16.0) + 24.0);
     let sense = if expandable {
         Sense::click()
@@ -554,16 +545,19 @@ fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> (Option<Decision>, bo
     }
     ui.painter().galley(pos2(row.left(), top), galley, color);
     let mut buttons = theme::area(ui, row, "decide", theme::row_right());
-    (decisions(&mut buttons, change, idle), response.clicked())
+    (
+        decisions(&mut buttons, change, idle, DECISION_HEIGHT),
+        response.clicked(),
+    )
 }
 
 /// Revert and approve for one file, laid out from the right.
-fn decisions(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
+fn decisions(ui: &mut Ui, change: &Change, idle: bool, height: f32) -> Option<Decision> {
     let mut decision = None;
     ui.spacing_mut().item_spacing.x = 8.0;
     if button("Revert")
         .size(DECISION_TEXT)
-        .height(DECISION_HEIGHT)
+        .height(height)
         .fill(theme::ACCENT)
         .enabled(idle && change.status != "conflict")
         .clicked(ui)
@@ -572,7 +566,7 @@ fn decisions(ui: &mut Ui, change: &Change, idle: bool) -> Option<Decision> {
     }
     if button("Approve")
         .size(DECISION_TEXT)
-        .height(DECISION_HEIGHT)
+        .height(height)
         .fill(theme::ACCEPT)
         .enabled(idle)
         .clicked(ui)
@@ -617,7 +611,9 @@ fn block(ui: &mut Ui, salt: &str, area: egui::ScrollArea, job: LayoutJob, wrap: 
         .inner_margin(10)
         .show(ui, |ui| {
             theme::scroll(ui, salt, area, |ui| {
-                let label = egui::Label::new(job).selectable(true);
+                let label = egui::Label::new(job)
+                    .selectable(true)
+                    .sense(theme::drag_select(ui));
                 ui.add(if wrap { label.wrap() } else { label.extend() });
                 ui.add_space(8.0);
             });

@@ -34,6 +34,8 @@ pub struct Turn<'a> {
     pub steer: &'a dyn Fn() -> Vec<String>,
     /// A problem the agent reported, such as a lost connection it retries.
     pub warning: &'a dyn Fn(&str),
+    /// The images attached to the user's message.
+    pub images: &'a [std::path::PathBuf],
 }
 
 /// The agent process that serves the open conversation. It stays open between messages, so
@@ -185,12 +187,22 @@ impl Codex {
         json!([{"type":"text","text":text}])
     }
 
+    /// The user's message with its images, which Codex reads from their files.
+    fn message(text: &str, images: &[std::path::PathBuf]) -> Result<Value, String> {
+        crate::local_model::read_images(images)?;
+        let mut input = vec![json!({"type":"text","text":text})];
+        for path in images {
+            input.push(json!({"type":"localImage","path":path}));
+        }
+        Ok(json!(input))
+    }
+
     /// Run the user's message until Codex completes the turn. Instructions sent meanwhile
     /// steer the running turn; one Codex no longer takes becomes the next turn.
     pub fn turn(&mut self, prompt: &str, turn: &Turn<'_>) -> Result<Inspection, String> {
         let mut started = self.request(
             "turn/start",
-            json!({"threadId":self.thread,"input":Self::input(prompt)}),
+            json!({"threadId":self.thread,"input":Self::message(prompt, turn.images)?}),
         )?;
         // The running turn, once Codex has named it.
         let mut current: Option<String> = None;
@@ -556,11 +568,12 @@ impl Claude {
         self.early.is_some()
     }
 
-    fn say(&mut self, text: &str) -> Result<(), String> {
+    fn say(&mut self, text: &str, images: &[std::path::PathBuf]) -> Result<(), String> {
+        let content = claude_content(text, images)?;
         self.wire.send(&json!({
             "type":"user","session_id":self.session.as_deref().unwrap_or(""),
             "parent_tool_use_id":null,
-            "message":{"role":"user","content":[{"type":"text","text":text}]}
+            "message":{"role":"user","content":content}
         }))
     }
 
@@ -595,7 +608,7 @@ impl Claude {
         // The user's messages that Claude Code has not started yet.
         let mut waiting = 0usize;
         if let Some(prompt) = prompt {
-            self.say(prompt)?;
+            self.say(prompt, turn.images)?;
             waiting += 1;
         }
         let mut ours = prompt.is_none();
@@ -604,7 +617,7 @@ impl Claude {
         let mut heard = Instant::now();
         loop {
             for instruction in (turn.steer)() {
-                self.say(&instruction)?;
+                self.say(&instruction, &[])?;
                 waiting += 1;
             }
             if turn.cancelled.load(Ordering::Acquire) {
@@ -858,6 +871,31 @@ fn codex_step(kind: &str, item: &Value) -> Option<String> {
     })
 }
 
+/// A message to Claude Code: its images first, then the text. Claude takes no BMP, so a
+/// BMP goes as PNG.
+fn claude_content(text: &str, images: &[std::path::PathBuf]) -> Result<Value, String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mut content = Vec::new();
+    for image in crate::local_model::read_images(images)? {
+        let (mime, bytes) = if image.mime == "image/bmp" {
+            let decoded =
+                image::load_from_memory(&image.bytes).map_err(|error| error.to_string())?;
+            let mut png = std::io::Cursor::new(Vec::new());
+            decoded
+                .write_to(&mut png, image::ImageFormat::Png)
+                .map_err(|error| error.to_string())?;
+            ("image/png", png.into_inner())
+        } else {
+            (image.mime, image.bytes)
+        };
+        content.push(json!({"type":"image","source":{
+            "type":"base64","media_type":mime,"data":STANDARD.encode(bytes)
+        }}));
+    }
+    content.push(json!({"type":"text","text":text}));
+    Ok(json!(content))
+}
+
 /// What a call works on, for its line: a path, a command or a search.
 fn reference(input: &Value) -> String {
     for key in [
@@ -1057,6 +1095,23 @@ impl Drop for Wire {
 mod tests {
     use super::*;
 
+    #[test]
+    fn images_go_to_claude_as_base64_and_to_codex_as_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let bmp = dir.path().join("shot.bmp");
+        image::RgbImage::new(2, 2).save(&bmp).unwrap();
+        let content = claude_content("look", std::slice::from_ref(&bmp)).unwrap();
+        assert_eq!(content[0]["source"]["media_type"], "image/png");
+        assert!(content[0]["source"]["data"].as_str().unwrap().len() > 10);
+        assert_eq!(content[1], json!({"type":"text","text":"look"}));
+        let input = Codex::message("look", std::slice::from_ref(&bmp)).unwrap();
+        assert_eq!(input[1]["type"], "localImage");
+        assert_eq!(input[1]["path"], bmp.to_string_lossy().as_ref());
+        let text = dir.path().join("notes.txt");
+        std::fs::write(&text, "not an image").unwrap();
+        assert!(claude_content("look", &[text]).is_err());
+    }
+
     fn fixture(script: &str, project: &Path) -> Wire {
         let mut command = Command::new("powershell.exe");
         command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
@@ -1117,6 +1172,7 @@ mod tests {
             tasks: &|_| {},
             steer: &|| std::mem::take(&mut *steering.borrow_mut()),
             warning: &|_| {},
+            images: &[],
         };
         let mut codex = Codex::over(wire, root.path(), "existing").unwrap();
         let result = codex.turn("status", &turn).unwrap();
@@ -1169,6 +1225,7 @@ mod tests {
                 tasks: &|_| {},
                 steer: &Vec::new,
                 warning: &|_| {},
+                images: &[],
             },
         ) else {
             panic!("the request outlived the silence");
@@ -1212,6 +1269,7 @@ mod tests {
                     tasks: &|_| {},
                     steer: &Vec::new,
                     warning: &|_| {},
+                    images: &[],
                 },
             )
             .unwrap();
@@ -1258,6 +1316,7 @@ mod tests {
                     tasks: &|_| {},
                     steer: &Vec::new,
                     warning: &|_| {},
+                    images: &[],
                 },
             )
             .unwrap();
@@ -1269,6 +1328,42 @@ mod tests {
             results,
             [("b".into(), "found".into()), ("a".into(), "fn main".into())]
         );
+    }
+
+    /// Both agents see an attached image: `cargo test live_image -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the installed, signed-in Claude Code and Codex"]
+    fn live_image_reaches_both_agents() {
+        let root = tempfile::tempdir().unwrap();
+        let red = root.path().join("colour.bmp");
+        image::RgbImage::from_pixel(64, 64, image::Rgb([220, 20, 20]))
+            .save(&red)
+            .unwrap();
+        let images = [red];
+        let turn = Turn {
+            cancelled: &AtomicBool::new(false),
+            delta: &|_| {},
+            activity: &|_, _| {},
+            call: &|_, _, _, _| {},
+            result: &|_, _| {},
+            output: &|_| {},
+            approval: &|_| false,
+            message: &|_| {},
+            context: &|_, _, _| {},
+            tasks: &|_| {},
+            steer: &Vec::new,
+            warning: &|_| {},
+            images: &images,
+        };
+        let ask = "Which colour fills the attached image? Reply with one lowercase word.";
+        let mut claude = Claude::start(root.path(), "", None, Box::new(|| {})).unwrap();
+        let answer = claude.turn(Some(ask), &turn).unwrap().answer;
+        eprintln!("claude: {answer}");
+        assert!(answer.to_lowercase().contains("red"), "{answer}");
+        let mut codex = Codex::start(root.path(), "", None, Box::new(|| {})).unwrap();
+        let answer = codex.turn(ask, &turn).unwrap().answer;
+        eprintln!("codex: {answer}");
+        assert!(answer.to_lowercase().contains("red"), "{answer}");
     }
 
     /// Runs the installed Claude Code: `cargo test live_claude -- --ignored --nocapture`.
@@ -1292,6 +1387,7 @@ mod tests {
             tasks: &|tasks| log("tasks", &tasks.join(", ")),
             steer: &Vec::new,
             warning: &|_| {},
+            images: &[],
         };
         let mut claude = Claude::start(root.path(), "", None, Box::new(|| {})).unwrap();
         let first = claude
@@ -1338,6 +1434,7 @@ mod tests {
             tasks: &|_| {},
             steer: &Vec::new,
             warning: &|_| {},
+            images: &[],
         };
         let mut codex = Codex::start(root.path(), "", None, Box::new(|| {})).unwrap();
         let first = codex
@@ -1404,6 +1501,7 @@ mod tests {
             tasks: &|list| tasks.borrow_mut().extend_from_slice(list),
             steer: &Vec::new,
             warning: &|_| {},
+            images: &[],
         };
         let mut claude = Claude::over(wire, root.path(), "").unwrap();
         let answer = claude.turn(Some("status"), &turn).unwrap();

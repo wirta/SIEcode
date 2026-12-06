@@ -28,7 +28,13 @@ impl Workspace {
         for message in &self.messages {
             let time = message.time();
             let _ = match &message.body {
-                Body::User(said) => write!(text, "## YOU {time}\n\n{said}\n\n"),
+                Body::User(said, pictures) => {
+                    let _ = write!(text, "## YOU {time}\n\n{said}\n\n");
+                    for picture in pictures {
+                        let _ = writeln!(text, "![image]({})\n", picture.path.display());
+                    }
+                    Ok(())
+                }
                 Body::Text(said) => write!(text, "## AGENT {time}\n\n{said}\n\n"),
                 Body::Step {
                     name,

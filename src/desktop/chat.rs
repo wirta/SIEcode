@@ -9,11 +9,13 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
     vec2,
 };
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 pub enum Body {
-    User(String),
+    /// The user's message and the images attached to it.
+    User(String, Vec<Picture>),
     Text(String),
     Step {
         name: String,
@@ -27,6 +29,135 @@ pub enum Body {
     /// Permission decisions and context compaction, shown on one line.
     Note(String),
     Error(String),
+}
+
+/// An image attached to a message.
+pub struct Picture {
+    pub path: PathBuf,
+    /// A small copy for the chat, made when first shown; none when the file cannot be read.
+    thumbnail: OnceCell<Option<egui::TextureHandle>>,
+}
+
+impl Picture {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            thumbnail: OnceCell::new(),
+        }
+    }
+}
+
+/// An image opened over the whole window.
+pub struct Viewed {
+    name: String,
+    texture: Option<egui::TextureHandle>,
+}
+
+impl Viewed {
+    pub fn open(ctx: &egui::Context, path: &Path) -> Self {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        Self {
+            name: name.into_owned(),
+            texture: texture(ctx, path, 4096),
+        }
+    }
+}
+
+/// The height of a picture in the chat.
+const THUMBNAIL: f32 = 120.0;
+
+/// Read an image file into a texture of at most `side` pixels on its longer side.
+fn texture(ctx: &egui::Context, path: &Path, side: u32) -> Option<egui::TextureHandle> {
+    let mut image = image::open(path).ok()?;
+    if image.width().max(image.height()) > side {
+        image = image.thumbnail(side, side);
+    }
+    let rgba = image.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+    let name = path.to_string_lossy();
+    Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
+}
+
+/// A picture in the chat. True when it is clicked open.
+fn thumbnail(ui: &mut Ui, picture: &Picture) -> bool {
+    let side = (THUMBNAIL * 3.0 * ui.ctx().pixels_per_point()) as u32;
+    let texture = picture
+        .thumbnail
+        .get_or_init(|| texture(ui.ctx(), &picture.path, side));
+    let size = match texture {
+        Some(texture) => {
+            let size = texture.size_vec2();
+            size * (THUMBNAIL / size.y).min(THUMBNAIL * 3.0 / size.x)
+        }
+        None => vec2(THUMBNAIL, THUMBNAIL),
+    };
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let painter = ui.painter();
+    match texture {
+        Some(texture) => {
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            painter.image(texture.id(), rect, uv, Color32::WHITE);
+        }
+        None => {
+            let at = rect.left_center() + vec2(10.0, 0.0);
+            theme::text_at(painter, at, "No image", 16.0, theme::DIM);
+        }
+    }
+    let hovered = response.hovered() || response.has_focus();
+    let color = if hovered { theme::TEXT } else { theme::EDGE };
+    painter.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(theme::LINE, color),
+        egui::StrokeKind::Inside,
+    );
+    let name = picture
+        .path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ImageButton, true, &name));
+    response.on_hover_text(name).clicked() && texture.is_some()
+}
+
+/// The opened picture, over the whole window like a difference.
+pub fn view(ctx: &egui::Context, viewed: &mut Option<Viewed>) {
+    let Some(shown) = viewed else {
+        return;
+    };
+    let closed = theme::full_view(
+        ctx,
+        "picture",
+        |ui| theme::view_title(ui, &shown.name),
+        |ui| {
+            let rect = ui.available_rect_before_wrap();
+            ui.allocate_rect(rect, Sense::hover());
+            match &shown.texture {
+                // As large as fits, but never larger than its own pixels.
+                Some(texture) => {
+                    let size = texture.size_vec2() / ui.ctx().pixels_per_point();
+                    let scale = (rect.size() / size).min_elem().min(1.0);
+                    let at = egui::Rect::from_center_size(rect.center(), size * scale);
+                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    ui.painter().image(texture.id(), at, uv, Color32::WHITE);
+                }
+                None => {
+                    let text = "The image can no longer be read";
+                    theme::text_at(
+                        ui.painter(),
+                        rect.left_top() + vec2(0.0, 12.0),
+                        text,
+                        19.0,
+                        theme::DIM,
+                    );
+                }
+            }
+        },
+    );
+    if closed {
+        *viewed = None;
+    }
 }
 
 pub struct Message {
@@ -62,8 +193,9 @@ pub fn messages(
     messages: &mut [Message],
     live: &str,
     busy: Option<Busy<'_>>,
-) {
+) -> Option<PathBuf> {
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    let mut opened = None;
     let width = ui.available_width();
     let clip = ui.clip_rect();
     let mut previous_agent = false;
@@ -86,7 +218,9 @@ pub fn messages(
             if starts {
                 head(ui, agent, "/ AGENT", theme::TEXT);
             }
-            show(ui, message);
+            if let Some(path) = show(ui, message) {
+                opened = Some(path);
+            }
         });
         message.size.set((width, shown.response.rect.height()));
     }
@@ -99,11 +233,14 @@ pub fn messages(
     if let Some(busy) = busy {
         mascot::busy(ui, &busy);
     }
+    opened
 }
 
-fn show(ui: &mut Ui, message: &mut Message) {
+/// Draw one message. Returns the picture the user opened in it.
+fn show(ui: &mut Ui, message: &mut Message) -> Option<PathBuf> {
+    let mut opened = None;
     match &message.body {
-        Body::User(text) => {
+        Body::User(text, pictures) => {
             ui.add_space(4.0);
             head(ui, "YOU", &message.time, theme::TEXT);
             egui::Frame::new()
@@ -114,7 +251,23 @@ fn show(ui: &mut Ui, message: &mut Message) {
                     ui.set_min_width(ui.available_width());
                     let mut job = LayoutJob::default();
                     job.append(text, 0.0, format(23.0, 29.9, theme::BODY));
-                    ui.add(egui::Label::new(job).wrap().selectable(true));
+                    ui.add(
+                        egui::Label::new(job)
+                            .wrap()
+                            .selectable(true)
+                            .sense(theme::drag_select(ui)),
+                    );
+                    if !pictures.is_empty() {
+                        ui.add_space(theme::GAP);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(theme::GAP, theme::GAP);
+                            for picture in pictures {
+                                if thumbnail(ui, picture) {
+                                    opened = Some(picture.path.clone());
+                                }
+                            }
+                        });
+                    }
                 });
             ui.add_space(29.0);
         }
@@ -150,10 +303,16 @@ fn show(ui: &mut Ui, message: &mut Message) {
             head(ui, "SIECODE", "/ ERROR", theme::ERROR);
             let mut job = LayoutJob::default();
             job.append(text, 0.0, format(23.0, 29.9, theme::BODY));
-            ui.add(egui::Label::new(job).wrap().selectable(true));
+            ui.add(
+                egui::Label::new(job)
+                    .wrap()
+                    .selectable(true)
+                    .sense(theme::drag_select(ui)),
+            );
             ui.add_space(29.0);
         }
     }
+    opened
 }
 
 fn head(ui: &mut Ui, who: &str, detail: &str, color: Color32) {
@@ -208,6 +367,7 @@ fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, shown: &Shown, ope
                 ui.add(
                     egui::Label::new(pixel(shown.arguments, 18.0))
                         .selectable(true)
+                        .sense(theme::drag_select(ui))
                         .wrap(),
                 );
                 if !shown.result.is_empty() {
@@ -216,6 +376,7 @@ fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, shown: &Shown, ope
                     ui.add(
                         egui::Label::new(pixel(shown.result, 18.0))
                             .selectable(true)
+                            .sense(theme::drag_select(ui))
                             .wrap(),
                     );
                 }
@@ -238,7 +399,8 @@ fn block(ui: &mut Ui, margin: i8, add: impl FnOnce(&mut Ui)) {
         .inner_margin(margin)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            add(ui);
+            // A block may sit in a row, but its content always runs downwards.
+            ui.vertical(add);
         });
 }
 
@@ -307,7 +469,12 @@ fn inline(ui: &mut Ui, mut input: &str, indent: f32, color: Color32) {
         space = 0.0;
         input = &input[end + marker.len()..];
     }
-    ui.add(egui::Label::new(job).wrap().selectable(true));
+    ui.add(
+        egui::Label::new(job)
+            .wrap()
+            .selectable(true)
+            .sense(theme::drag_select(ui)),
+    );
 }
 
 /// The index tells the blocks of one message apart, so each scrolls by itself.
@@ -324,7 +491,12 @@ fn code_block(ui: &mut Ui, index: usize, code: &str) {
                 .min_scrolled_height(416.0)
                 .auto_shrink([false, true]),
             |ui| {
-                ui.add(egui::Label::new(highlight(code)).selectable(true).extend());
+                ui.add(
+                    egui::Label::new(highlight(code))
+                        .selectable(true)
+                        .sense(theme::drag_select(ui))
+                        .extend(),
+                );
                 ui.add_space(8.0);
             },
         );
@@ -372,6 +544,114 @@ pub fn output(ui: &mut Ui, text: &str, color: Color32) {
     ui.add(
         egui::Label::new(RichText::new(text).font(theme::font(16.0)).color(color))
             .selectable(true)
+            .sense(theme::drag_select(ui))
             .wrap(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_opened_step_shows_its_result_below_its_input() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut said = vec![Message::new(
+            Body::Step {
+                name: "Bash".into(),
+                reference: "ls".into(),
+                arguments: format!("{{\"command\": \"{}\"}}", "tail -3 output; ".repeat(30)),
+                call: "a".into(),
+                result: "Command running in background with ID: b1".into(),
+            },
+            "10:00".into(),
+        )];
+        said[0].open = true;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                    theme::follow(ui, "chat", area, |ui| {
+                        ui.set_width(700.0);
+                        messages(ui, "AGENT", &mut said, "", None);
+                    });
+                });
+            });
+        }
+        let height = said[0].size.get().1;
+        // Squeezed into a column beside the input, the result took a line for each letter.
+        assert!(height < 300.0, "{height}");
+    }
+
+    #[test]
+    fn a_picture_in_a_message_opens_on_a_click() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.png");
+        image::RgbImage::new(300, 200).save(&path).unwrap();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut said = vec![Message::new(
+            Body::User("Look".into(), vec![Picture::new(path.clone())]),
+            "10:00".into(),
+        )];
+        let mut opened = None;
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(path) = messages(ui, "AGENT", &mut said, "", None) {
+                        opened = Some(path);
+                    }
+                });
+            });
+        };
+        frame(vec![]);
+        // Below the head and the text, inside the 180 by 120 picture.
+        let at = egui::pos2(60.0, 160.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        assert_eq!(opened, Some(path.clone()));
+        let viewed = Viewed::open(&ctx, &path);
+        assert_eq!(viewed.texture.unwrap().size(), [300, 200]);
+    }
+
+    #[test]
+    fn chat_text_can_be_selected() {
+        let text = "Some words to select in the chat, long enough to drag across them.";
+        let mut said = vec![
+            Message::new(Body::Text(text.repeat(3)), "10:00".into()),
+            Message::new(Body::User(text.into(), Vec::new()), "10:01".into()),
+        ];
+        for touch_screen in [false, true] {
+            let mut draw = |ui: &mut Ui| {
+                messages(ui, "AGENT", &mut said, "", None);
+            };
+            assert!(
+                theme::drag_selects(touch_screen, &mut draw),
+                "touch screen: {touch_screen}"
+            );
+        }
+    }
 }

@@ -205,6 +205,8 @@ struct Workspace {
     unfinished: bool,
     prompt: String,
     images: Vec<PathBuf>,
+    /// The image opened from the chat.
+    picture: Option<chat::Viewed>,
     composer_height: f32,
     live: Live,
     context: Option<Context>,
@@ -324,6 +326,7 @@ impl eframe::App for Workspace {
             self.settings(ctx, sidebar.max(10.0));
         }
         self.review(ctx);
+        chat::view(ctx, &mut self.picture);
         self.confirmation(ctx);
         self.show_toast(ctx, inspector);
     }
@@ -599,11 +602,12 @@ impl Workspace {
         }
         let shown = prompt.clone().unwrap_or_else(|| "Resume".into());
         let provider = self.provider;
-        self.say(Body::User(shown.clone()));
+        let pictures = images.iter().cloned().map(chat::Picture::new).collect();
+        self.say(Body::User(shown.clone(), pictures));
         self.unfinished = false;
         self.log("New instruction received");
         if provider != Provider::Local {
-            self.run_agent(ctx, Some(shown));
+            self.run_agent(ctx, Some(shown), images);
             return;
         }
         if !self.sessions.iter().any(|known| known.id == self.session) {
@@ -654,7 +658,7 @@ impl Workspace {
 
     /// Send the user's message to Codex or Claude Code. Without a message, Claude Code
     /// carries on with the turn it started by itself.
-    fn run_agent(&mut self, ctx: &egui::Context, prompt: Option<String>) {
+    fn run_agent(&mut self, ctx: &egui::Context, prompt: Option<String>, images: Vec<PathBuf>) {
         let provider = self.provider;
         let session = self.session.clone();
         let everything = Arc::clone(&self.everything);
@@ -706,6 +710,7 @@ impl Workspace {
                         Level::Warning,
                     ))
                 },
+                images: &images,
                 steer: &|| {
                     let steering = std::mem::take(&mut *control.steering.lock().expect("steering"));
                     for text in &steering {
@@ -767,7 +772,7 @@ impl Workspace {
             Err(_) => false,
         };
         if stirring {
-            self.run_agent(ctx, None);
+            self.run_agent(ctx, None, Vec::new());
         }
     }
 
@@ -853,7 +858,7 @@ impl Workspace {
             }
             Event::User(text) => {
                 self.log("Instruction given to the working agent");
-                self.say(Body::User(text));
+                self.say(Body::User(text, Vec::new()));
             }
             Event::Step {
                 name,
@@ -862,7 +867,7 @@ impl Workspace {
             } => {
                 let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
                 self.doing = label.chars().take(160).collect();
-                self.overview.called("", &name, &reference);
+                self.overview.called("", &name, &reference, &arguments);
                 self.say(Body::Step {
                     name,
                     reference,
@@ -875,7 +880,7 @@ impl Workspace {
                 // Shown like the local agent's own steps.
                 let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
                 self.doing = label.chars().take(160).collect();
-                self.overview.called(&id, &name, &reference);
+                self.overview.called(&id, &name, &reference, &arguments);
                 self.say(Body::Step {
                     name,
                     reference,
@@ -1021,7 +1026,7 @@ impl Workspace {
                 .messages
                 .iter()
                 .find_map(|message| match &message.body {
-                    Body::User(text) => Some(text.chars().take(120).collect()),
+                    Body::User(text, _) => Some(text.chars().take(120).collect()),
                     _ => None,
                 });
             self.sessions.insert(
@@ -1044,7 +1049,7 @@ impl Workspace {
             .into_iter()
             .map(|entry| {
                 let body = match entry {
-                    Entry::User(text) => Body::User(text),
+                    Entry::User(text) => Body::User(text, Vec::new()),
                     Entry::Text(text) => Body::Text(text),
                     Entry::Step {
                         name,
