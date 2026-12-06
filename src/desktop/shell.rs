@@ -309,7 +309,7 @@ impl Workspace {
     }
 
     fn permission_prompt(&mut self, ui: &mut Ui, rect: Rect, limit: f32) {
-        const NOTICE: &str = "Sending a new message or stopping the agent cancels this request. Unanswered requests expire after five minutes.";
+        const NOTICE: &str = "Sending a new message or stopping the agent cancels this request.";
         let Some(approval) = &self.approval else {
             return;
         };
@@ -392,10 +392,15 @@ impl Workspace {
         } else {
             "IDLE"
         };
+        let background = match self.background.len() {
+            0 => String::new(),
+            1 => " · 1 BACKGROUND TASK".into(),
+            count => format!(" · {count} BACKGROUND TASKS"),
+        };
         let status = ui.painter().text(
             inner.right_center(),
             Align2::RIGHT_CENTER,
-            format!("{place} · {state}"),
+            format!("{place} · {state}{background}"),
             theme::font(16.0),
             theme::MUTED,
         );

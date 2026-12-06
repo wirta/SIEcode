@@ -249,7 +249,8 @@ took 0.2 s.
 and the licenses of the libraries built into it.
 
 Git is used to show changes. Install and sign in to Codex or Claude Code with their own
-command-line tools. On Windows SIECode finds their `.exe` on PATH; you can instead set an
+command-line tools; **SETTINGS → CLAUDE CODE** and **SETTINGS → CODEX** show whether each is
+installed and signed in, and open their official installer or sign-in when it is not. On Windows SIECode finds their `.exe` on PATH; you can instead set an
 absolute path in `SIECODE_CODEX` or `SIECODE_CLAUDE`. In the commands below, `siecode` means the
 downloaded `siecode.exe`, or `target/release/siecode.exe` when you build it yourself.
 
@@ -282,8 +283,18 @@ siecode map --project C:\Projects\MyApp -- "history"
 Shift+Enter starts a new line. Conversations are on the left and events and file changes on the
 right: click a changed file to see its difference over the whole window, and click an event to
 see what the call sent and got back. F11 toggles full screen. While an agent works, the mascot at the end of the conversation
-shows that it is busy, for how long, and what it did last. You can send new instructions while
-the agent works, and continue a task that was stopped.
+shows that it is busy, for how long, and what it did last. Every tool call appears in the
+conversation, and opening it shows what it sent and got back. You can select and copy any text.
+You can send new instructions while the agent works, and continue a task that was stopped.
+
+Codex and Claude Code keep running between your messages, so commands they started in the
+background, such as long test runs, finish. For Claude Code the status line counts them, and when
+one ends Claude Code continues by itself and its answer appears in the conversation. The status line also shows how much of the
+model's context is in use. A permission request waits until you answer it.
+
+If something goes wrong, turn on **SETTINGS → DEBUG → Record agent traffic**, repeat it, and
+choose **Save session for analysis**: a zip on the Desktop holds the conversation, the events, the
+recorded traffic and the agent's own session log. It contains your source code and command output.
 
 When an agent asks for permission, you can allow the request once, **always** in this project
 (for example every `cargo test …` command, or all file edits), or **allow all in conversation**.
@@ -317,7 +328,7 @@ changes as proposals that take effect only when approved. `changes` shows Git st
 
 ### Local models
 
-Open **SETTINGS → MODEL** and give the path to llama-server and a GGUF file or Hugging Face
+Open **SETTINGS → LOCAL MODEL** and give the path to llama-server and a GGUF file or Hugging Face
 model name. SIECode starts the server when needed. If a server is already running on the chosen
 port, SIECode uses it and shows **EXTERNAL**, and stopping affects only servers SIECode started.
 Images need a multimodal projector. On the command line these environment variables override the saved settings; without saved settings they are the defaults:

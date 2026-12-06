@@ -96,13 +96,24 @@ fn answer(project: &Path, line: &str) -> Option<Value> {
 fn call(project: &Path, params: &Value) -> Value {
     let arguments = &params["arguments"];
     let text = |key: &str| arguments[key].as_str().unwrap_or_default();
+    // An agent that calls the map before it has read the tool's description guesses the
+    // arguments, such as {"query": "..."}. Words without an operation are a find.
+    let words = ["target", "query", "words", "text"]
+        .into_iter()
+        .map(text)
+        .find(|words| !words.is_empty())
+        .unwrap_or_default();
+    let operation = match text("operation") {
+        "" if !words.is_empty() => "find",
+        operation => operation,
+    };
     let answer = if params["name"] != "map" {
         Err(format!("Unknown tool {}", params["name"]))
     } else {
         code_map::query(
             project,
-            text("operation"),
-            text("target"),
+            operation,
+            words,
             text("to"),
             &AtomicBool::new(false),
         )
@@ -131,6 +142,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"map","arguments":{"operation":"explain","target":"save"}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"map","arguments":{"operation":"guess"}}}"#,
             r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"map","arguments":{"query":"saves write"}}}"#,
             "not json",
         ]
         .join("\n");
@@ -141,7 +153,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(replies.len(), 6, "{replies:?}");
+        assert_eq!(replies.len(), 7, "{replies:?}");
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(replies[1]["result"]["tools"][0]["name"], "map");
         let explained = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
@@ -152,6 +164,8 @@ mod tests {
         assert_eq!(replies[2]["result"]["isError"], false);
         assert_eq!(replies[3]["result"]["isError"], true);
         assert_eq!(replies[4]["error"]["code"], -32601);
-        assert_eq!(replies[5]["error"]["code"], -32700);
+        // Words without an operation are a find.
+        assert_eq!(replies[5]["result"]["isError"], false, "{:?}", replies[5]);
+        assert_eq!(replies[6]["error"]["code"], -32700);
     }
 }

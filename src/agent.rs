@@ -33,7 +33,110 @@ impl Inspection {
     }
 }
 
+/// Whether an agent's client is ready to use.
+pub struct Setup {
+    /// The program, when it was found.
+    pub program: Option<std::path::PathBuf>,
+    pub version: String,
+    pub signed_in: bool,
+    /// Why the program was not found or could not tell its state.
+    pub problem: String,
+}
+
 impl Agent {
+    /// The client's official installer, run in PowerShell.
+    pub fn installer(&self) -> &'static str {
+        match self {
+            Self::Claude => "irm https://claude.ai/install.ps1 | iex",
+            Self::Codex | Self::Local => "irm https://chatgpt.com/codex/install.ps1 | iex",
+        }
+    }
+
+    /// Find the client and ask it its version and whether it is signed in. It takes a few
+    /// seconds, so call it outside the UI thread.
+    pub fn setup(&self) -> Setup {
+        use std::os::windows::process::CommandExt;
+        let program = match self.executable() {
+            Ok(command) => std::path::PathBuf::from(command.get_program()),
+            Err(problem) => {
+                return Setup {
+                    program: None,
+                    version: String::new(),
+                    signed_in: false,
+                    problem,
+                };
+            }
+        };
+        let ask = |arguments: &[&str]| {
+            Command::new(&program)
+                .args(arguments)
+                .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                .output()
+                .map(|output| {
+                    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+                    text.push_str(&String::from_utf8_lossy(&output.stderr));
+                    (output.status.success(), text)
+                })
+        };
+        let version = ask(&["--version"])
+            .map(|(_, text)| text.lines().next().unwrap_or_default().trim().to_owned())
+            .unwrap_or_default();
+        let status = match self {
+            Self::Claude => ask(&["auth", "status", "--json"]),
+            Self::Codex | Self::Local => ask(&["login", "status"]),
+        };
+        let (signed_in, problem) = match status {
+            Ok((success, text)) => {
+                let signed_in = match self {
+                    Self::Claude => serde_json::from_str::<serde_json::Value>(&text)
+                        .is_ok_and(|status| status["loggedIn"] == true),
+                    Self::Codex | Self::Local => success && text.contains("Logged in"),
+                };
+                (signed_in, String::new())
+            }
+            Err(error) => (false, error.to_string()),
+        };
+        Setup {
+            program: Some(program),
+            version,
+            signed_in,
+            problem,
+        }
+    }
+
+    /// Open a console that runs the official installer.
+    pub fn open_installer(&self) -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+        Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-NoExit",
+                "-Command",
+            ])
+            .arg(self.installer())
+            .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("The installer did not start: {error}"))
+    }
+
+    /// Open a console where the user signs in to the client.
+    pub fn open_sign_in(&self) -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+        let mut command = self.executable()?;
+        match self {
+            Self::Claude => command.args(["auth", "login"]),
+            Self::Codex | Self::Local => command.arg("login"),
+        };
+        command
+            .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("The sign-in did not start: {error}"))
+    }
+
     /// Offer the project map to the agent as an MCP server. The map only reads, so the agent
     /// may use it without asking.
     pub(crate) fn attach_map(&self, command: &mut Command, project: &Path) -> Result<(), String> {

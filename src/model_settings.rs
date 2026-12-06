@@ -25,6 +25,8 @@ pub struct ModelSettings {
     /// Whether the local agent may ask to run host commands at all. Each command still needs
     /// the user's permission or a rule saved for the project.
     pub commands: bool,
+    /// Record everything SIECode and the agents say to each other, for analysing problems.
+    pub trace: bool,
 }
 
 impl Default for ModelSettings {
@@ -44,6 +46,7 @@ impl Default for ModelSettings {
             hf_model: String::new(),
             auto_start: true,
             commands: true,
+            trace: false,
         }
     }
 }

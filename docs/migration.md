@@ -13,7 +13,7 @@ The local agent has been checked with a scripted model server and run with a rea
 | Reviewing and reverting changes | `live_workspace.py` | [Edits](../src/file_review.rs) take effect immediately and are backed up. Approval and revert check for outside changes. Changes made by host commands are not backed up, as in the prototype. |
 | Long-running processes | `process_runtime.py` | [Processes](../src/processes.rs) belong to a conversation and end with the window. Starting, input and restarting always need permission. |
 | Model server | `model_runtime.py` | The window detects a running server and can start and stop its own. `siecode model` and `siecode ask` start it too. Starting a real llama-server, and stopping it with SIECode, have been checked on Windows. |
-| Codex and Claude Code | Codex's app-server and Claude Code's stream-json | The [adapter](../src/agent_bridge.rs) passes answers, permission requests and session continuation to the window. Tests use test processes. Logged-in sessions are unverified. |
+| Codex and Claude Code | Codex's app-server and Claude Code's stream-json | The [adapter](../src/agent_bridge.rs) passes answers, permission requests and session continuation to the window. Tests use test processes; ignored tests (`live_claude_continues_when_a_background_command_ends`, `live_codex_keeps_background_commands_between_messages`) run the installed clients. |
 
 ## Not ported
 
@@ -34,6 +34,7 @@ The old JSON protocol, alternative engine modes and embedding vectors were left 
 - Changes and events start collapsed. The counter in the heading gives the number of rows.
 - Besides a one-line command, `run` accepts a multi-line PowerShell script, which is shown in full in the permission request. A one-line command can be allowed for the rest of the conversation. Scripts and long-running processes ask for permission every time.
 - A Codex or Claude Code request is cut off only when the agent has been silent for 15 minutes. Time spent waiting for permission does not count.
+- One Codex or Claude Code process runs for each open conversation (`agent_bridge::Running`) and ends when the conversation changes, the process ends by itself, or SIECode closes. A failed or stopped request keeps it. Ending it after every message killed the commands Claude Code had started in the background, and when resumed, Claude Code first answered their end, which was taken for the answer to the message. Claude Code echoes each message (`--replay-user-messages`), so a result before the echo belongs to a turn of its own and is shown as a message. When a background command ends, Claude Code starts a turn by itself; `Workspace::watch_agent` notices it and shows it like any other. Codex never starts a turn by itself. Instructions sent while Codex works go to the running turn (`turn/steer`); one that arrives as the turn ends starts the next turn. Codex marks the texts it writes along the way as `commentary`, which are shown as messages, and its answer as `final_answer`.
 - A new file keeps the line endings the model gave.
 
 The original project data is kept during the port. Use a copy to check a migration. If the prototype's behaviour changes for a good reason, record the change and its effect here.

@@ -408,6 +408,8 @@ pub fn agent_transcript(
         .into_iter()
         .rev()
         .flat_map(|(prompt, answer)| [("user".into(), prompt), ("assistant".into(), answer)])
+        // A turn the agent started by itself has no message from the user.
+        .filter(|(role, text): &(String, String)| role != "user" || !text.is_empty())
         .collect())
 }
 

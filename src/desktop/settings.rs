@@ -4,18 +4,47 @@
 //! The settings popover above the footer.
 use super::chat;
 use super::theme::{self, button, pixel};
+use crate::Agent;
+use crate::agent::Setup;
 use crate::model_settings::ModelSettings;
 use eframe::egui::{self, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Page {
     #[default]
     General,
     Model,
+    Claude,
+    Codex,
     Memory,
     Permissions,
+    Debug,
+}
+
+/// The agents whose clients SIECode runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Client {
+    Claude,
+    Codex,
+}
+
+impl Client {
+    pub fn agent(self) -> Agent {
+        match self {
+            Self::Claude => Agent::Claude,
+            Self::Codex => Agent::Codex,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -25,6 +54,10 @@ pub(super) struct Settings {
     pub archive: String,
     /// The rules saved for the open project, as `permissions` stores them.
     pub rules: Vec<String>,
+    /// What the last check found for Claude Code and Codex, in that order. Empty until a
+    /// check ends; a check fills it from another thread.
+    pub setup: Arc<Mutex<[Option<Setup>; 2]>>,
+    checking: bool,
     query: String,
 }
 
@@ -38,6 +71,12 @@ pub(super) enum Action {
     SearchSource(String),
     RebuildSource,
     ForgetRule(String),
+    /// Find Claude Code and Codex and ask whether they are signed in.
+    CheckSetup,
+    Install(Client),
+    SignIn(Client),
+    /// Save the open conversation and its logs for analysing a problem.
+    ExportDebug,
 }
 
 /// What the buttons may do right now.
@@ -91,8 +130,11 @@ impl Settings {
                         action = match self.page {
                             Page::General => self.general(ui, available),
                             Page::Model => self.model(ui, available),
+                            Page::Claude => self.client(ui, Client::Claude),
+                            Page::Codex => self.client(ui, Client::Codex),
                             Page::Memory => self.memory(ui, available),
                             Page::Permissions => self.permissions(ui, available),
+                            Page::Debug => self.debug(ui, available),
                         };
                         ui.add_space(20.0);
                     },
@@ -118,9 +160,12 @@ impl Settings {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (page, label) in [
             (Page::General, "GENERAL"),
-            (Page::Model, "MODEL"),
+            (Page::Model, "LOCAL MODEL"),
+            (Page::Claude, "CLAUDE CODE"),
+            (Page::Codex, "CODEX"),
             (Page::Memory, "MEMORY"),
             (Page::Permissions, "PERMISSIONS"),
+            (Page::Debug, "DEBUG"),
         ] {
             let active = self.page == page;
             let size = vec2(ui.available_width(), 38.0);
@@ -152,7 +197,7 @@ impl Settings {
         });
         notice(
             ui,
-            "Codex and Claude Code use their own installed and signed-in clients. Choose them beside SETTINGS.",
+            "Codex and Claude Code use their own installed and signed-in clients. Set them up on their pages and choose them beside SETTINGS.",
         );
         let mut action = save(ui, available);
         ui.horizontal_wrapped(|ui| {
@@ -169,6 +214,107 @@ impl Settings {
                 action = Some(Action::Terminal);
             }
         });
+        action
+    }
+
+    /// Whether the agent's client is installed and signed in, and buttons that set it up.
+    fn client(&mut self, ui: &mut Ui, client: Client) -> Option<Action> {
+        title(ui, &client.name().to_uppercase());
+        let index = client as usize;
+        let found = self.setup.lock().expect("setup lock")[index]
+            .as_ref()
+            .map(|setup| {
+                (
+                    setup.program.clone(),
+                    setup.version.clone(),
+                    setup.signed_in,
+                    setup.problem.clone(),
+                )
+            });
+        let mut action = None;
+        let Some((program, version, signed_in, problem)) = found else {
+            notice(ui, "Checking…");
+            if !self.checking {
+                self.checking = true;
+                action = Some(Action::CheckSetup);
+            }
+            return action;
+        };
+        self.checking = false;
+        match &program {
+            Some(program) => {
+                notice(ui, &format!("Installed: {} {version}", program.display()));
+                if signed_in {
+                    notice(ui, "Signed in.");
+                } else {
+                    notice(
+                        ui,
+                        "Not signed in. Sign in once; SIECode then uses that account.",
+                    );
+                }
+            }
+            None => {
+                notice(ui, &format!("Not installed: {problem}"));
+                notice(
+                    ui,
+                    &format!(
+                        "The installer runs in PowerShell:  {}",
+                        client.agent().installer()
+                    ),
+                );
+            }
+        }
+        if !problem.is_empty() && program.is_some() {
+            notice(ui, &problem);
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if program.is_none()
+                && button(&format!("Install {}", client.name()))
+                    .fill(theme::PRIMARY)
+                    .clicked(ui)
+            {
+                action = Some(Action::Install(client));
+            }
+            if program.is_some() && !signed_in && button("Sign in").fill(theme::PRIMARY).clicked(ui)
+            {
+                action = Some(Action::SignIn(client));
+            }
+            if button("Check again").clicked(ui) {
+                *self.setup.lock().expect("setup lock") = Default::default();
+                self.checking = false;
+            }
+        });
+        notice(
+            ui,
+            "Installing and signing in open their own windows. Choose Check again when they finish.",
+        );
+        action
+    }
+
+    fn debug(&mut self, ui: &mut Ui, available: &Available) -> Option<Action> {
+        title(ui, "DEBUG");
+        ui.add_enabled_ui(available.idle, |ui| {
+            check(ui, &mut self.model.trace, "Record agent traffic");
+        });
+        notice(
+            ui,
+            "Writes everything SIECode and Codex or Claude Code say to each other to .siecode/debug/agent-traffic.log in the project. It holds source code and command output, and stays on this computer.",
+        );
+        let mut action = save(ui, available);
+        ui.add_space(18.0);
+        title(ui, "SESSION FOR ANALYSIS");
+        notice(
+            ui,
+            "Saves the open conversation, the activity, the recorded traffic and the agent's own session log as a zip on the Desktop, for analysing what went wrong.",
+        );
+        ui.add_space(6.0);
+        if button("Save session for analysis")
+            .enabled(available.idle && available.project)
+            .clicked(ui)
+        {
+            action = Some(Action::ExportDebug);
+        }
         action
     }
 

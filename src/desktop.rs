@@ -4,6 +4,7 @@
 //! The window: its state, background tasks and their events. The submodules draw it.
 mod chat;
 mod composer;
+mod debug;
 mod inspector;
 mod mascot;
 mod settings;
@@ -85,6 +86,8 @@ enum Output {
     Transcript(Transcript),
     Earlier(Transcript),
     Decided(Vec<String>),
+    /// A file was saved where the user can find it.
+    Saved(PathBuf),
 }
 
 enum Event {
@@ -100,6 +103,8 @@ enum Event {
     Call(String, String, String, String),
     /// What a call returned: the call's id, or empty for the local agent's last step.
     Result(String, String),
+    /// The agent's background commands, by description.
+    Tasks(Vec<String>),
     /// A glyph, a line, what the line shows when opened, and its level.
     Activity(&'static str, String, String, Level),
     Output(String),
@@ -228,6 +233,11 @@ struct Workspace {
     approval: Option<Approval>,
     /// What the running task reported last, shown beside the busy mascot.
     doing: String,
+    /// The Codex or Claude Code process of the open conversation. It outlives each message,
+    /// so the commands it runs in the background keep running.
+    agent: Arc<Mutex<Option<agent_bridge::Running>>>,
+    /// The commands the agent keeps running in the background.
+    background: Vec<String>,
     approval_height: f32,
     toast: Option<(String, Instant)>,
     requested_scale: Option<f32>,
@@ -283,6 +293,7 @@ impl eframe::App for Workspace {
         }
         self.poll(ctx);
         self.poll_server(ctx);
+        self.watch_agent(ctx);
         let screen = ctx.screen_rect();
         let (sidebar, inspector) = self.panel_widths(screen.width());
         egui::CentralPanel::default()
@@ -512,6 +523,9 @@ impl Workspace {
 
     fn clear_conversation(&mut self) {
         self.everything = Arc::default();
+        // A running turn keeps its own handle; the process ends when that turn does.
+        self.agent = Arc::default();
+        self.background.clear();
         self.messages.clear();
         self.images.clear();
         self.earlier = None;
@@ -551,7 +565,8 @@ impl Workspace {
 
     fn steerable(&self) -> bool {
         self.work.as_ref().is_some_and(|work| {
-            work.control.client.is_some() && !work.control.cancelled.load(Ordering::Relaxed)
+            (work.control.client.is_some() || self.provider != Provider::Local)
+                && !work.control.cancelled.load(Ordering::Relaxed)
         })
     }
 
@@ -587,7 +602,7 @@ impl Workspace {
         self.unfinished = false;
         self.log("New instruction received");
         if provider != Provider::Local {
-            self.run_agent(ctx, shown);
+            self.run_agent(ctx, Some(shown));
             return;
         }
         if !self.sessions.iter().any(|known| known.id == self.session) {
@@ -636,50 +651,122 @@ impl Workspace {
         .into();
     }
 
-    fn run_agent(&mut self, ctx: &egui::Context, prompt: String) {
+    /// Send the user's message to Codex or Claude Code. Without a message, Claude Code
+    /// carries on with the turn it started by itself.
+    fn run_agent(&mut self, ctx: &egui::Context, prompt: Option<String>) {
         let provider = self.provider;
         let session = self.session.clone();
         let everything = Arc::clone(&self.everything);
-        self.start(ctx, "Request sent", false, move |project, control, emit| {
-            let result = agent_bridge::run(
-                provider.agent(),
-                project,
-                &session,
-                &prompt,
-                &agent_bridge::Turn {
-                    cancelled: &control.cancelled,
-                    delta: &|text| emit(Event::Delta(text.into())),
-                    activity: &|text, detail| {
-                        emit(Event::Activity(
-                            "›",
-                            text.into(),
-                            detail.into(),
-                            Level::Normal,
-                        ))
-                    },
-                    call: &|id, name, reference, input| {
-                        emit(Event::Call(
-                            id.into(),
-                            name.into(),
-                            reference.into(),
-                            input.into(),
-                        ))
-                    },
-                    result: &|id, text| emit(Event::Result(id.into(), text.into())),
-                    output: &|text| emit(Event::Output(text.into())),
-                    approval: &|request| {
-                        ask(project, &everything, control, emit, &request).allows()
-                    },
+        let agent = Arc::clone(&self.agent);
+        let trace = self.trace();
+        let repaint = ctx.clone();
+        let status = if prompt.is_some() {
+            "Request sent"
+        } else {
+            "Claude Code continues by itself"
+        };
+        self.start(ctx, status, false, move |project, control, emit| {
+            let turn = agent_bridge::Turn {
+                cancelled: &control.cancelled,
+                delta: &|text| emit(Event::Delta(text.into())),
+                activity: &|text, detail| {
+                    emit(Event::Activity(
+                        "›",
+                        text.into(),
+                        detail.into(),
+                        Level::Normal,
+                    ))
                 },
-            );
+                call: &|id, name, reference, input| {
+                    emit(Event::Call(
+                        id.into(),
+                        name.into(),
+                        reference.into(),
+                        input.into(),
+                    ))
+                },
+                result: &|id, text| emit(Event::Result(id.into(), text.into())),
+                output: &|text| emit(Event::Output(text.into())),
+                approval: &|request| ask(project, &everything, control, emit, &request).allows(),
+                message: &|text| emit(Event::Message(text.into())),
+                context: &|tokens, budget, compactions| {
+                    emit(Event::Context(Context {
+                        tokens,
+                        budget,
+                        compactions,
+                    }))
+                },
+                tasks: &|tasks| emit(Event::Tasks(tasks.to_vec())),
+                steer: &|| {
+                    let steering = std::mem::take(&mut *control.steering.lock().expect("steering"));
+                    for text in &steering {
+                        emit(Event::User(text.clone()));
+                    }
+                    steering
+                },
+            };
+            let mut running = agent.lock().expect("agent lock");
+            // Another agent's process does not serve this conversation.
+            if running
+                .as_ref()
+                .is_some_and(|running| !running.is(&provider.agent()))
+            {
+                *running = None;
+            }
+            let result = match running.as_mut() {
+                Some(running) => running.turn(prompt.as_deref(), &turn),
+                None => {
+                    let notify = Box::new(move || repaint.request_repaint());
+                    let agent = provider.agent();
+                    agent_bridge::Running::start(
+                        &agent,
+                        project,
+                        &session,
+                        trace.as_deref(),
+                        notify,
+                    )
+                    .and_then(|started| running.insert(started).turn(prompt.as_deref(), &turn))
+                }
+            };
+            // A process that ended is not kept; the next message resumes the conversation.
+            if running.as_mut().is_some_and(|running| !running.alive()) {
+                *running = None;
+            }
+            drop(running);
             emit_changes(project, emit);
             let result = result?;
             if let Some(id) = result.session.as_deref() {
-                let answer = &result.answer;
-                memory::record_agent_turn(project, provider.key(), id, &prompt, answer)?;
+                let prompt = prompt.as_deref().unwrap_or_default();
+                memory::record_agent_turn(project, provider.key(), id, prompt, &result.answer)?;
             }
             Ok(Output::Agent(result))
         });
+    }
+
+    /// Claude Code continues by itself when a background command ends. Its turn is shown
+    /// as soon as it starts.
+    fn watch_agent(&mut self, ctx: &egui::Context) {
+        if self.work.is_some() || self.provider == Provider::Local {
+            return;
+        }
+        let stirring = match self.agent.try_lock() {
+            Ok(mut running) => running
+                .as_mut()
+                .is_some_and(agent_bridge::Running::stirring),
+            Err(_) => false,
+        };
+        if stirring {
+            self.run_agent(ctx, None);
+        }
+    }
+
+    /// Where agent traffic is recorded, when the user turned recording on.
+    fn trace(&self) -> Option<PathBuf> {
+        let project = self.project.as_ref()?;
+        self.preferences
+            .model
+            .trace
+            .then(|| project.join(".siecode/debug/agent-traffic.log"))
     }
 
     fn start(
@@ -766,6 +853,8 @@ impl Workspace {
                     name,
                     reference,
                     arguments,
+                    call: String::new(),
+                    result: String::new(),
                 });
             }
             Event::Call(id, name, reference, arguments) => {
@@ -775,15 +864,18 @@ impl Workspace {
                 self.doing = line.clone();
                 self.record(">", line, arguments.clone(), Level::Normal);
                 if let Some(entry) = self.activity.last_mut() {
-                    entry.call = id;
+                    entry.call = id.clone();
                 }
                 self.say(Body::Step {
                     name,
                     reference,
                     arguments,
+                    call: id,
+                    result: String::new(),
                 });
             }
             Event::Result(id, text) => {
+                let shown = &text[..text.floor_char_boundary(16_000)];
                 // The local agent runs one step at a time; the others name their call.
                 let step = self.activity.iter_mut().rev().find(|entry| {
                     if id.is_empty() {
@@ -793,14 +885,18 @@ impl Workspace {
                     }
                 });
                 if let Some(step) = step {
-                    let shown = &text[..text.floor_char_boundary(16_000)];
-                    step.detail = format!(
-                        "{}
-
-RESULT
-{shown}",
-                        step.detail
-                    );
+                    step.detail = format!("{}\n\nRESULT\n{shown}", step.detail);
+                }
+                let said =
+                    self.messages
+                        .iter_mut()
+                        .rev()
+                        .find_map(|message| match &mut message.body {
+                            Body::Step { call, result, .. } if *call == id => Some(result),
+                            _ => None,
+                        });
+                if let Some(result) = said {
+                    *result = shown.to_owned();
                 }
             }
             Event::Activity(glyph, text, detail, level) => {
@@ -817,6 +913,7 @@ RESULT
                     self.command_output.drain(..extra);
                 }
             }
+            Event::Tasks(tasks) => self.background = tasks,
             Event::Context(context) => {
                 self.context = Some(context);
                 let text = format!("Context {}/{} tokens", context.tokens, context.budget);
@@ -868,6 +965,11 @@ RESULT
                 }
             }
             Ok(Output::Search(text)) => self.preferences.archive = text,
+            Ok(Output::Saved(path)) => {
+                let text = format!("Saved {}", path.display());
+                self.toast(text.clone());
+                self.log(text);
+            }
             Ok(Output::Opened {
                 sessions,
                 transcript,
@@ -952,6 +1054,8 @@ RESULT
                         name,
                         reference,
                         arguments,
+                        call: String::new(),
+                        result: String::new(),
                     },
                     Entry::Compacted => Body::Note("CONTEXT COMPACTED".into()),
                 };
@@ -1078,6 +1182,29 @@ RESULT
             },
             Some(Action::Start) => self.start_server(),
             Some(Action::Stop) => self.stop_server(),
+            Some(Action::CheckSetup) => {
+                let found = Arc::clone(&self.preferences.setup);
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let setup = [
+                        Some(crate::Agent::Claude.setup()),
+                        Some(crate::Agent::Codex.setup()),
+                    ];
+                    *found.lock().expect("setup lock") = setup;
+                    ctx.request_repaint();
+                });
+            }
+            Some(Action::Install(client)) => {
+                if let Err(error) = client.agent().open_installer() {
+                    self.fail(error);
+                }
+            }
+            Some(Action::SignIn(client)) => {
+                if let Err(error) = client.agent().open_sign_in() {
+                    self.fail(error);
+                }
+            }
+            Some(Action::ExportDebug) => self.export_debug(ctx),
             Some(Action::Terminal) => {
                 if let Some(project) = &self.project {
                     let session = if self.session.trim().is_empty() {
@@ -1332,7 +1459,8 @@ fn ask(
     decision
 }
 
-/// Block the worker until the user answers, steers or stops the task, or time runs out.
+/// Block the worker until the user answers, steers or stops the task. A request waits for
+/// as long as the user is away: expiring it would tell the agent the user declined.
 fn request_approval(control: &Control, emit: &dyn Fn(Event), request: &Request<'_>) -> Permission {
     let (reply, result) = mpsc::sync_channel(1);
     emit(Event::Approval(Approval {
@@ -1341,9 +1469,7 @@ fn request_approval(control: &Control, emit: &dyn Fn(Event), request: &Request<'
         rule: permissions::rule(&request.kind).map(|rule| rule.label),
         reply,
     }));
-    let deadline = Instant::now() + Duration::from_secs(300);
-    while Instant::now() < deadline
-        && !control.cancelled.load(Ordering::Acquire)
+    while !control.cancelled.load(Ordering::Acquire)
         && control.steering.lock().expect("steering lock").is_empty()
     {
         match result.recv_timeout(Duration::from_millis(100)) {

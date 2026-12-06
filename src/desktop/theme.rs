@@ -266,7 +266,8 @@ fn scroll_output<R>(
         widget.bg_fill = EDGE;
     }
     let content = style.clone();
-    let output = area.id_salt(salt).show(ui, |ui| {
+    let touch = ui.input(|input| input.any_touches());
+    let output = area.id_salt(salt).drag_to_scroll(touch).show(ui, |ui| {
         ui.set_style(content);
         add(ui)
     });

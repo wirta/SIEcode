@@ -19,6 +19,10 @@ pub enum Body {
         name: String,
         reference: String,
         arguments: String,
+        /// The agent's id for the call, which its result names; empty for the local agent.
+        call: String,
+        /// What the call returned, once it has.
+        result: String,
     },
     /// Permission decisions and context compaction, shown on one line.
     Note(String),
@@ -41,6 +45,10 @@ impl Message {
             open: false,
             size: Cell::default(),
         }
+    }
+
+    pub fn time(&self) -> &str {
+        &self.time
     }
 
     fn is_agent(&self) -> bool {
@@ -118,8 +126,11 @@ fn show(ui: &mut Ui, message: &mut Message) {
             name,
             reference,
             arguments,
+            result,
+            ..
         } => {
-            if step(ui, name, reference, &message.time, arguments, message.open) {
+            let shown = Shown { arguments, result };
+            if step(ui, name, reference, &message.time, &shown, message.open) {
                 message.open = !message.open;
             }
         }
@@ -157,7 +168,13 @@ fn head(ui: &mut Ui, who: &str, detail: &str, color: Color32) {
     ui.add_space(9.0);
 }
 
-fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, arguments: &str, open: bool) -> bool {
+/// What an opened step shows.
+struct Shown<'a> {
+    arguments: &'a str,
+    result: &'a str,
+}
+
+fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, shown: &Shown, open: bool) -> bool {
     ui.add_space(6.0);
     let top = ui.cursor().top();
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
@@ -189,10 +206,19 @@ fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, arguments: &str, o
             ui.add_space(16.0);
             block(ui, 12, |ui| {
                 ui.add(
-                    egui::Label::new(pixel(arguments, 18.0))
+                    egui::Label::new(pixel(shown.arguments, 18.0))
                         .selectable(true)
                         .wrap(),
                 );
+                if !shown.result.is_empty() {
+                    ui.add_space(10.0);
+                    ui.label(pixel("RESULT", 16.0).color(theme::DIM));
+                    ui.add(
+                        egui::Label::new(pixel(shown.result, 18.0))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                }
             });
         });
     }

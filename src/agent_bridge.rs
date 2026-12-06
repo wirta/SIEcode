@@ -9,7 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 pub struct Turn<'a> {
@@ -24,164 +24,238 @@ pub struct Turn<'a> {
     pub result: &'a dyn Fn(&str, &str),
     pub output: &'a dyn Fn(&str),
     pub approval: &'a dyn Fn(Request<'_>) -> bool,
+    /// A finished text the agent wrote before it went on working.
+    pub message: &'a dyn Fn(&str),
+    /// The context in use, the model's context window and how often it was compacted.
+    pub context: &'a dyn Fn(usize, usize, usize),
+    /// The commands the agent keeps running in the background, by description.
+    pub tasks: &'a dyn Fn(&[String]),
+    /// Instructions the user sent while the agent works, taken once.
+    pub steer: &'a dyn Fn() -> Vec<String>,
 }
 
-pub fn run(
-    agent: Agent,
-    project: &Path,
-    session: &str,
-    prompt: &str,
-    turn: &Turn<'_>,
-) -> Result<Inspection, String> {
-    let mut command = agent.executable()?;
-    if !matches!(agent, Agent::Local) {
+/// The agent process that serves the open conversation. It stays open between messages, so
+/// the commands it starts in the background keep running.
+pub enum Running {
+    Claude(Claude),
+    Codex(Codex),
+}
+
+impl Running {
+    /// Start Codex or Claude Code for a conversation, new when `session` is empty. `notify`
+    /// runs whenever the agent says something, also between turns.
+    pub fn start(
+        agent: &Agent,
+        project: &Path,
+        session: &str,
+        trace: Option<&Path>,
+        notify: Box<dyn Fn() + Send>,
+    ) -> Result<Self, String> {
+        match agent {
+            Agent::Claude => Claude::start(project, session, trace, notify).map(Self::Claude),
+            Agent::Codex => Codex::start(project, session, trace, notify).map(Self::Codex),
+            Agent::Local => Err("The local agent runs inside SIECode.".into()),
+        }
+    }
+
+    pub fn is(&self, agent: &Agent) -> bool {
+        matches!(
+            (self, agent),
+            (Self::Claude(_), Agent::Claude) | (Self::Codex(_), Agent::Codex)
+        )
+    }
+
+    /// Run the user's message, or with no prompt the turn the agent started by itself.
+    pub fn turn(&mut self, prompt: Option<&str>, turn: &Turn<'_>) -> Result<Inspection, String> {
+        match self {
+            Self::Claude(claude) => claude.turn(prompt, turn),
+            Self::Codex(codex) => match prompt {
+                Some(prompt) => codex.turn(prompt, turn),
+                None => Err("Codex does not continue by itself.".into()),
+            },
+        }
+    }
+
+    /// True when the agent has started a turn of its own; only Claude Code does.
+    pub fn stirring(&mut self) -> bool {
+        match self {
+            Self::Claude(claude) => claude.stirring(),
+            Self::Codex(_) => false,
+        }
+    }
+
+    /// False once the agent's process has ended.
+    pub fn alive(&mut self) -> bool {
+        let wire = match self {
+            Self::Claude(claude) => &mut claude.wire,
+            Self::Codex(codex) => &mut codex.wire,
+        };
+        matches!(wire.child.try_wait(), Ok(None))
+    }
+}
+
+/// One Codex app-server for a conversation, on one thread.
+pub struct Codex {
+    wire: Wire,
+    project: std::path::PathBuf,
+    thread: String,
+    /// The id of the next request SIECode sends.
+    next: u64,
+    backups: std::collections::BTreeMap<String, Vec<String>>,
+    compactions: usize,
+}
+
+impl Codex {
+    pub fn start(
+        project: &Path,
+        session: &str,
+        trace: Option<&Path>,
+        notify: Box<dyn Fn() + Send>,
+    ) -> Result<Self, String> {
+        let agent = Agent::Codex;
+        let mut command = agent.executable()?;
         agent.attach_map(&mut command, project)?;
+        command.args(["app-server", "--listen", "stdio://"]);
+        Self::over(
+            Wire::start(command, project, trace, notify)?,
+            project,
+            session,
+        )
     }
-    match agent {
-        Agent::Codex => {
-            command.args(["app-server", "--listen", "stdio://"]);
-            codex(
-                &mut Wire::start(command, project)?,
-                project,
-                session,
-                prompt,
-                turn,
-            )
-        }
-        Agent::Claude => {
-            command.args([
-                "--print",
-                "--verbose",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
-                "--permission-mode",
-                "default",
-                "--permission-prompt-tool",
-                "stdio",
-                "--setting-sources",
-                "",
-                "--strict-mcp-config",
-            ]);
-            if !session.is_empty() {
-                command.arg("--resume").arg(session);
-            }
-            claude(
-                &mut Wire::start(command, project)?,
-                project,
-                session,
-                prompt,
-                turn,
-            )
-        }
-        Agent::Local => Err("Use the local model connection for local turns".into()),
-    }
-}
 
-fn codex(
-    wire: &mut Wire,
-    project: &Path,
-    session: &str,
-    prompt: &str,
-    turn: &Turn<'_>,
-) -> Result<Inspection, String> {
-    rpc(
-        wire,
-        1,
-        "initialize",
-        json!({
-            "clientInfo":{"name":"siecode","title":"SIECode","version":env!("CARGO_PKG_VERSION")}
-        }),
-    )?;
-    let mut thread = String::new();
-    let mut answer = String::new();
-    let mut changes = std::collections::BTreeMap::new();
-    let mut backups = std::collections::BTreeMap::new();
-    loop {
-        let message = wire.receive(turn.cancelled)?;
-        if let Some(method) = message["method"].as_str() {
+    /// Introduce SIECode and open the thread, new when `session` is empty.
+    fn over(mut wire: Wire, project: &Path, session: &str) -> Result<Self, String> {
+        let client =
+            json!({"name":"siecode","title":"SIECode","version":env!("CARGO_PKG_VERSION")});
+        rpc(&mut wire, 1, "initialize", json!({ "clientInfo": client }))?;
+        Self::reply(&wire, 1)?;
+        wire.send(&json!({"method":"initialized", "params":{}}))?;
+        let mut params =
+            json!({"cwd":project, "approvalPolicy":"on-request", "sandbox":"read-only"});
+        let method = if session.is_empty() {
+            "thread/start"
+        } else {
+            params["threadId"] = json!(session);
+            params["excludeTurns"] = json!(true);
+            "thread/resume"
+        };
+        rpc(&mut wire, 2, method, params)?;
+        let thread = Self::reply(&wire, 2)?["thread"]["id"]
+            .as_str()
+            .ok_or("Codex returned no thread ID")?
+            .to_owned();
+        Ok(Self {
+            wire,
+            project: project.to_owned(),
+            thread,
+            next: 3,
+            backups: Default::default(),
+            compactions: 0,
+        })
+    }
+
+    /// Wait for the answer to request `id` while Codex starts.
+    fn reply(wire: &Wire, id: u64) -> Result<Value, String> {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(60) {
+            let Some(message) = wire.next(Duration::from_millis(100))? else {
+                continue;
+            };
+            if message["id"].as_u64() != Some(id) || message.get("method").is_some() {
+                continue;
+            }
+            if let Some(error) = message["error"]["message"].as_str() {
+                return Err(format!("Codex: {error}"));
+            }
+            return Ok(message["result"].clone());
+        }
+        Err("Codex did not start.".into())
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<u64, String> {
+        let id = self.next;
+        self.next += 1;
+        rpc(&mut self.wire, id, method, params)?;
+        Ok(id)
+    }
+
+    fn input(text: &str) -> Value {
+        json!([{"type":"text","text":text}])
+    }
+
+    /// Run the user's message until Codex completes the turn. Instructions sent meanwhile
+    /// steer the running turn; one Codex no longer takes becomes the next turn.
+    pub fn turn(&mut self, prompt: &str, turn: &Turn<'_>) -> Result<Inspection, String> {
+        let mut started = self.request(
+            "turn/start",
+            json!({"threadId":self.thread,"input":Self::input(prompt)}),
+        )?;
+        // The running turn, once Codex has named it.
+        let mut current: Option<String> = None;
+        // Instructions not yet given to Codex, and those it is being given, by request.
+        let mut pending: Vec<String> = Vec::new();
+        let mut steering = std::collections::BTreeMap::<u64, String>::new();
+        let mut answer = String::new();
+        let mut changes = std::collections::BTreeMap::new();
+        let mut heard = Instant::now();
+        loop {
+            pending.extend((turn.steer)());
+            if let Some(id) = &current {
+                for text in pending.drain(..) {
+                    let params = json!({"threadId":self.thread,"expectedTurnId":id,"input":Self::input(&text)});
+                    let request = self.request("turn/steer", params)?;
+                    steering.insert(request, text);
+                }
+            }
+            if turn.cancelled.load(Ordering::Acquire) {
+                if let Some(id) = &current {
+                    self.interrupt(id.clone());
+                }
+                return Err("Agent request cancelled.".into());
+            }
+            let Some(message) = self.wire.next(Duration::from_millis(100))? else {
+                if heard.elapsed() > self.wire.silence {
+                    return Err("The agent stopped responding.".into());
+                }
+                continue;
+            };
+            heard = Instant::now();
             let params = &message["params"];
+            let Some(method) = message["method"].as_str() else {
+                // The answer to a request of SIECode's.
+                let id = message["id"].as_u64();
+                let error = message["error"]["message"].as_str();
+                if id == Some(started) {
+                    if let Some(error) = error {
+                        return Err(format!("Codex: {error}"));
+                    }
+                    current = message["result"]["turn"]["id"].as_str().map(str::to_owned);
+                } else if let Some(text) = id.and_then(|id| steering.remove(&id))
+                    && error.is_some()
+                {
+                    // The turn ended before Codex took the instruction.
+                    pending.push(text);
+                }
+                continue;
+            };
             if let Some(id) = message.get("id").filter(|id| !id.is_null()) {
-                let response = match method {
-                    "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-                        let same_thread = params["threadId"].as_str() == Some(thread.as_str());
-                        let label = if method.contains("commandExecution") {
-                            "Codex command approval"
-                        } else {
-                            "Codex file change approval"
-                        };
-                        let patch = params["itemId"].as_str().and_then(|id| changes.get(id));
-                        let detail = patch.map_or_else(
-                            || params.to_string(),
-                            |patch| format!("{params}\n\n{patch}"),
-                        );
-                        let command = match &params["command"] {
-                            Value::String(command) => command.clone(),
-                            Value::Array(words) => words
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join(" "),
-                            _ => String::new(),
-                        };
-                        let kind = if method.contains("fileChange") {
-                            Kind::Edit
-                        } else if command.is_empty() {
-                            Kind::Single
-                        } else {
-                            Kind::Command(&command)
-                        };
-                        let request = Request {
-                            title: label,
-                            details: &detail,
-                            kind,
-                        };
-                        let mut accepted = same_thread
-                            && (turn.approval)(request)
-                            && !turn.cancelled.load(Ordering::Acquire);
-                        if accepted && method == "item/fileChange/requestApproval" {
-                            let item = params["itemId"].as_str().unwrap_or_default();
-                            let paths = patch
-                                .and_then(Value::as_array)
-                                .map(|changes| {
-                                    changes
-                                        .iter()
-                                        .flat_map(|change| {
-                                            [
-                                                change["path"].as_str(),
-                                                change
-                                                    .pointer("/kind/move_path")
-                                                    .or_else(|| change.pointer("/kind/movePath"))
-                                                    .and_then(Value::as_str),
-                                            ]
-                                        })
-                                        .flatten()
-                                        .collect::<Vec<_>>()
-                                })
-                                .unwrap_or_default();
-                            accepted = capture_protected(project, item, &paths, &mut backups, turn);
-                        }
-                        json!({"id":id, "result":{"decision":if accepted {"accept"} else {"decline"}}})
-                    }
-                    "item/permissions/requestApproval" => {
-                        json!({"id":id,"result":{"permissions":{},"scope":"turn"}})
-                    }
-                    "mcpServer/elicitation/request" => {
-                        json!({"id":id,"result":{"action":"decline","content":null}})
-                    }
-                    _ => {
-                        json!({"id":id,"error":{"code":-32601,"message":"Unsupported SIECode approval request"}})
-                    }
-                };
-                wire.send(&response)?;
+                let response = self.decide(method, id, params, &changes, turn);
+                self.wire.send(&response)?;
+                heard = Instant::now();
                 continue;
             }
             match method {
                 "item/agentMessage/delta" => {
                     if let Some(text) = params["delta"].as_str() {
                         (turn.delta)(text);
+                    }
+                }
+                "thread/tokenUsage/updated" => {
+                    let usage = &params["tokenUsage"];
+                    let used = usage["last"]["totalTokens"].as_u64();
+                    let window = usage["modelContextWindow"].as_u64();
+                    if let (Some(used), Some(window)) = (used, window) {
+                        (turn.context)(used as usize, window as usize, self.compactions);
                     }
                 }
                 "item/commandExecution/outputDelta" => {
@@ -191,238 +265,548 @@ fn codex(
                 }
                 "item/started" | "item/completed" => {
                     let item = &params["item"];
-                    if let Some(kind) = item["type"].as_str() {
-                        let id = item["id"].as_str().unwrap_or_default();
-                        if let Some(name) = codex_step(kind, item) {
-                            if method == "item/started" {
-                                let input = crate::local_agent::pretty(item);
-                                (turn.call)(id, &name, &reference(item), &input);
-                            } else {
-                                (turn.result)(id, &crate::local_agent::pretty(item));
-                            }
+                    let kind = item["type"].as_str().unwrap_or_default();
+                    let id = item["id"].as_str().unwrap_or_default();
+                    let completed = method == "item/completed";
+                    if let Some(name) = codex_step(kind, item) {
+                        if completed {
+                            (turn.result)(id, &crate::local_agent::pretty(item));
+                        } else {
+                            let input = crate::local_agent::pretty(item);
+                            (turn.call)(id, &name, &reference(item), &input);
                         }
-                        if kind == "fileChange"
-                            && method == "item/started"
-                            && let Some(id) = item["id"].as_str()
-                        {
-                            changes.insert(id.to_owned(), item["changes"].clone());
-                        }
-                        if kind == "fileChange"
-                            && method == "item/completed"
-                            && let Some(id) = item["id"].as_str()
-                        {
-                            finish_protected(
-                                project,
-                                id,
-                                item["status"] == "completed",
-                                &mut backups,
-                                turn,
-                            );
+                    }
+                    match kind {
+                        "fileChange" if completed => {
+                            let applied = item["status"] == "completed";
+                            finish_protected(&self.project, id, applied, &mut self.backups, turn);
                             changes.remove(id);
                         }
-                        if kind == "agentMessage"
-                            && method == "item/completed"
-                            && let Some(text) = item["text"].as_str()
-                        {
-                            if !answer.is_empty() {
-                                answer.push_str("\n\n");
-                            }
-                            answer.push_str(text);
+                        "fileChange" => {
+                            changes.insert(id.to_owned(), item["changes"].clone());
                         }
+                        "contextCompaction" if completed => self.compactions += 1,
+                        "agentMessage" if completed => {
+                            let text = item["text"].as_str().unwrap_or_default();
+                            // What Codex says along the way is shown at once; the final
+                            // answer ends the turn.
+                            if item["phase"] == "commentary" {
+                                (turn.message)(text);
+                            } else if !text.is_empty() {
+                                if !answer.is_empty() {
+                                    answer.push_str("\n\n");
+                                }
+                                answer.push_str(text);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 "turn/completed" => {
-                    if params["turn"]["status"] != "completed" {
-                        return Err(params["turn"]["error"]["message"]
+                    let ended = &params["turn"];
+                    // A turn that was stopped earlier may report its end late.
+                    if ended["id"]
+                        .as_str()
+                        .is_some_and(|id| current.as_deref() != Some(id))
+                    {
+                        continue;
+                    }
+                    if ended["status"] != "completed" {
+                        return Err(ended["error"]["message"]
                             .as_str()
                             .unwrap_or("Codex did not complete the turn")
                             .into());
                     }
-                    return Ok(Inspection {
-                        answer,
-                        session: Some(thread),
-                    });
+                    pending.extend(std::mem::take(&mut steering).into_values());
+                    if pending.is_empty() {
+                        return Ok(Inspection {
+                            answer,
+                            session: Some(self.thread.clone()),
+                        });
+                    }
+                    // Instructions that came too late for this turn start the next one.
+                    if !answer.is_empty() {
+                        (turn.message)(&std::mem::take(&mut answer));
+                    }
+                    let text = std::mem::take(&mut pending).join("\n\n");
+                    started = self.request(
+                        "turn/start",
+                        json!({"threadId":self.thread,"input":Self::input(&text)}),
+                    )?;
+                    current = None;
                 }
                 _ => {}
             }
-            continue;
         }
-        if let Some(error) = message["error"]["message"].as_str() {
-            return Err(format!("Codex: {error}"));
-        }
-        match message["id"].as_u64() {
-            Some(1) => {
-                wire.send(&json!({"method":"initialized", "params":{}}))?;
-                let mut params =
-                    json!({"cwd":project, "approvalPolicy":"on-request", "sandbox":"read-only"});
-                let method = if session.is_empty() {
-                    "thread/start"
+    }
+
+    /// Answer Codex's request for permission.
+    fn decide(
+        &mut self,
+        method: &str,
+        id: &Value,
+        params: &Value,
+        changes: &std::collections::BTreeMap<String, Value>,
+        turn: &Turn<'_>,
+    ) -> Value {
+        match method {
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                let same_thread = params["threadId"].as_str() == Some(self.thread.as_str());
+                let label = if method.contains("commandExecution") {
+                    "Codex command approval"
                 } else {
-                    params["threadId"] = json!(session);
-                    params["excludeTurns"] = json!(true);
-                    "thread/resume"
+                    "Codex file change approval"
                 };
-                rpc(wire, 2, method, params)?;
+                let patch = params["itemId"].as_str().and_then(|id| changes.get(id));
+                let detail = patch.map_or_else(
+                    || params.to_string(),
+                    |patch| format!("{params}\n\n{patch}"),
+                );
+                let command = match &params["command"] {
+                    Value::String(command) => command.clone(),
+                    Value::Array(words) => words
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    _ => String::new(),
+                };
+                let kind = if method.contains("fileChange") {
+                    Kind::Edit
+                } else if command.is_empty() {
+                    Kind::Single
+                } else {
+                    Kind::Command(&command)
+                };
+                let request = Request {
+                    title: label,
+                    details: &detail,
+                    kind,
+                };
+                let mut accepted = same_thread
+                    && (turn.approval)(request)
+                    && !turn.cancelled.load(Ordering::Acquire);
+                if accepted && method == "item/fileChange/requestApproval" {
+                    let item = params["itemId"].as_str().unwrap_or_default();
+                    let paths = patch
+                        .and_then(Value::as_array)
+                        .map(|changes| {
+                            changes
+                                .iter()
+                                .flat_map(|change| {
+                                    [
+                                        change["path"].as_str(),
+                                        change
+                                            .pointer("/kind/move_path")
+                                            .or_else(|| change.pointer("/kind/movePath"))
+                                            .and_then(Value::as_str),
+                                    ]
+                                })
+                                .flatten()
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    accepted =
+                        capture_protected(&self.project, item, &paths, &mut self.backups, turn);
+                }
+                json!({"id":id, "result":{"decision":if accepted {"accept"} else {"decline"}}})
             }
-            Some(2) => {
-                thread = message["result"]["thread"]["id"]
-                    .as_str()
-                    .ok_or("Codex returned no thread ID")?
-                    .into();
-                rpc(
-                    wire,
-                    3,
-                    "turn/start",
-                    json!({"threadId":thread,"input":[{"type":"text","text":prompt}]}),
-                )?;
+            "item/permissions/requestApproval" => {
+                json!({"id":id,"result":{"permissions":{},"scope":"turn"}})
             }
-            _ => {}
+            "mcpServer/elicitation/request" => {
+                json!({"id":id,"result":{"action":"decline","content":null}})
+            }
+            _ => {
+                json!({"id":id,"error":{"code":-32601,"message":"Unsupported SIECode approval request"}})
+            }
+        }
+    }
+
+    /// Stop the running turn and wait briefly for Codex to end it.
+    fn interrupt(&mut self, id: String) {
+        let params = json!({"threadId":self.thread,"turnId":id});
+        if self.request("turn/interrupt", params).is_err() {
+            return;
+        }
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            match self.wire.next(Duration::from_millis(100)) {
+                Ok(Some(message)) if message["method"] == "turn/completed" => return,
+                Ok(Some(message)) if message["method"].is_string() && message["id"].is_number() => {
+                    let decline = json!({"id":message["id"],"result":{"decision":"decline"}});
+                    let _ = self.wire.send(&decline);
+                }
+                Ok(_) => {}
+                Err(_) => return,
+            }
         }
     }
 }
 
-fn claude(
-    wire: &mut Wire,
-    project: &Path,
-    session: &str,
-    prompt: &str,
-    turn: &Turn<'_>,
-) -> Result<Inspection, String> {
-    wire.send(&json!({"type":"control_request","request_id":"siecode-init","request":{"subtype":"initialize"}}))?;
-    let mut id = (!session.is_empty()).then(|| session.to_owned());
-    let mut backups = std::collections::BTreeMap::new();
-    loop {
-        let message = wire.receive(turn.cancelled)?;
-        if let Some(value) = message["session_id"]
-            .as_str()
-            .filter(|value| !value.is_empty())
-        {
-            id = Some(value.into());
+/// One Claude Code process for a conversation. It stays open between messages, so the
+/// commands it runs in the background keep running, and when one of them finishes Claude
+/// Code continues by itself in a turn of its own.
+pub struct Claude {
+    wire: Wire,
+    project: std::path::PathBuf,
+    /// The conversation, once Claude Code has named it.
+    session: Option<String>,
+    /// What Claude Code said while no turn was running.
+    early: Option<Result<Value, String>>,
+    backups: std::collections::BTreeMap<String, Vec<String>>,
+    window: usize,
+    compactions: usize,
+}
+
+impl Claude {
+    /// Start Claude Code for a conversation, new when `session` is empty. `notify` runs
+    /// whenever Claude Code says something, also between turns.
+    pub fn start(
+        project: &Path,
+        session: &str,
+        trace: Option<&Path>,
+        notify: Box<dyn Fn() + Send>,
+    ) -> Result<Self, String> {
+        let agent = Agent::Claude;
+        let mut command = agent.executable()?;
+        agent.attach_map(&mut command, project)?;
+        command.args([
+            "--print",
+            "--verbose",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+            // Each message comes back when its turn starts, which tells the user's turns
+            // apart from the ones Claude Code starts by itself.
+            "--replay-user-messages",
+            "--permission-mode",
+            "default",
+            "--permission-prompt-tool",
+            "stdio",
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
+        ]);
+        if !session.is_empty() {
+            command.arg("--resume").arg(session);
         }
-        match message["type"].as_str() {
-            Some("control_response") if message["response"]["request_id"] == "siecode-init" => {
-                if message["response"]["subtype"] != "success" {
+        Self::over(
+            Wire::start(command, project, trace, notify)?,
+            project,
+            session,
+        )
+    }
+
+    fn over(mut wire: Wire, project: &Path, session: &str) -> Result<Self, String> {
+        wire.send(&json!({"type":"control_request","request_id":"siecode-init","request":{"subtype":"initialize"}}))?;
+        let started = Instant::now();
+        loop {
+            let message = wire
+                .next(Duration::from_millis(100))?
+                .filter(|message| message["type"] == "control_response");
+            if let Some(message) = message {
+                let response = &message["response"];
+                if response["subtype"] != "success" {
                     return Err(format!(
                         "Claude Code initialization failed: {}",
-                        message["response"]["error"]
+                        response["error"]
                     ));
                 }
-                wire.send(&json!({
-                    "type":"user","session_id":id.as_deref().unwrap_or(""),
-                    "parent_tool_use_id":null,
-                    "message":{"role":"user","content":[{"type":"text","text":prompt}]}
-                }))?;
+                break;
             }
-            Some("control_request") => {
-                let request = &message["request"];
-                let request_id = message["request_id"]
-                    .as_str()
-                    .ok_or("Claude Code approval has no ID")?;
-                let tool = request["tool_name"].as_str().unwrap_or("tool");
-                let input = &request["input"];
-                let edit = matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
-                let command = input["command"].as_str().unwrap_or_default();
-                let kind = match tool {
-                    _ if edit => Kind::Edit,
-                    "Bash" | "PowerShell" if !command.is_empty() => Kind::Command(command),
-                    _ => Kind::Tool(tool),
-                };
-                let title = format!("Claude Code · {tool}");
-                let details = if command.is_empty() {
-                    input.to_string()
-                } else {
-                    command.to_owned()
-                };
-                // SIECode's own map only reads, so it never needs asking.
-                let own = tool.starts_with("mcp__siecode__");
-                let mut accepted = request["subtype"] == "can_use_tool"
-                    && tool != "AskUserQuestion"
-                    && (own
-                        || (turn.approval)(Request {
-                            title: &title,
-                            details: &details,
-                            kind,
-                        }))
-                    && !turn.cancelled.load(Ordering::Acquire);
-                if accepted && edit {
-                    let tool_id = request["tool_use_id"].as_str().unwrap_or_default();
-                    let path = input["file_path"]
-                        .as_str()
-                        .or_else(|| input["notebook_path"].as_str());
-                    let paths = path.into_iter().collect::<Vec<_>>();
-                    accepted = capture_protected(project, tool_id, &paths, &mut backups, turn);
+            if started.elapsed() > Duration::from_secs(60) {
+                return Err("Claude Code did not start.".into());
+            }
+        }
+        Ok(Self {
+            wire,
+            project: project.to_owned(),
+            session: (!session.is_empty()).then(|| session.to_owned()),
+            early: None,
+            backups: Default::default(),
+            window: 200_000,
+            compactions: 0,
+        })
+    }
+
+    /// True when Claude Code has spoken while no turn runs, because it continues by itself,
+    /// or stopped.
+    pub fn stirring(&mut self) -> bool {
+        if self.early.is_none() {
+            self.early = match self.wire.output.try_recv() {
+                Ok(message) => Some(message),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err("Claude Code has stopped.".into())),
+            };
+        }
+        self.early.is_some()
+    }
+
+    fn say(&mut self, text: &str) -> Result<(), String> {
+        self.wire.send(&json!({
+            "type":"user","session_id":self.session.as_deref().unwrap_or(""),
+            "parent_tool_use_id":null,
+            "message":{"role":"user","content":[{"type":"text","text":text}]}
+        }))
+    }
+
+    /// Stop the running turn and wait briefly for Claude Code to settle.
+    fn interrupt(&mut self) {
+        let request = json!({"type":"control_request","request_id":"siecode-stop","request":{"subtype":"interrupt"}});
+        if self.wire.send(&request).is_err() {
+            return;
+        }
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            match self.wire.next(Duration::from_millis(100)) {
+                Ok(Some(message)) if message["type"] == "result" => return,
+                Ok(Some(message)) if message["type"] == "control_request" => {
+                    let id = message["request_id"].clone();
+                    let deny = json!({"behavior":"deny","message":"The user stopped the request."});
+                    let _ = self
+                        .wire
+                        .send(&json!({"type":"control_response","response":{
+                            "subtype":"success","request_id":id,"response":deny
+                        }}));
                 }
-                let result = if accepted {
-                    json!({"behavior":"allow","updatedInput":input})
-                } else {
-                    json!({"behavior":"deny","message":"Permission was not granted by the SIECode user."})
-                };
-                wire.send(&json!({"type":"control_response","response":{
-                    "subtype":"success","request_id":request_id,"response":result
-                }}))?;
+                Ok(_) => {}
+                Err(_) => return,
             }
-            Some("stream_event") => {
-                if let Some(text) = message.pointer("/event/delta/text").and_then(Value::as_str) {
-                    (turn.delta)(text);
-                }
+        }
+    }
+
+    /// Run the user's message, or with no prompt the turn Claude Code started by itself,
+    /// until its result.
+    pub fn turn(&mut self, prompt: Option<&str>, turn: &Turn<'_>) -> Result<Inspection, String> {
+        // The user's messages that Claude Code has not started yet.
+        let mut waiting = 0usize;
+        if let Some(prompt) = prompt {
+            self.say(prompt)?;
+            waiting += 1;
+        }
+        let mut ours = prompt.is_none();
+        // The latest text, shown once more work follows it or the turn ends.
+        let mut text = String::new();
+        let mut heard = Instant::now();
+        loop {
+            for instruction in (turn.steer)() {
+                self.say(&instruction)?;
+                waiting += 1;
             }
-            Some("assistant") => {
-                if let Some(blocks) = message
-                    .pointer("/message/content")
-                    .and_then(Value::as_array)
-                {
-                    for block in blocks {
-                        if block["type"] == "tool_use"
-                            && let Some(name) = block["name"].as_str()
-                        {
-                            let id = block["id"].as_str().unwrap_or_default();
-                            let input = &block["input"];
-                            let pretty = crate::local_agent::pretty(input);
-                            (turn.call)(id, name, &reference(input), &pretty);
-                        }
+            if turn.cancelled.load(Ordering::Acquire) {
+                self.interrupt();
+                return Err("Agent request cancelled.".into());
+            }
+            let message = match self.early.take() {
+                Some(message) => message?,
+                None => match self.wire.next(Duration::from_millis(100))? {
+                    Some(message) => message,
+                    None if heard.elapsed() > self.wire.silence => {
+                        return Err("The agent stopped responding.".into());
+                    }
+                    None => continue,
+                },
+            };
+            heard = Instant::now();
+            if let Some(value) = message["session_id"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+            {
+                self.session = Some(value.into());
+            }
+            match message["type"].as_str() {
+                Some("control_request") => self.permission(&message, turn)?,
+                Some("stream_event") => {
+                    if let Some(delta) =
+                        message.pointer("/event/delta/text").and_then(Value::as_str)
+                    {
+                        (turn.delta)(delta);
                     }
                 }
-            }
-            Some("user") => {
-                if let Some(blocks) = message
-                    .pointer("/message/content")
-                    .and_then(Value::as_array)
-                {
-                    for block in blocks {
+                Some("assistant") => {
+                    let blocks = message
+                        .pointer("/message/content")
+                        .and_then(Value::as_array);
+                    for block in blocks.into_iter().flatten() {
+                        match block["type"].as_str() {
+                            Some("text") => {
+                                if !text.is_empty() {
+                                    (turn.message)(&text);
+                                }
+                                text = block["text"].as_str().unwrap_or_default().to_owned();
+                            }
+                            Some("tool_use") => {
+                                if !text.is_empty() {
+                                    (turn.message)(&std::mem::take(&mut text));
+                                }
+                                let name = block["name"].as_str().unwrap_or("tool");
+                                let id = block["id"].as_str().unwrap_or_default();
+                                let input = &block["input"];
+                                let pretty = crate::local_agent::pretty(input);
+                                (turn.call)(id, name, &reference(input), &pretty);
+                            }
+                            _ => {}
+                        }
+                    }
+                    let usage = &message["message"]["usage"];
+                    let used = [
+                        "input_tokens",
+                        "cache_creation_input_tokens",
+                        "cache_read_input_tokens",
+                    ]
+                    .iter()
+                    .filter_map(|key| usage[key].as_u64())
+                    .sum::<u64>();
+                    if used > 0 {
+                        (turn.context)(used as usize, self.window, self.compactions);
+                    }
+                }
+                Some("user") if message["isReplay"] == true => {
+                    waiting = waiting.saturating_sub(1);
+                    ours = true;
+                }
+                Some("user") => {
+                    let blocks = message
+                        .pointer("/message/content")
+                        .and_then(Value::as_array);
+                    for block in blocks.into_iter().flatten() {
                         if block["type"] == "tool_result"
                             && let Some(id) = block["tool_use_id"].as_str()
                         {
                             (turn.result)(id, &tool_text(&block["content"]));
-                            finish_protected(
-                                project,
-                                id,
-                                block["is_error"] != true,
-                                &mut backups,
-                                turn,
-                            );
+                            let verified = block["is_error"] != true;
+                            finish_protected(&self.project, id, verified, &mut self.backups, turn);
                         }
                     }
                 }
-            }
-            Some("result") => {
-                let result = message["result"].as_str().unwrap_or_default();
-                if message["is_error"] == true {
-                    let error = if result.is_empty() {
-                        message["errors"].to_string()
+                Some("system") => self.system(&message, turn),
+                Some("result") => {
+                    let windows = message["modelUsage"].as_object().into_iter().flatten();
+                    let window = windows
+                        .filter_map(|(_, usage)| usage["contextWindow"].as_u64())
+                        .max();
+                    if let Some(window) = window {
+                        self.window = window as usize;
+                    }
+                    let result = message["result"].as_str().unwrap_or_default();
+                    let error = (message["is_error"] == true).then(|| {
+                        if result.is_empty() {
+                            message["errors"].to_string()
+                        } else {
+                            result.to_owned()
+                        }
+                    });
+                    let answer = if result.is_empty() {
+                        std::mem::take(&mut text)
                     } else {
+                        text.clear();
                         result.to_owned()
                     };
-                    return Err(format!("Claude Code: {error}"));
+                    if ours && waiting == 0 {
+                        if let Some(error) = error {
+                            return Err(format!("Claude Code: {error}"));
+                        }
+                        return Ok(Inspection {
+                            answer,
+                            session: self.session.clone(),
+                        });
+                    }
+                    // A turn Claude Code finished before it took up the user's message, such
+                    // as its answer to a background command that ended.
+                    match error {
+                        Some(error) => (turn.activity)(&format!("Claude Code: {error}"), ""),
+                        None if !answer.is_empty() => (turn.message)(&answer),
+                        None => {}
+                    }
                 }
-                return Ok(Inspection {
-                    answer: result.into(),
-                    session: id,
-                });
+                _ => {}
             }
+        }
+    }
+
+    fn system(&mut self, message: &Value, turn: &Turn<'_>) {
+        match message["subtype"].as_str() {
+            Some("background_tasks_changed") => {
+                let tasks = message["tasks"].as_array().into_iter().flatten();
+                let tasks = tasks
+                    .map(|task| {
+                        let description = task["description"].as_str();
+                        description.unwrap_or("Background task").to_owned()
+                    })
+                    .collect::<Vec<_>>();
+                (turn.tasks)(&tasks);
+            }
+            Some("task_started") => {
+                let description = message["description"].as_str().unwrap_or_default();
+                (turn.activity)("Background task started", description);
+            }
+            Some("task_notification") => {
+                let status = message["status"].as_str().unwrap_or("ended");
+                let detail = crate::local_agent::pretty(message);
+                (turn.activity)(&format!("Background task {status}"), &detail);
+            }
+            Some("compact_boundary") => self.compactions += 1,
             _ => {}
         }
     }
+
+    fn permission(&mut self, message: &Value, turn: &Turn<'_>) -> Result<(), String> {
+        let request = &message["request"];
+        let request_id = message["request_id"]
+            .as_str()
+            .ok_or("Claude Code approval has no ID")?;
+        let tool = request["tool_name"].as_str().unwrap_or("tool");
+        let input = &request["input"];
+        let edit = matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
+        let command = input["command"].as_str().unwrap_or_default();
+        let kind = match tool {
+            _ if edit => Kind::Edit,
+            "Bash" | "PowerShell" if !command.is_empty() => Kind::Command(command),
+            _ => Kind::Tool(tool),
+        };
+        let title = format!("Claude Code · {tool}");
+        let details = if command.is_empty() {
+            input.to_string()
+        } else {
+            command.to_owned()
+        };
+        // SIECode's own map only reads, so it never needs asking.
+        let own = tool.starts_with("mcp__siecode__");
+        let mut accepted = request["subtype"] == "can_use_tool"
+            && tool != "AskUserQuestion"
+            && (own
+                || (turn.approval)(Request {
+                    title: &title,
+                    details: &details,
+                    kind,
+                }))
+            && !turn.cancelled.load(Ordering::Acquire);
+        if accepted && edit {
+            let tool_id = request["tool_use_id"].as_str().unwrap_or_default();
+            let path = input["file_path"]
+                .as_str()
+                .or_else(|| input["notebook_path"].as_str());
+            let paths = path.into_iter().collect::<Vec<_>>();
+            accepted = capture_protected(&self.project, tool_id, &paths, &mut self.backups, turn);
+        }
+        let result = if accepted {
+            json!({"behavior":"allow","updatedInput":input})
+        } else {
+            json!({"behavior":"deny","message":DECLINED})
+        };
+        self.wire
+            .send(&json!({"type":"control_response","response":{
+                "subtype":"success","request_id":request_id,"response":result
+            }}))
+    }
 }
+
+/// What an agent hears when a request is not allowed.
+const DECLINED: &str =
+    "Not allowed: the SIECode user declined this request or sent a new instruction instead.";
 
 fn capture_protected(
     project: &Path,
@@ -529,11 +913,40 @@ struct Wire {
     output: Receiver<Result<Value, String>>,
     /// How long the agent may stay silent. Its own commands can take ten minutes.
     silence: Duration,
+    trace: Option<std::sync::Arc<std::sync::Mutex<std::fs::File>>>,
     _job: Job,
 }
 
+/// Append one line of agent traffic: `>` was sent, `<` was received.
+fn trace_line(trace: &std::sync::Mutex<std::fs::File>, direction: &str, line: &[u8]) {
+    let mut file = trace.lock().expect("trace lock");
+    let _ = file.write_all(direction.as_bytes());
+    let _ = file.write_all(line.trim_ascii_end());
+    let _ = file.write_all(b"\n");
+}
+
 impl Wire {
-    fn start(mut command: Command, project: &Path) -> Result<Self, String> {
+    fn start(
+        mut command: Command,
+        project: &Path,
+        trace: Option<&Path>,
+        notify: Box<dyn Fn() + Send>,
+    ) -> Result<Self, String> {
+        let trace = match trace {
+            Some(path) => {
+                if let Some(folder) = path.parent() {
+                    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+                }
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .map_err(|error| format!("Cannot record agent traffic: {error}"))?;
+                Some(std::sync::Arc::new(std::sync::Mutex::new(file)))
+            }
+            None => None,
+        };
+        let received = trace.clone();
         let mut child = command
             .current_dir(project)
             .creation_flags(0x08000000)
@@ -568,14 +981,20 @@ impl Wire {
                     Ok(length) if length as u64 > MAX_FRAME => {
                         Err("Agent event is too large".into())
                     }
-                    Ok(_) => serde_json::from_slice(&frame)
-                        .map_err(|error| format!("Invalid agent event: {error}")),
+                    Ok(_) => {
+                        if let Some(trace) = &received {
+                            trace_line(trace, "< ", &frame);
+                        }
+                        serde_json::from_slice(&frame)
+                            .map_err(|error| format!("Invalid agent event: {error}"))
+                    }
                     Err(error) => Err(format!("Agent connection: {error}")),
                 };
                 let failed = item.is_err();
                 if sender.send(item).is_err() || failed {
                     break;
                 }
+                notify();
             }
         });
         Ok(Self {
@@ -583,11 +1002,15 @@ impl Wire {
             input,
             output,
             silence: Duration::from_secs(900),
+            trace,
             _job: job,
         })
     }
 
     fn send(&mut self, message: &Value) -> Result<(), String> {
+        if let Some(trace) = &self.trace {
+            trace_line(trace, "> ", message.to_string().as_bytes());
+        }
         serde_json::to_writer(&mut self.input, message).map_err(|error| error.to_string())?;
         self.input
             .write_all(b"\n")
@@ -595,23 +1018,13 @@ impl Wire {
             .map_err(|error| error.to_string())
     }
 
-    /// Wait for the next message. Neither the length of the whole request nor the time that
-    /// the user takes to answer a permission request counts as silence.
-    fn receive(&self, cancel: &AtomicBool) -> Result<Value, String> {
-        let waiting = Instant::now();
-        loop {
-            if cancel.load(Ordering::Acquire) {
-                return Err("Agent request cancelled.".into());
-            }
-            if waiting.elapsed() > self.silence {
-                return Err("The agent stopped responding.".into());
-            }
-            match self.output.recv_timeout(Duration::from_millis(50)) {
-                Ok(message) => return message,
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err("The agent closed its connection before returning a result.".into());
-                }
-                Err(RecvTimeoutError::Timeout) => {}
+    /// The next message if one comes within `wait`.
+    fn next(&self, wait: Duration) -> Result<Option<Value>, String> {
+        match self.output.recv_timeout(wait) {
+            Ok(message) => message.map(Some),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err("The agent closed its connection before returning a result.".into())
             }
         }
     }
@@ -631,13 +1044,13 @@ mod tests {
     fn fixture(script: &str, project: &Path) -> Wire {
         let mut command = Command::new("powershell.exe");
         command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
-        Wire::start(command, project).expect("fixture transport")
+        Wire::start(command, project, None, Box::new(|| {})).expect("fixture transport")
     }
 
     #[test]
     fn codex_approval_stream_and_resume() {
         let root = tempfile::tempdir().unwrap();
-        let mut wire = fixture(
+        let wire = fixture(
             r#"
             $null = [Console]::ReadLine()
             [Console]::WriteLine('{"id":1,"result":{}}')
@@ -646,66 +1059,117 @@ mod tests {
             if ($thread.method -ne 'thread/resume' -or $thread.params.threadId -ne 'existing') { exit 1 }
             [Console]::WriteLine('{"id":2,"result":{"thread":{"id":"existing"}}}')
             $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"id":3,"result":{"turn":{"id":"t1"}}}')
             [Console]::WriteLine('{"method":"item/commandExecution/requestApproval","id":9,"params":{"threadId":"existing","command":"git status"}}')
             $approval = [Console]::ReadLine() | ConvertFrom-Json
             if ($approval.result.decision -ne 'accept') { exit 2 }
+            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"commentary","text":"Looking."}}}')
             [Console]::WriteLine('{"method":"item/agentMessage/delta","params":{"delta":"hello"}}')
-            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"hello"}}}')
-            [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"status":"completed"}}}')
+            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"hello"}}}')
+            [Console]::WriteLine('{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":500},"modelContextWindow":1000}}}')
+            [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}')
+            # The same process takes the next message; an instruction steers its turn.
+            $next = [Console]::ReadLine() | ConvertFrom-Json
+            if ($next.method -ne 'turn/start' -or $next.id -ne 4) { exit 3 }
+            [Console]::WriteLine('{"id":4,"result":{"turn":{"id":"t2"}}}')
+            $steer = [Console]::ReadLine() | ConvertFrom-Json
+            if ($steer.method -ne 'turn/steer' -or $steer.params.expectedTurnId -ne 't2') { exit 4 }
+            [Console]::WriteLine('{"id":5,"result":{"turnId":"t2"}}')
+            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"steered"}}}')
+            [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t2","status":"completed"}}}')
+            Start-Sleep -Seconds 5
         "#,
             root.path(),
         );
         let streamed = std::cell::RefCell::new(String::new());
-        let result = codex(
-            &mut wire,
-            root.path(),
-            "existing",
-            "status",
-            &Turn {
-                cancelled: &AtomicBool::new(false),
-                delta: &|text| streamed.borrow_mut().push_str(text),
-                activity: &|_, _| {},
-                call: &|_, _, _, _| {},
-                result: &|_, _| {},
-                output: &|_| {},
-                approval: &|request| {
-                    matches!(request.kind, Kind::Command("git status"))
-                        && request.details.contains("git status")
-                },
+        let messages = std::cell::RefCell::new(Vec::new());
+        let context = std::cell::Cell::new((0, 0));
+        let steering = std::cell::RefCell::new(Vec::new());
+        let turn = Turn {
+            cancelled: &AtomicBool::new(false),
+            delta: &|text| streamed.borrow_mut().push_str(text),
+            activity: &|_, _| {},
+            call: &|_, _, _, _| {},
+            result: &|_, _| {},
+            output: &|_| {},
+            approval: &|request| {
+                matches!(request.kind, Kind::Command("git status"))
+                    && request.details.contains("git status")
             },
-        )
-        .unwrap();
-        assert_eq!(streamed.into_inner(), "hello");
+            message: &|text| messages.borrow_mut().push(text.to_owned()),
+            context: &|used, window, _| context.set((used, window)),
+            tasks: &|_| {},
+            steer: &|| std::mem::take(&mut *steering.borrow_mut()),
+        };
+        let mut codex = Codex::over(wire, root.path(), "existing").unwrap();
+        let result = codex.turn("status", &turn).unwrap();
+        assert_eq!(streamed.take(), "hello");
         assert_eq!(result.answer, "hello");
         assert_eq!(result.session.as_deref(), Some("existing"));
+        assert_eq!(*messages.borrow(), ["Looking."]);
+        assert_eq!(context.get(), (500, 1000));
+        steering.borrow_mut().push("also this".to_owned());
+        let result = codex.turn("next", &turn).unwrap();
+        assert_eq!(result.answer, "steered");
     }
 
     #[test]
     fn only_silence_ends_a_long_request() {
         let root = tempfile::tempdir().unwrap();
-        let script = r#"
-            foreach ($n in 0..5) { [Console]::WriteLine("$n"); Start-Sleep -Milliseconds 500 }
+        let wire = fixture(
+            r#"
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"id":1,"result":{}}')
+            $null = [Console]::ReadLine()
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"id":2,"result":{"thread":{"id":"t"}}}')
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"id":3,"result":{"turn":{"id":"t1"}}}')
+            foreach ($n in 0..5) {
+                [Console]::WriteLine('{"method":"item/commandExecution/outputDelta","params":{"delta":"."}}')
+                Start-Sleep -Milliseconds 500
+            }
             Start-Sleep -Seconds 60
-        "#;
-        let mut wire = fixture(script, root.path());
-        let cancel = AtomicBool::new(false);
-        assert_eq!(wire.receive(&cancel).unwrap(), 0);
-        wire.silence = Duration::from_millis(1500);
-        for number in 1..=5 {
-            assert_eq!(wire.receive(&cancel).unwrap(), number);
-        }
-        let error = wire.receive(&cancel).unwrap_err();
+        "#,
+            root.path(),
+        );
+        let mut codex = Codex::over(wire, root.path(), "").unwrap();
+        codex.wire.silence = Duration::from_millis(1500);
+        let output = std::cell::RefCell::new(String::new());
+        let started = Instant::now();
+        let Err(error) = codex.turn(
+            "work",
+            &Turn {
+                cancelled: &AtomicBool::new(false),
+                delta: &|_| {},
+                activity: &|_, _| {},
+                call: &|_, _, _, _| {},
+                result: &|_, _| {},
+                output: &|text| output.borrow_mut().push_str(text),
+                approval: &|_| false,
+                message: &|_| {},
+                context: &|_, _, _| {},
+                tasks: &|_| {},
+                steer: &Vec::new,
+            },
+        ) else {
+            panic!("the request outlived the silence");
+        };
         assert_eq!(error, "The agent stopped responding.");
+        // Steady output kept the request alive past the silence limit.
+        assert_eq!(output.take(), "......");
+        assert!(started.elapsed() > Duration::from_millis(3000));
     }
 
     #[test]
     fn claude_declines_without_user_approval() {
         let root = tempfile::tempdir().unwrap();
-        let mut wire = fixture(
+        let wire = fixture(
             r#"
             $null = [Console]::ReadLine()
             [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}')
             $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}')
             [Console]::WriteLine('{"type":"control_request","request_id":"tool-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git status"}}}')
             $approval = [Console]::ReadLine() | ConvertFrom-Json
             if ($approval.response.response.behavior -ne 'deny') { exit 3 }
@@ -713,33 +1177,37 @@ mod tests {
         "#,
             root.path(),
         );
-        let result = claude(
-            &mut wire,
-            root.path(),
-            "",
-            "status",
-            &Turn {
-                cancelled: &AtomicBool::new(false),
-                delta: &|_| {},
-                activity: &|_, _| {},
-                call: &|_, _, _, _| {},
-                result: &|_, _| {},
-                output: &|_| {},
-                approval: &|_| false,
-            },
-        )
-        .unwrap();
+        let mut claude = Claude::over(wire, root.path(), "").unwrap();
+        let result = claude
+            .turn(
+                Some("status"),
+                &Turn {
+                    cancelled: &AtomicBool::new(false),
+                    delta: &|_| {},
+                    activity: &|_, _| {},
+                    call: &|_, _, _, _| {},
+                    result: &|_, _| {},
+                    output: &|_| {},
+                    approval: &|_| false,
+                    message: &|_| {},
+                    context: &|_, _, _| {},
+                    tasks: &|_| {},
+                    steer: &Vec::new,
+                },
+            )
+            .unwrap();
         assert_eq!(result.answer, "declined");
         assert_eq!(result.session.as_deref(), Some("fixture"));
     }
     #[test]
     fn claude_tool_results_are_paired_with_their_calls() {
         let root = tempfile::tempdir().unwrap();
-        let mut wire = fixture(
+        let wire = fixture(
             r#"
             $null = [Console]::ReadLine()
             [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}')
             $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}')
             [Console]::WriteLine('{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"x.rs"}},{"type":"tool_use","id":"b","name":"Grep","input":{"pattern":"fn"}}]}}')
             [Console]::WriteLine('{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":"found"}]},{"type":"tool_result","tool_use_id":"a","content":"fn main"}]}}')
             [Console]::WriteLine('{"type":"result","session_id":"fixture","result":"done","is_error":false}')
@@ -748,28 +1216,31 @@ mod tests {
         );
         let calls = std::cell::RefCell::new(Vec::new());
         let results = std::cell::RefCell::new(Vec::new());
-        claude(
-            &mut wire,
-            root.path(),
-            "",
-            "look",
-            &Turn {
-                cancelled: &AtomicBool::new(false),
-                delta: &|_| {},
-                activity: &|_, _| {},
-                call: &|id, name, reference, input| {
-                    calls.borrow_mut().push((
-                        id.to_owned(),
-                        format!("{name} {reference}"),
-                        input.contains("x.rs"),
-                    ))
+        let mut claude = Claude::over(wire, root.path(), "").unwrap();
+        claude
+            .turn(
+                Some("look"),
+                &Turn {
+                    cancelled: &AtomicBool::new(false),
+                    delta: &|_| {},
+                    activity: &|_, _| {},
+                    call: &|id, name, reference, input| {
+                        calls.borrow_mut().push((
+                            id.to_owned(),
+                            format!("{name} {reference}"),
+                            input.contains("x.rs"),
+                        ))
+                    },
+                    result: &|id, text| results.borrow_mut().push((id.to_owned(), text.to_owned())),
+                    output: &|_| {},
+                    approval: &|_| false,
+                    message: &|_| {},
+                    context: &|_, _, _| {},
+                    tasks: &|_| {},
+                    steer: &Vec::new,
                 },
-                result: &|id, text| results.borrow_mut().push((id.to_owned(), text.to_owned())),
-                output: &|_| {},
-                approval: &|_| false,
-            },
-        )
-        .unwrap();
+            )
+            .unwrap();
         let calls = calls.into_inner();
         assert_eq!(calls[0], ("a".into(), "Read x.rs".into(), true));
         assert_eq!((calls[1].0.as_str(), calls[1].1.as_str()), ("b", "Grep fn"));
@@ -778,5 +1249,156 @@ mod tests {
             results,
             [("b".into(), "found".into()), ("a".into(), "fn main".into())]
         );
+    }
+
+    /// Runs the installed Claude Code: `cargo test live_claude -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the installed, signed-in Claude Code"]
+    fn live_claude_continues_when_a_background_command_ends() {
+        let root = tempfile::tempdir().unwrap();
+        let log = |label: &str, text: &str| {
+            eprintln!("{label}: {}", text.lines().next().unwrap_or_default())
+        };
+        let turn = Turn {
+            cancelled: &AtomicBool::new(false),
+            delta: &|_| {},
+            activity: &|text, _| log("activity", text),
+            call: &|_, name, reference, _| log("call", &format!("{name} {reference}")),
+            result: &|_, text| log("result", text),
+            output: &|_| {},
+            approval: &|_| true,
+            message: &|text| log("message", text),
+            context: &|used, window, _| log("context", &format!("{used}/{window}")),
+            tasks: &|tasks| log("tasks", &tasks.join(", ")),
+            steer: &Vec::new,
+        };
+        let mut claude = Claude::start(root.path(), "", None, Box::new(|| {})).unwrap();
+        let first = claude
+            .turn(
+                Some("Run this exact shell command in the background (run_in_background): sleep 8; echo finished-ok . Then reply only with the word STARTED."),
+                &turn,
+            )
+            .unwrap();
+        eprintln!("answer: {}", first.answer);
+        let started = Instant::now();
+        while !claude.stirring() {
+            assert!(
+                started.elapsed() < Duration::from_secs(90),
+                "Claude Code did not continue"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let own = claude.turn(None, &turn).unwrap();
+        eprintln!("own turn: {}", own.answer);
+        let second = claude
+            .turn(Some("Reply only with the word SECOND."), &turn)
+            .unwrap();
+        assert!(second.answer.contains("SECOND"), "{}", second.answer);
+    }
+
+    /// Runs the installed Codex: `cargo test live_codex -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the installed, signed-in Codex"]
+    fn live_codex_keeps_background_commands_between_messages() {
+        let root = tempfile::tempdir().unwrap();
+        let log = |label: &str, text: &str| {
+            eprintln!("{label}: {}", text.lines().next().unwrap_or_default())
+        };
+        let turn = Turn {
+            cancelled: &AtomicBool::new(false),
+            delta: &|_| {},
+            activity: &|text, _| log("activity", text),
+            call: &|_, name, reference, _| log("call", &format!("{name} {reference}")),
+            result: &|_, _| {},
+            output: &|_| {},
+            approval: &|_| true,
+            message: &|text| log("message", text),
+            context: &|used, window, _| log("context", &format!("{used}/{window}")),
+            tasks: &|_| {},
+            steer: &Vec::new,
+        };
+        let mut codex = Codex::start(root.path(), "", None, Box::new(|| {})).unwrap();
+        let first = codex
+            .turn(
+                "Start this PowerShell command so it keeps running in the background and do not wait for it: Start-Sleep -Seconds 15; 'finished-ok' | Out-File done.txt . Then reply only with the word STARTED.",
+                &turn,
+            )
+            .unwrap();
+        eprintln!("answer: {}", first.answer);
+        let done = root.path().join("done.txt");
+        let started = Instant::now();
+        while !done.exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(90),
+                "the background command died"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let second = codex
+            .turn("Reply only with the word SECOND.", &turn)
+            .unwrap();
+        assert!(second.answer.contains("SECOND"), "{}", second.answer);
+        assert_eq!(second.session, first.session);
+    }
+
+    #[test]
+    fn claude_turns_of_its_own_never_answer_the_user() {
+        let root = tempfile::tempdir().unwrap();
+        // Resumed, Claude Code first answers that a background command ended, then takes up
+        // the message. Later a background command ends while no turn runs.
+        let wire = fixture(
+            r#"
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}')
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"system","subtype":"background_tasks_changed","tasks":[{"description":"cargo test"}]}')
+            [Console]::WriteLine('{"type":"assistant","message":{"content":[{"type":"text","text":"The tests stopped."}]}}')
+            [Console]::WriteLine('{"type":"result","session_id":"s","result":"The tests stopped.","is_error":false}')
+            [Console]::WriteLine('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}')
+            [Console]::WriteLine('{"type":"assistant","message":{"content":[{"type":"text","text":"Looking."}],"usage":{"input_tokens":10,"cache_read_input_tokens":990}}}')
+            [Console]::WriteLine('{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}')
+            [Console]::WriteLine('{"type":"assistant","message":{"content":[{"type":"text","text":"All fine."}]}}')
+            [Console]::WriteLine('{"type":"result","session_id":"s","result":"All fine.","is_error":false,"modelUsage":{"m":{"contextWindow":1000000}}}')
+            Start-Sleep -Milliseconds 300
+            [Console]::WriteLine('{"type":"system","subtype":"init"}')
+            [Console]::WriteLine('{"type":"result","session_id":"s","result":"The build finished.","is_error":false}')
+            Start-Sleep -Seconds 5
+        "#,
+            root.path(),
+        );
+        let messages = std::cell::RefCell::new(Vec::new());
+        let tasks = std::cell::RefCell::new(Vec::new());
+        let context = std::cell::Cell::new((0, 0));
+        let turn = Turn {
+            cancelled: &AtomicBool::new(false),
+            delta: &|_| {},
+            activity: &|_, _| {},
+            call: &|_, _, _, _| {},
+            result: &|_, _| {},
+            output: &|_| {},
+            approval: &|_| false,
+            message: &|text| messages.borrow_mut().push(text.to_owned()),
+            context: &|used, window, _| context.set((used, window)),
+            tasks: &|list| tasks.borrow_mut().extend_from_slice(list),
+            steer: &Vec::new,
+        };
+        let mut claude = Claude::over(wire, root.path(), "").unwrap();
+        let answer = claude.turn(Some("status"), &turn).unwrap();
+        assert_eq!(answer.answer, "All fine.");
+        assert_eq!(answer.session.as_deref(), Some("s"));
+        assert_eq!(*messages.borrow(), ["The tests stopped.", "Looking."]);
+        assert_eq!(*tasks.borrow(), ["cargo test"]);
+        assert_eq!(context.get(), (1000, 200_000));
+        let started = Instant::now();
+        while !claude.stirring() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "no turn of its own"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let own = claude.turn(None, &turn).unwrap();
+        assert_eq!(own.answer, "The build finished.");
+        assert_eq!(claude.window, 1_000_000);
     }
 }
