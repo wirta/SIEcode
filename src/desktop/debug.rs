@@ -69,7 +69,7 @@ impl Workspace {
             "project": self.project,
             "working": self.work.is_some(),
             "doing": self.doing,
-            "background_tasks": self.background,
+            "background_tasks": self.overview.background_names(),
             "context": self.context.map(|context| serde_json::json!({
                 "tokens": context.tokens,
                 "budget": context.budget,

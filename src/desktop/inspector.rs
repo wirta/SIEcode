@@ -50,10 +50,8 @@ pub struct Activity {
     pub id: u64,
     pub glyph: &'static str,
     pub text: String,
-    /// What the row shows when opened: a call's arguments or a request's details.
+    /// What the row shows when opened, such as a request's details.
     pub detail: String,
-    /// The agent's id for the tool call on this line, which its result names.
-    pub call: String,
     pub time: String,
     pub level: Level,
 }
@@ -258,6 +256,23 @@ impl Workspace {
             self.inspector.expanded.clear();
         }
         ui.add_space(5.0);
+        let working = self
+            .work
+            .as_ref()
+            .map(|work| (work.started.elapsed(), self.doing.as_str()));
+        if working.is_some() || self.overview.ticking() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        let asking = self
+            .approval
+            .as_ref()
+            .map(|approval| approval.title.as_str());
+        let now = self.overview.now(working, asking, &self.command_output);
+        let context = self
+            .context
+            .map(|context| (context.tokens, context.budget, context.compactions));
+        let totals = self.overview.totals(context, self.changes.len());
         let expanded = &mut self.inspector.expanded;
         theme::scroll(
             &mut ui,
@@ -265,7 +280,15 @@ impl Workspace {
             egui::ScrollArea::vertical().auto_shrink([false, false]),
             |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                ui.add_space(3.0);
+                section(ui, "NOW");
+                for entry in &now {
+                    ui.push_id(entry.id, |ui| activity_row(ui, entry, false));
+                }
+                section(ui, "THIS CONVERSATION");
+                for entry in &totals {
+                    ui.push_id(entry.id, |ui| activity_row(ui, entry, false));
+                }
+                section(ui, "LOG");
                 for entry in self.activity.iter().rev().take(70) {
                     let open = expanded.contains(&entry.id);
                     let toggled = ui.push_id(entry.id, |ui| activity_row(ui, entry, open));
@@ -400,6 +423,16 @@ fn heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, open: &mut bool) {
     if toggle.inner {
         *open = !*open;
     }
+}
+
+/// The title of a part of the activity list, ruled like the output's title.
+fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(12.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    let galley = theme::single_line(ui.painter(), title, 16.0, theme::LABEL, rect.width());
+    let at = rect.left_center() - vec2(0.0, galley.size().y / 2.0);
+    ui.painter().galley(at, galley, theme::LABEL);
+    theme::rule(ui, rect, rect.bottom() - theme::LINE, theme::SLATE);
 }
 
 /// One activity line. A line with content opens and closes on a click, and returns true then.

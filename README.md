@@ -280,9 +280,13 @@ siecode map --project C:\Projects\MyApp -- "history"
 
 `siecode gui` (or starting `siecode` with no arguments) opens the window. Choose a project with
 **CHANGE** at the top, pick a model or agent at the bottom, and send with Enter or the arrow;
-Shift+Enter starts a new line. Conversations are on the left and events and file changes on the
-right: click a changed file to see its difference over the whole window, and click an event to
-see what the call sent and got back. F11 toggles full screen. While an agent works, the mascot at the end of the conversation
+Shift+Enter starts a new line. Conversations are on the left and file changes and activity on the
+right: click a changed file to see its difference over the whole window. **ACTIVITY** shows what
+happens **now** (what the agent is doing, for how long, a question waiting for your answer, calls
+that have not returned with their latest output line, and commands in the background), what
+**this conversation** has done (context in use, turns, calls, file reads, map questions against
+the agent's own searches, and the latest result of each test command), and a **log** of what the
+conversation does not show, such as errors, retries and permission decisions. F11 toggles full screen. While an agent works, the mascot at the end of the conversation
 shows that it is busy, for how long, and what it did last. Every tool call appears in the
 conversation, and opening it shows what it sent and got back. You can select and copy any text.
 You can send new instructions while the agent works, and continue a task that was stopped.

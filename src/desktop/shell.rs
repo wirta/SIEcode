@@ -392,7 +392,7 @@ impl Workspace {
         } else {
             "IDLE"
         };
-        let background = match self.background.len() {
+        let background = match self.overview.background() {
             0 => String::new(),
             1 => " · 1 BACKGROUND TASK".into(),
             count => format!(" · {count} BACKGROUND TASKS"),

@@ -7,6 +7,7 @@ mod composer;
 mod debug;
 mod inspector;
 mod mascot;
+mod overview;
 mod settings;
 mod shell;
 mod theme;
@@ -236,8 +237,8 @@ struct Workspace {
     /// The Codex or Claude Code process of the open conversation. It outlives each message,
     /// so the commands it runs in the background keep running.
     agent: Arc<Mutex<Option<agent_bridge::Running>>>,
-    /// The commands the agent keeps running in the background.
-    background: Vec<String>,
+    /// What the agent is doing now and what the conversation has done.
+    overview: overview::Overview,
     approval_height: f32,
     toast: Option<(String, Instant)>,
     requested_scale: Option<f32>,
@@ -525,7 +526,7 @@ impl Workspace {
         self.everything = Arc::default();
         // A running turn keeps its own handle; the process ends when that turn does.
         self.agent = Arc::default();
-        self.background.clear();
+        self.overview.clear();
         self.messages.clear();
         self.images.clear();
         self.earlier = None;
@@ -697,6 +698,14 @@ impl Workspace {
                     }))
                 },
                 tasks: &|tasks| emit(Event::Tasks(tasks.to_vec())),
+                warning: &|text| {
+                    emit(Event::Activity(
+                        "!",
+                        text.into(),
+                        String::new(),
+                        Level::Warning,
+                    ))
+                },
                 steer: &|| {
                     let steering = std::mem::take(&mut *control.steering.lock().expect("steering"));
                     for text in &steering {
@@ -731,6 +740,8 @@ impl Workspace {
             // A process that ended is not kept; the next message resumes the conversation.
             if running.as_mut().is_some_and(|running| !running.alive()) {
                 *running = None;
+                let text = "The agent's process ended; the next message starts it again".into();
+                emit(Event::Activity("!", text, String::new(), Level::Warning));
             }
             drop(running);
             emit_changes(project, emit);
@@ -827,6 +838,7 @@ impl Workspace {
     }
 
     fn receive(&mut self, event: Event) {
+        self.overview.heard();
         match event {
             Event::Delta(text) => {
                 if self.live.text.is_empty() {
@@ -839,7 +851,10 @@ impl Workspace {
                 self.live = Live::default();
                 self.say(Body::Text(text));
             }
-            Event::User(text) => self.say(Body::User(text)),
+            Event::User(text) => {
+                self.log("Instruction given to the working agent");
+                self.say(Body::User(text));
+            }
             Event::Step {
                 name,
                 reference,
@@ -847,8 +862,7 @@ impl Workspace {
             } => {
                 let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
                 self.doing = label.chars().take(160).collect();
-                let line = label.chars().take(160).collect();
-                self.record(">", line, arguments.clone(), Level::Normal);
+                self.overview.called("", &name, &reference);
                 self.say(Body::Step {
                     name,
                     reference,
@@ -860,12 +874,8 @@ impl Workspace {
             Event::Call(id, name, reference, arguments) => {
                 // Shown like the local agent's own steps.
                 let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
-                let line: String = label.chars().take(160).collect();
-                self.doing = line.clone();
-                self.record(">", line, arguments.clone(), Level::Normal);
-                if let Some(entry) = self.activity.last_mut() {
-                    entry.call = id.clone();
-                }
+                self.doing = label.chars().take(160).collect();
+                self.overview.called(&id, &name, &reference);
                 self.say(Body::Step {
                     name,
                     reference,
@@ -875,18 +885,8 @@ impl Workspace {
                 });
             }
             Event::Result(id, text) => {
+                self.overview.returned(&id, &text, clock());
                 let shown = &text[..text.floor_char_boundary(16_000)];
-                // The local agent runs one step at a time; the others name their call.
-                let step = self.activity.iter_mut().rev().find(|entry| {
-                    if id.is_empty() {
-                        entry.glyph == ">"
-                    } else {
-                        entry.call == id
-                    }
-                });
-                if let Some(step) = step {
-                    step.detail = format!("{}\n\nRESULT\n{shown}", step.detail);
-                }
                 let said =
                     self.messages
                         .iter_mut()
@@ -913,12 +913,8 @@ impl Workspace {
                     self.command_output.drain(..extra);
                 }
             }
-            Event::Tasks(tasks) => self.background = tasks,
-            Event::Context(context) => {
-                self.context = Some(context);
-                let text = format!("Context {}/{} tokens", context.tokens, context.budget);
-                self.note("·", text, Level::Normal);
-            }
+            Event::Tasks(tasks) => self.overview.tasks(tasks),
+            Event::Context(context) => self.context = Some(context),
             Event::Compacted(tokens) => {
                 self.say(Body::Note(format!(
                     "CONTEXT COMPACTED · {tokens} estimated tokens"
@@ -936,6 +932,7 @@ impl Workspace {
             Event::Approval(approval) => {
                 self.doing = format!("Asks: {}", approval.title);
                 self.approval = Some(approval);
+                self.overview.asked(true);
             }
             Event::Withdrawn => {
                 self.settle_approval("CANCELLED");
@@ -947,6 +944,9 @@ impl Workspace {
 
     fn finish(&mut self, ctx: &egui::Context, result: Result<Output, String>) {
         let work = self.work.take();
+        let took = work.as_ref().map(|work| work.started.elapsed());
+        let turn = matches!(result, Ok(Output::Agent(_) | Output::Answer(_)) | Err(_));
+        self.overview.ended(took.unwrap_or_default(), turn);
         self.approval = None;
         self.live = Live::default();
         let task = work
@@ -1090,6 +1090,7 @@ impl Workspace {
     /// Close the open permission request and leave one line about it in the conversation.
     fn settle_approval(&mut self, outcome: &str) -> Option<Approval> {
         let approval = self.approval.take()?;
+        self.overview.asked(false);
         let subject = approval.details.lines().next().unwrap_or_default();
         let text = format!("{outcome} · {} · {subject}", approval.title);
         self.say(Body::Note(text));
@@ -1320,7 +1321,6 @@ impl Workspace {
             glyph,
             text,
             detail,
-            call: String::new(),
             time: clock(),
             level,
         });

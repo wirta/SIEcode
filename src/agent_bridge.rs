@@ -32,6 +32,8 @@ pub struct Turn<'a> {
     pub tasks: &'a dyn Fn(&[String]),
     /// Instructions the user sent while the agent works, taken once.
     pub steer: &'a dyn Fn() -> Vec<String>,
+    /// A problem the agent reported, such as a lost connection it retries.
+    pub warning: &'a dyn Fn(&str),
 }
 
 /// The agent process that serves the open conversation. It stays open between messages, so
@@ -262,6 +264,15 @@ impl Codex {
                     if let Some(text) = params["delta"].as_str() {
                         (turn.output)(text);
                     }
+                }
+                "error" => {
+                    let error = params["error"]["message"].as_str().unwrap_or("unknown");
+                    let retry = if params["willRetry"] == true {
+                        " · retrying"
+                    } else {
+                        ""
+                    };
+                    (turn.warning)(&format!("Codex error{retry} · {error}"));
                 }
                 "item/started" | "item/completed" => {
                     let item = &params["item"];
@@ -749,6 +760,11 @@ impl Claude {
                 (turn.activity)(&format!("Background task {status}"), &detail);
             }
             Some("compact_boundary") => self.compactions += 1,
+            Some("api_error") => {
+                let error = &message["error"];
+                let text = error["formatted"].as_str().or(error["message"].as_str());
+                (turn.warning)(&format!("API error · {}", text.unwrap_or("unknown")));
+            }
             _ => {}
         }
     }
@@ -1100,6 +1116,7 @@ mod tests {
             context: &|used, window, _| context.set((used, window)),
             tasks: &|_| {},
             steer: &|| std::mem::take(&mut *steering.borrow_mut()),
+            warning: &|_| {},
         };
         let mut codex = Codex::over(wire, root.path(), "existing").unwrap();
         let result = codex.turn("status", &turn).unwrap();
@@ -1151,6 +1168,7 @@ mod tests {
                 context: &|_, _, _| {},
                 tasks: &|_| {},
                 steer: &Vec::new,
+                warning: &|_| {},
             },
         ) else {
             panic!("the request outlived the silence");
@@ -1193,6 +1211,7 @@ mod tests {
                     context: &|_, _, _| {},
                     tasks: &|_| {},
                     steer: &Vec::new,
+                    warning: &|_| {},
                 },
             )
             .unwrap();
@@ -1238,6 +1257,7 @@ mod tests {
                     context: &|_, _, _| {},
                     tasks: &|_| {},
                     steer: &Vec::new,
+                    warning: &|_| {},
                 },
             )
             .unwrap();
@@ -1271,6 +1291,7 @@ mod tests {
             context: &|used, window, _| log("context", &format!("{used}/{window}")),
             tasks: &|tasks| log("tasks", &tasks.join(", ")),
             steer: &Vec::new,
+            warning: &|_| {},
         };
         let mut claude = Claude::start(root.path(), "", None, Box::new(|| {})).unwrap();
         let first = claude
@@ -1316,6 +1337,7 @@ mod tests {
             context: &|used, window, _| log("context", &format!("{used}/{window}")),
             tasks: &|_| {},
             steer: &Vec::new,
+            warning: &|_| {},
         };
         let mut codex = Codex::start(root.path(), "", None, Box::new(|| {})).unwrap();
         let first = codex
@@ -1381,6 +1403,7 @@ mod tests {
             context: &|used, window, _| context.set((used, window)),
             tasks: &|list| tasks.borrow_mut().extend_from_slice(list),
             steer: &Vec::new,
+            warning: &|_| {},
         };
         let mut claude = Claude::over(wire, root.path(), "").unwrap();
         let answer = claude.turn(Some("status"), &turn).unwrap();
