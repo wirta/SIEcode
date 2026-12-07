@@ -203,6 +203,17 @@ impl Journal {
         })
     }
 
+    /// Compact now, as the window does once the conversation grows past its share of the
+    /// budget. Returns the estimated tokens before and after.
+    pub fn compact_now(&mut self, system: &str, budget: &Budget) -> Result<(usize, usize), String> {
+        if self.turns.len() < 2 {
+            return Err("There is nothing to compact yet.".into());
+        }
+        let before = self.count(system, budget);
+        self.compact(system, budget)?;
+        Ok((before, self.count(system, budget)))
+    }
+
     pub fn task(&self) -> &str {
         &self.task
     }
@@ -609,6 +620,35 @@ fn error(message: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compacting_on_request_shrinks_a_long_task() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().canonicalize().unwrap();
+        let budget = Budget {
+            tokens: 40_000,
+            compact_percent: 80,
+            overhead: 100,
+        };
+        let mut journal = Journal::open(&project, "local:c", 10_000).unwrap();
+        let say = |role: &str, text: &str| vec![json!({"role":role, "content":text})];
+        assert!(journal.compact_now("system", &budget).is_err());
+        for index in 0..12 {
+            journal
+                .append("user", say("user", &format!("question {index}")))
+                .unwrap();
+            let answer = format!("answer {index} {}", "x".repeat(1800));
+            journal
+                .append("assistant", say("assistant", &answer))
+                .unwrap();
+        }
+        journal.append("user", say("user", "latest")).unwrap();
+        let (before, after) = journal.compact_now("system", &budget).unwrap();
+        assert!(after < before / 2, "{before} -> {after}");
+        assert_eq!(journal.compactions().unwrap(), 1);
+        let window = journal.window("system", &budget).unwrap();
+        assert!(json!(window.messages).to_string().contains("latest"));
+    }
 
     #[test]
     fn compaction_keeps_request_pairs_and_archive() {

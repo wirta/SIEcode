@@ -17,7 +17,7 @@ impl Workspace {
             ("activity.txt", self.activity_text()),
             ("info.json", self.info()),
         ];
-        let (provider, session) = (self.provider, self.session.clone());
+        let (provider, session) = (self.chat.provider, self.chat.session.clone());
         self.start(ctx, "Saving the session", false, move |project, _, _| {
             save(project, provider, &session, &files).map(Output::Saved)
         });
@@ -25,7 +25,7 @@ impl Workspace {
 
     fn conversation_text(&self) -> String {
         let mut text = String::new();
-        for message in &self.messages {
+        for message in &self.chat.messages {
             let time = message.time();
             let _ = match &message.body {
                 Body::User(said, pictures) => {
@@ -50,8 +50,8 @@ impl Workspace {
                 Body::Error(error) => write!(text, "## ERROR {time}\n\n{error}\n\n"),
             };
         }
-        if !self.live.text.is_empty() {
-            let _ = write!(text, "## STREAMING\n\n{}\n", self.live.text);
+        if !self.chat.live.text.is_empty() {
+            let _ = write!(text, "## STREAMING\n\n{}\n", self.chat.live.text);
         }
         text
     }
@@ -70,13 +70,13 @@ impl Workspace {
     fn info(&self) -> String {
         let info = serde_json::json!({
             "siecode": env!("CARGO_PKG_VERSION"),
-            "provider": self.provider.key(),
-            "session": self.session,
+            "provider": self.chat.provider.key(),
+            "session": self.chat.session,
             "project": self.project,
-            "working": self.work.is_some(),
-            "doing": self.doing,
-            "background_tasks": self.overview.background_names(),
-            "context": self.context.map(|context| serde_json::json!({
+            "working": self.chat.work.is_some(),
+            "doing": self.chat.doing,
+            "background_tasks": self.chat.overview.background_names(),
+            "context": self.chat.context.map(|context| serde_json::json!({
                 "tokens": context.tokens,
                 "budget": context.budget,
                 "compactions": context.compactions,

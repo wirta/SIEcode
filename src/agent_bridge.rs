@@ -70,10 +70,12 @@ impl Running {
     }
 
     /// Run the user's message, or with no prompt the turn the agent started by itself.
+    /// [`COMPACT`] compacts the context now; Claude Code takes it as its own command.
     pub fn turn(&mut self, prompt: Option<&str>, turn: &Turn<'_>) -> Result<Inspection, String> {
         match self {
             Self::Claude(claude) => claude.turn(prompt, turn),
             Self::Codex(codex) => match prompt {
+                Some(COMPACT) => codex.compact(turn),
                 Some(prompt) => codex.turn(prompt, turn),
                 None => Err("Codex does not continue by itself.".into()),
             },
@@ -200,10 +202,19 @@ impl Codex {
     /// Run the user's message until Codex completes the turn. Instructions sent meanwhile
     /// steer the running turn; one Codex no longer takes becomes the next turn.
     pub fn turn(&mut self, prompt: &str, turn: &Turn<'_>) -> Result<Inspection, String> {
-        let mut started = self.request(
-            "turn/start",
-            json!({"threadId":self.thread,"input":Self::message(prompt, turn.images)?}),
-        )?;
+        let input = Self::message(prompt, turn.images)?;
+        let started = self.request("turn/start", json!({"threadId":self.thread,"input":input}))?;
+        self.follow(started, turn)
+    }
+
+    /// Compact the thread's context now. Codex runs it as a turn of its own.
+    pub fn compact(&mut self, turn: &Turn<'_>) -> Result<Inspection, String> {
+        let started = self.request("thread/compact/start", json!({"threadId":self.thread}))?;
+        self.follow(started, turn)
+    }
+
+    /// Follow the turn that request `started` began until Codex completes it.
+    fn follow(&mut self, mut started: u64, turn: &Turn<'_>) -> Result<Inspection, String> {
         // The running turn, once Codex has named it.
         let mut current: Option<String> = None;
         // Instructions not yet given to Codex, and those it is being given, by request.
@@ -325,6 +336,10 @@ impl Codex {
                         _ => {}
                     }
                 }
+                // A compaction is named only here.
+                "turn/started" if current.is_none() => {
+                    current = params["turn"]["id"].as_str().map(str::to_owned);
+                }
                 "turn/completed" => {
                     let ended = &params["turn"];
                     // A turn that was stopped earlier may report its end late.
@@ -429,8 +444,10 @@ impl Codex {
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();
+                    // Codex hears only the decision; the reason is shown as a warning.
                     accepted =
-                        capture_protected(&self.project, item, &paths, &mut self.backups, turn);
+                        capture_protected(&self.project, item, &paths, &mut self.backups, turn)
+                            .is_ok();
                 }
                 json!({"id":id, "result":{"decision":if accepted {"accept"} else {"decline"}}})
             }
@@ -804,6 +821,7 @@ impl Claude {
         };
         // SIECode's own map only reads, so it never needs asking.
         let own = tool.starts_with("mcp__siecode__");
+        let mut refusal = DECLINED.to_owned();
         let mut accepted = request["subtype"] == "can_use_tool"
             && tool != "AskUserQuestion"
             && (own
@@ -819,12 +837,17 @@ impl Claude {
                 .as_str()
                 .or_else(|| input["notebook_path"].as_str());
             let paths = path.into_iter().collect::<Vec<_>>();
-            accepted = capture_protected(&self.project, tool_id, &paths, &mut self.backups, turn);
+            if let Err(reason) =
+                capture_protected(&self.project, tool_id, &paths, &mut self.backups, turn)
+            {
+                refusal = reason;
+                accepted = false;
+            }
         }
         let result = if accepted {
             json!({"behavior":"allow","updatedInput":input})
         } else {
-            json!({"behavior":"deny","message":DECLINED})
+            json!({"behavior":"deny","message":refusal})
         };
         self.wire
             .send(&json!({"type":"control_response","response":{
@@ -833,29 +856,48 @@ impl Claude {
     }
 }
 
-/// What an agent hears when a request is not allowed.
+/// The message that compacts the conversation's context now, for every agent.
+pub const COMPACT: &str = "/compact";
+
+/// What an agent hears when the user declined a request or stopped the work.
 const DECLINED: &str =
     "Not allowed: the SIECode user declined this request or sent a new instruction instead.";
 
+/// Back up the files an edit changes, so the user can review it. When that is not possible
+/// the edit is refused with the reason, which the agent hears and the activity shows; the
+/// user did not decline it.
 fn capture_protected(
     project: &Path,
     id: &str,
     paths: &[&str],
     backups: &mut std::collections::BTreeMap<String, Vec<String>>,
     turn: &Turn<'_>,
-) -> bool {
-    if id.is_empty() || backups.contains_key(id) {
-        return false;
+) -> Result<(), String> {
+    let refused = |reason: String| {
+        let reason = format!(
+            "SIECode {} refused this edit without asking the user: {reason}",
+            env!("CARGO_PKG_VERSION")
+        );
+        (turn.warning)(&reason);
+        Err(reason)
+    };
+    if id.is_empty() {
+        return refused("the edit has no tool call id to keep its review under.".into());
+    }
+    if backups.contains_key(id) {
+        return refused(format!("the tool call {id} was already approved once."));
     }
     match file_review::capture_agent_files(project, paths) {
-        Ok(paths) => {
-            backups.insert(id.into(), paths);
-            true
+        Ok(captured) => {
+            for name in &captured.changed_outside {
+                (turn.warning)(&format!(
+                    "{name} changed outside the agent's edits since its last review; the review shows both"
+                ));
+            }
+            backups.insert(id.into(), captured.paths);
+            Ok(())
         }
-        Err(error) => {
-            (turn.activity)(&error, "");
-            false
-        }
+        Err(error) => refused(format!("its review backup could not be made: {error}")),
     }
 }
 
@@ -1328,6 +1370,65 @@ mod tests {
             results,
             [("b".into(), "found".into()), ("a".into(), "fn main".into())]
         );
+    }
+
+    /// Both agents compact on request: `cargo test live_compact -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the installed, signed-in Claude Code and Codex"]
+    fn live_compact_reaches_both_agents() {
+        let root = tempfile::tempdir().unwrap();
+        let compactions = std::cell::Cell::new(0usize);
+        let turn = Turn {
+            cancelled: &AtomicBool::new(false),
+            delta: &|_| {},
+            activity: &|_, _| {},
+            call: &|_, _, _, _| {},
+            result: &|_, _| {},
+            output: &|_| {},
+            approval: &|_| false,
+            message: &|_| {},
+            context: &|_, _, count| compactions.set(count),
+            tasks: &|_| {},
+            steer: &Vec::new,
+            warning: &|text| eprintln!("warning: {text}"),
+            images: &[],
+        };
+        let ask = "Remember the word PELICAN. Reply only with OK.";
+        let mut claude =
+            Running::Claude(Claude::start(root.path(), "", None, Box::new(|| {})).unwrap());
+        claude.turn(Some(ask), &turn).unwrap();
+        let compacted = claude.turn(Some(COMPACT), &turn).unwrap();
+        eprintln!(
+            "claude: {:?} · compactions {}",
+            compacted.answer,
+            compactions.get()
+        );
+        let after = claude
+            .turn(
+                Some("Which word did I ask you to remember? One word."),
+                &turn,
+            )
+            .unwrap();
+        eprintln!("claude after: {}", after.answer);
+        assert!(compactions.get() >= 1);
+        compactions.set(0);
+        let mut codex =
+            Running::Codex(Codex::start(root.path(), "", None, Box::new(|| {})).unwrap());
+        codex.turn(Some(ask), &turn).unwrap();
+        let compacted = codex.turn(Some(COMPACT), &turn).unwrap();
+        eprintln!(
+            "codex: {:?} · compactions {}",
+            compacted.answer,
+            compactions.get()
+        );
+        let after = codex
+            .turn(
+                Some("Which word did I ask you to remember? One word."),
+                &turn,
+            )
+            .unwrap();
+        eprintln!("codex after: {}", after.answer);
+        assert!(compactions.get() >= 1);
     }
 
     /// Both agents see an attached image: `cargo test live_image -- --ignored --nocapture`.

@@ -19,7 +19,7 @@ impl Workspace {
     pub(super) fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
         let margin = theme::SECTION;
         // The artwork's own proportions, centred on the header's controls.
-        const LOGO: egui::Vec2 = vec2(174.2, 32.0);
+        const LOGO: egui::Vec2 = vec2(173.0, 28.0);
         let scale = ((rect.width() - 2.0 * margin) / LOGO.x).min(1.0);
         let place = Rect::from_min_size(
             pos2(
@@ -36,10 +36,11 @@ impl Workspace {
         theme::heading(ui, head, "CONVERSATIONS");
         // As far from the panel's edge as the inspector's signs are from the window's.
         let plus = pos2(rect.right() - margin - 7.0, head.center().y);
-        let idle = self.work.is_none();
+        // Another conversation can be opened while the open one's turn goes on.
+        let idle = self.chat.work.as_ref().is_none_or(|work| work.turn);
         let ready = idle && self.project.is_some();
         if theme::bare_icon_button(ui, Icon::Plus, plus, ready, "New conversation").clicked() {
-            self.new_conversation();
+            self.new_conversation(self.chat.provider);
         }
         let list = Rect::from_min_max(
             head.left_bottom(),
@@ -54,10 +55,15 @@ impl Workspace {
             |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 for (index, session) in self.sessions.iter().enumerate() {
-                    let active =
-                        self.session == session.id && self.provider.key() == session.provider;
+                    let active = self.chat.session == session.id
+                        && self.chat.provider.key() == session.provider;
                     let provider = Provider::from_key(&session.provider).label();
-                    if conversation(ui, &session.title, provider, active, idle) && !active {
+                    let state = if active {
+                        None
+                    } else {
+                        self.state_of(&session.provider, &session.id)
+                    };
+                    if conversation(ui, &session.title, provider, active, state, idle) && !active {
                         selected = Some(index);
                     }
                 }
@@ -65,9 +71,8 @@ impl Workspace {
         );
         if let Some(index) = selected {
             let session = &self.sessions[index];
-            self.provider = Provider::from_key(&session.provider);
-            self.session = session.id.clone();
-            self.load_transcript(ui.ctx());
+            let provider = Provider::from_key(&session.provider);
+            self.open_conversation(ui.ctx(), provider, session.id.clone());
         }
     }
 
@@ -87,7 +92,7 @@ impl Workspace {
         );
         let top = rect.top() + HEADER;
         let mut bottom = composer.top();
-        if self.approval.is_some() {
+        if self.chat.approval.is_some() {
             let limit = ((bottom - top) * 0.6).max(60.0);
             let height = self.approval_height.clamp(60.0, limit);
             let prompt = Rect::from_min_max(
@@ -129,7 +134,7 @@ impl Workspace {
         right.add_space(theme::SECTION);
         let connected = self.connected();
         let managed = self.server.is_some() || self.starting.is_some();
-        let idle = self.work.is_none();
+        let idle = !self.busy();
         let hint = if connected && !managed {
             "External server: stop it outside SIECode"
         } else if !idle {
@@ -184,7 +189,7 @@ impl Workspace {
     }
 
     fn project_button(&self, ui: &mut Ui, limit: f32) -> bool {
-        let idle = self.work.is_none();
+        let idle = !self.busy();
         let Some(project) = &self.project else {
             return button("OPEN PROJECT")
                 .height(theme::BOX)
@@ -223,7 +228,7 @@ impl Workspace {
     }
 
     fn chat(&mut self, ui: &mut Ui, rect: Rect) {
-        if self.messages.is_empty() && self.live.text.is_empty() {
+        if self.chat.messages.is_empty() && self.chat.live.text.is_empty() {
             let mut ui = theme::area(ui, rect, "chat", theme::column());
             self.hero(&mut ui, rect);
             return;
@@ -246,34 +251,34 @@ impl Workspace {
             top: 16,
             bottom: 20,
         };
-        let agent = match self.provider {
+        let agent = match self.chat.provider {
             Provider::Local => "SIECODE",
             Provider::Codex => "CODEX",
             Provider::Claude => "CLAUDE CODE",
         };
         // The mascot acts out the newest call, and dozes while only background work runs.
-        let mood = if self.approval.is_some() {
+        let mood = if self.chat.approval.is_some() {
             Mood::Asking
-        } else if let Some(kind) = self.overview.current() {
+        } else if let Some(kind) = self.chat.overview.current() {
             Mood::Calling(kind)
-        } else if !self.live.text.is_empty() {
+        } else if !self.chat.live.text.is_empty() {
             Mood::Writing
         } else {
             Mood::Thinking
         };
         let background = format!(
             "In the background · {}",
-            self.overview.background_names().join(", ")
+            self.chat.overview.background_names().join(", ")
         );
-        let busy = match &self.work {
+        let busy = match &self.chat.work {
             Some(work) => Some(Busy {
                 seconds: work.started.elapsed().as_secs_f32(),
                 seed: work.seed,
-                doing: &self.doing,
-                tokens: self.live.tokens,
+                doing: &self.chat.doing,
+                tokens: self.chat.live.tokens,
                 mood,
             }),
-            None => self.overview.waited().map(|waited| Busy {
+            None => self.chat.overview.waited().map(|waited| Busy {
                 seconds: waited.as_secs_f32(),
                 seed: 0,
                 doing: &background,
@@ -283,19 +288,21 @@ impl Workspace {
         };
         theme::follow(
             &mut ui,
-            &self.session,
+            &self.chat.session,
             egui::ScrollArea::vertical().auto_shrink([false, false]),
             |ui| {
                 egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                     ui.set_width(width);
-                    if self.earlier.is_some() {
+                    if self.chat.earlier.is_some() {
                         earlier = button("Load earlier history")
-                            .enabled(self.work.is_none())
+                            .enabled(self.chat.work.is_none())
                             .clicked(ui);
                         ui.add_space(16.0);
                     }
-                    let messages = &mut self.messages;
-                    if let Some(path) = chat::messages(ui, agent, messages, &self.live.text, busy) {
+                    let messages = &mut self.chat.messages;
+                    if let Some(path) =
+                        chat::messages(ui, agent, messages, &self.chat.live.text, busy)
+                    {
                         opened = Some(path);
                     }
                 });
@@ -341,7 +348,7 @@ impl Workspace {
 
     fn permission_prompt(&mut self, ui: &mut Ui, rect: Rect, limit: f32) {
         const NOTICE: &str = "Sending a new message or stopping the agent cancels this request.";
-        let Some(approval) = &self.approval else {
+        let Some(approval) = &self.chat.approval else {
             return;
         };
         let mut decision = None;
@@ -413,17 +420,17 @@ impl Workspace {
             rect.min + vec2(theme::INSET, theme::SECTION),
             vec2(rect.width() - 2.0 * theme::INSET, 34.0),
         );
-        let place = match self.provider {
+        let place = match self.chat.provider {
             Provider::Local => "LOCAL",
             Provider::Codex => "CODEX",
             Provider::Claude => "CLAUDE",
         };
-        let state = if self.work.is_some() {
+        let state = if self.chat.work.is_some() {
             "WORKING"
         } else {
             "IDLE"
         };
-        let background = match self.overview.background() {
+        let background = match self.chat.overview.background() {
             0 => String::new(),
             1 => " · 1 BACKGROUND TASK".into(),
             count => format!(" · {count} BACKGROUND TASKS"),
@@ -449,6 +456,15 @@ impl Workspace {
         }
         let room = status.left() - left.min_rect().right() - 2.0 * theme::GAP;
         self.model_select(&mut left, room);
+        // Between turns, a conversation that has begun can have its context compacted now.
+        let compactable = self.chat.work.is_none() && !self.chat.messages.is_empty();
+        if button("COMPACT")
+            .size(20.0)
+            .enabled(compactable)
+            .clicked(&mut left)
+        {
+            self.compact(ui.ctx());
+        }
         let start = left.min_rect().right() + theme::GAP;
         let width = status.left() - theme::GAP - start;
         if width > 120.0 {
@@ -464,7 +480,7 @@ impl Workspace {
     }
 
     fn context_status(&self) -> String {
-        let Some(context) = self.context else {
+        let Some(context) = self.chat.context else {
             return "Persistent context".into();
         };
         let mut text = format!(
@@ -473,7 +489,7 @@ impl Workspace {
             grouped(context.budget),
             context.compactions
         );
-        if let Some(rate) = self.rate {
+        if let Some(rate) = self.chat.rate {
             text.push_str(&format!(" · {rate:.1} tok/s"));
         }
         text
@@ -481,11 +497,11 @@ impl Workspace {
 
     fn model_select(&mut self, ui: &mut Ui, room: f32) {
         let alias = self.preferences.model.alias.trim().to_owned();
-        let label = match self.provider {
+        let label = match self.chat.provider {
             Provider::Local if !alias.is_empty() => &alias,
             provider => provider.label(),
         };
-        let idle = self.work.is_none();
+        let idle = self.chat.work.is_none();
         let galley = theme::single_line(
             ui.painter(),
             label,
@@ -522,7 +538,7 @@ impl Workspace {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.set_min_width(210.0);
                 for model in &local {
-                    let active = self.provider == Provider::Local && *model == alias;
+                    let active = self.chat.provider == Provider::Local && *model == alias;
                     let name = if model.is_empty() {
                         Provider::Local.label()
                     } else {
@@ -533,7 +549,7 @@ impl Workspace {
                     }
                 }
                 for provider in [Provider::Codex, Provider::Claude] {
-                    if theme::option(ui, provider.label(), self.provider == provider) {
+                    if theme::option(ui, provider.label(), self.chat.provider == provider) {
                         choice = Some((provider, None));
                     }
                 }
@@ -543,23 +559,33 @@ impl Workspace {
             if let Some(model) = model {
                 self.preferences.model.alias = model;
             }
-            if provider != self.provider {
-                self.provider = provider;
-                self.new_conversation();
+            if provider != self.chat.provider {
+                self.new_conversation(provider);
             }
         }
     }
 }
 
-fn conversation(ui: &mut Ui, title: &str, provider: &str, active: bool, idle: bool) -> bool {
+/// One listed conversation. `state` is set for one going on unseen: true while it waits for
+/// the user's answer.
+fn conversation(
+    ui: &mut Ui,
+    title: &str,
+    provider: &str,
+    active: bool,
+    state: Option<bool>,
+    idle: bool,
+) -> bool {
     let size = vec2(ui.available_width(), 34.0);
     let sense = if idle { Sense::click() } else { Sense::hover() };
     let (row, response) = ui.allocate_exact_size(size, sense);
     let pointed = response.hovered() && idle || response.has_focus();
-    let (prefix, color) = match (active, pointed) {
-        (true, _) => (">_ ", theme::BODY),
-        (false, true) => ("", theme::DETAIL),
-        (false, false) => ("", theme::MUTED),
+    let (prefix, color) = match (active, state, pointed) {
+        (true, _, _) => (">_ ", theme::BODY),
+        (false, Some(true), _) => ("? ", theme::WARNING),
+        (false, Some(false), _) => ("* ", theme::BUSY),
+        (false, None, true) => ("", theme::DETAIL),
+        (false, None, false) => ("", theme::MUTED),
     };
     let title = title.replace(['\r', '\n'], " ");
     let text = format!("{prefix}{}", title.to_uppercase());

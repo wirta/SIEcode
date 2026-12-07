@@ -4,6 +4,7 @@
 //! The local model's coding agent: typed tools, permissions and the model loop.
 use crate::journal::{Budget, Journal, approx_tokens, slice};
 use crate::local_model::{self, Progress, Reply, Run};
+use crate::model_settings::ModelSettings;
 use crate::permissions::{Kind, Permission, Request};
 use crate::{agent_history, agent_process, code_map, file_review, memory, source_tools};
 use serde_json::{Map, Value, json};
@@ -270,6 +271,31 @@ impl<'a> Dialogue<'a> {
     }
 }
 
+/// The system prompt, the tools and the context budget every request of a task uses.
+fn setup(project: &Path, settings: &ModelSettings) -> (String, Value, Budget) {
+    let tools = tool_specs();
+    let budget = Budget {
+        tokens: settings.prompt_budget as usize,
+        compact_percent: usize::from(settings.compact_percent),
+        overhead: approx_tokens(&tools.to_string()),
+    };
+    let mut system = format!("{SYSTEM}\n\nProject context:\n{}", project_context(project));
+    if !map_offered() {
+        system = system.replace(MAP_GUIDANCE, "");
+    }
+    (system, tools, budget)
+}
+
+/// Compact the task's context now, as it would be once it grows past its share of the budget.
+pub fn compact(project: &Path, task: &str, settings: &ModelSettings) -> Result<String, String> {
+    let (system, _, budget) = setup(project, settings);
+    let mut journal = Journal::open(project, task, budget.tokens * 3 / 2)?;
+    let (before, after) = journal.compact_now(&system, &budget)?;
+    Ok(format!(
+        "Context compacted from about {before} to {after} tokens"
+    ))
+}
+
 /// Run one request, or continue an interrupted one when there is no prompt.
 pub fn run(
     project: &Path,
@@ -280,16 +306,7 @@ pub fn run(
     run.settings.validate()?;
     let content = local_model::image_message(prompt.unwrap_or_default(), run.images)?;
     let model = local_model::wait_for_model(run)?;
-    let tools = tool_specs();
-    let budget = Budget {
-        tokens: run.settings.prompt_budget as usize,
-        compact_percent: usize::from(run.settings.compact_percent),
-        overhead: approx_tokens(&tools.to_string()),
-    };
-    let mut system = format!("{SYSTEM}\n\nProject context:\n{}", project_context(project));
-    if !map_offered() {
-        system = system.replace(MAP_GUIDANCE, "");
-    }
+    let (system, tools, budget) = setup(project, run.settings);
     let mut journal = Journal::open(project, task, budget.tokens * 3 / 2)?;
     if prompt.is_some() {
         journal.append("user", vec![json!({"role":"user", "content":content})])?;
@@ -1168,7 +1185,6 @@ fn tool_specs() -> Value {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use crate::model_settings::ModelSettings;
     use std::cell::RefCell;
     use std::io::{BufRead, BufReader, Read as _, Write as _};
     use std::net::TcpListener;

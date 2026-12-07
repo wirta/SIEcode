@@ -89,6 +89,8 @@ enum Output {
     Decided(Vec<String>),
     /// A file was saved where the user can find it.
     Saved(PathBuf),
+    /// One line for the conversation, such as how far a compaction shrank the context.
+    Note(String),
 }
 
 enum Event {
@@ -144,6 +146,9 @@ struct Control {
 struct Work {
     receiver: mpsc::Receiver<Event>,
     control: Arc<Control>,
+    /// A turn of the conversation, which goes on when the user opens another one. Other work,
+    /// such as loading a conversation, belongs to the window.
+    turn: bool,
     started: Instant,
     /// Differs between runs, so the mascot does not always start with the same act.
     seed: u64,
@@ -194,23 +199,85 @@ impl Probe {
     }
 }
 
+/// One conversation, with its agent and the work running in it.
 #[derive(Default)]
-struct Workspace {
-    project: Option<PathBuf>,
+struct Conversation {
     provider: Provider,
     session: String,
-    sessions: Vec<memory::DesktopSession>,
     messages: Vec<Message>,
     earlier: Option<i64>,
     unfinished: bool,
+    live: Live,
+    context: Option<Context>,
+    rate: Option<f64>,
+    work: Option<Work>,
+    /// The user allowed every request in this conversation.
+    everything: Arc<AtomicBool>,
+    approval: Option<Approval>,
+    /// What the running task reported last, shown beside the busy mascot.
+    doing: String,
+    /// The Codex or Claude Code process of the conversation. It outlives each message, so the
+    /// commands it runs in the background keep running.
+    agent: Arc<Mutex<Option<agent_bridge::Running>>>,
+    /// What the agent is doing now and what the conversation has done.
+    overview: overview::Overview,
+}
+
+impl Conversation {
+    fn fresh(provider: Provider, session: String) -> Self {
+        Self {
+            provider,
+            session,
+            ..Self::default()
+        }
+    }
+
+    /// Whether it still has something going on: a turn, or commands in the background.
+    fn going(&self) -> bool {
+        self.work.as_ref().is_some_and(|work| work.turn) || self.overview.background() > 0
+    }
+
+    /// Stop its turn; its agent ends with it.
+    fn stop(&self) {
+        if let Some(work) = &self.work {
+            work.control.cancelled.store(true, Ordering::Release);
+            if let Some(client) = &work.control.client {
+                client.clone().shutdown();
+            }
+        }
+    }
+
+    /// The first thing the user said, as its title.
+    fn title(&self) -> String {
+        let said = self
+            .messages
+            .iter()
+            .find_map(|message| match &message.body {
+                Body::User(text, _) => Some(text.chars().take(120).collect()),
+                _ => None,
+            });
+        said.unwrap_or_default()
+    }
+}
+
+/// Codex and Claude Code name a conversation only when its first turn ends. Until then it is
+/// listed under a name that starts with this.
+const UNNAMED: &str = "new:";
+
+#[derive(Default)]
+struct Workspace {
+    /// The open conversation.
+    chat: Conversation,
+    /// Conversations that go on unseen: a turn still runs, an answer is awaited, or commands
+    /// run in the background.
+    parked: Vec<Conversation>,
+    project: Option<PathBuf>,
+    sessions: Vec<memory::DesktopSession>,
     prompt: String,
     images: Vec<PathBuf>,
     /// The image opened from the chat.
     picture: Option<chat::Viewed>,
     composer_height: f32,
-    live: Live,
-    context: Option<Context>,
-    rate: Option<f64>,
     changes: Vec<Change>,
     /// Files waiting for the user to confirm a revert.
     confirm: Option<Vec<String>>,
@@ -228,19 +295,7 @@ struct Workspace {
     starting: Option<mpsc::Receiver<Result<local_model::Server, String>>>,
     server_output: String,
     command_output: String,
-    work: Option<Work>,
     processes: Arc<crate::processes::Processes>,
-    /// The user allowed every request in the open conversation. Each conversation gets its
-    /// own flag, so a task still running from another one keeps its answer.
-    everything: Arc<AtomicBool>,
-    approval: Option<Approval>,
-    /// What the running task reported last, shown beside the busy mascot.
-    doing: String,
-    /// The Codex or Claude Code process of the open conversation. It outlives each message,
-    /// so the commands it runs in the background keep running.
-    agent: Arc<Mutex<Option<agent_bridge::Running>>>,
-    /// What the agent is doing now and what the conversation has done.
-    overview: overview::Overview,
     approval_height: f32,
     toast: Option<(String, Instant)>,
     requested_scale: Option<f32>,
@@ -434,7 +489,7 @@ impl Workspace {
     /// A task that waits for our server cannot succeed once the server is gone.
     fn server_lost(&mut self, error: String) {
         self.fail(error);
-        if self.provider == Provider::Local && !self.connected() {
+        if self.chat.provider == Provider::Local && !self.connected() {
             self.cancel();
         }
     }
@@ -510,7 +565,11 @@ impl Workspace {
         self.activity.clear();
         self.command_output.clear();
         self.confirm = None;
-        self.clear_conversation();
+        for chat in self.parked.drain(..) {
+            chat.stop();
+        }
+        self.chat = Conversation::default();
+        self.images.clear();
         self.start(ctx, "Opening project", false, |project, _, emit| {
             let sessions = memory::desktop_threads(project)?;
             let transcript = match sessions.first() {
@@ -525,51 +584,80 @@ impl Workspace {
         });
     }
 
-    fn clear_conversation(&mut self) {
-        self.everything = Arc::default();
-        // A running turn keeps its own handle; the process ends when that turn does.
-        self.agent = Arc::default();
-        self.overview.clear();
-        self.messages.clear();
+    /// Leave the open conversation for an empty one of `provider`. One that still has
+    /// something going on keeps going unseen; another one's agent ends.
+    fn leave_conversation(&mut self, provider: Provider, session: String) {
+        let left = std::mem::replace(&mut self.chat, Conversation::fresh(provider, session));
         self.images.clear();
-        self.earlier = None;
-        self.unfinished = false;
-        self.context = None;
-        self.rate = None;
-        self.live = Live::default();
+        if left.going() {
+            self.parked.push(left);
+        } else {
+            self.forget_unnamed(&left);
+        }
     }
 
-    fn new_conversation(&mut self) {
-        self.clear_conversation();
-        self.session = match self.provider {
+    /// A conversation the agent never named, because its first turn failed, has no record to
+    /// open again once it ends.
+    fn forget_unnamed(&mut self, chat: &Conversation) {
+        if chat.session.starts_with(UNNAMED) {
+            self.sessions.retain(|session| session.id != chat.session);
+        }
+    }
+
+    fn new_conversation(&mut self, provider: Provider) {
+        let session = match provider {
             Provider::Local => local_agent::new_task(),
             // Codex and Claude Code name their own sessions.
             Provider::Codex | Provider::Claude => String::new(),
         };
+        self.leave_conversation(provider, session);
     }
 
-    fn load_transcript(&mut self, ctx: &egui::Context) {
-        self.clear_conversation();
+    /// Open a listed conversation: one going on unseen as it is, another from its record.
+    fn open_conversation(&mut self, ctx: &egui::Context, provider: Provider, session: String) {
+        let parked = self
+            .parked
+            .iter()
+            .position(|chat| chat.provider == provider && chat.session == session);
+        self.leave_conversation(provider, session);
+        if let Some(index) = parked {
+            self.chat = self.parked.remove(index);
+            return;
+        }
         let session = memory::DesktopSession {
-            id: self.session.clone(),
+            id: self.chat.session.clone(),
             title: String::new(),
-            provider: self.provider.key().into(),
+            provider: provider.key().into(),
         };
         self.start(ctx, "Loading conversation", false, move |project, _, _| {
             read_transcript(project, &session).map(Output::Transcript)
         });
     }
 
+    /// Whether any conversation, open or not, is working, so project-wide settings wait.
+    fn busy(&self) -> bool {
+        self.chat.work.is_some() || self.parked.iter().any(|chat| chat.work.is_some())
+    }
+
+    /// The state a listed conversation shows: going on unseen, or waiting for an answer.
+    fn state_of(&self, provider: &str, session: &str) -> Option<bool> {
+        let chat = self
+            .parked
+            .iter()
+            .find(|chat| chat.provider.key() == provider && chat.session == session)?;
+        Some(chat.approval.is_some())
+    }
+
     fn load_earlier(&mut self, ctx: &egui::Context) {
-        let (session, before) = (self.session.clone(), self.earlier);
+        let (session, before) = (self.chat.session.clone(), self.chat.earlier);
         self.start(ctx, "Loading history", false, move |project, _, _| {
             local_agent::transcript(project, &session, before).map(Output::Earlier)
         });
     }
 
     fn steerable(&self) -> bool {
-        self.work.as_ref().is_some_and(|work| {
-            (work.control.client.is_some() || self.provider != Provider::Local)
+        self.chat.work.as_ref().is_some_and(|work| {
+            (work.control.client.is_some() || self.chat.provider != Provider::Local)
                 && !work.control.cancelled.load(Ordering::Relaxed)
         })
     }
@@ -582,7 +670,12 @@ impl Workspace {
         if prompt.is_empty() || self.project.is_none() {
             return;
         }
-        if let Some(work) = &self.work {
+        if prompt == agent_bridge::COMPACT && self.chat.work.is_none() {
+            self.prompt.clear();
+            self.compact(ctx);
+            return;
+        }
+        if let Some(work) = &self.chat.work {
             if self.steerable() {
                 let mut steering = work.control.steering.lock().expect("steering lock");
                 steering.push(prompt);
@@ -597,24 +690,29 @@ impl Workspace {
 
     /// Run one request, or resume the interrupted one when there is no prompt.
     fn run_task(&mut self, ctx: &egui::Context, prompt: Option<String>, images: Vec<PathBuf>) {
-        if self.work.is_some() || self.project.is_none() {
+        if self.chat.work.is_some() || self.project.is_none() {
             return;
         }
         let shown = prompt.clone().unwrap_or_else(|| "Resume".into());
-        let provider = self.provider;
+        let provider = self.chat.provider;
         let pictures = images.iter().cloned().map(chat::Picture::new).collect();
         self.say(Body::User(shown.clone(), pictures));
-        self.unfinished = false;
+        self.chat.unfinished = false;
         self.log("New instruction received");
         if provider != Provider::Local {
+            self.list_new_conversation(&shown);
             self.run_agent(ctx, Some(shown), images);
             return;
         }
-        if !self.sessions.iter().any(|known| known.id == self.session) {
+        if !self
+            .sessions
+            .iter()
+            .any(|known| known.id == self.chat.session)
+        {
             self.sessions.insert(
                 0,
                 memory::DesktopSession {
-                    id: self.session.clone(),
+                    id: self.chat.session.clone(),
                     title: shown.chars().take(120).collect(),
                     provider: provider.key().into(),
                 },
@@ -625,8 +723,8 @@ impl Workspace {
             self.start_server();
         }
         let starting = self.server.is_some() || self.starting.is_some();
-        let session = self.session.clone();
-        let everything = Arc::clone(&self.everything);
+        let session = self.chat.session.clone();
+        let everything = Arc::clone(&self.chat.everything);
         let processes = Arc::clone(&self.processes);
         self.start(ctx, "Context ready", true, move |project, control, emit| {
             let client = control.client.as_ref().expect("local task client");
@@ -648,7 +746,8 @@ impl Workspace {
             )
             .map(Output::Answer)
         });
-        self.doing = if starting {
+        self.mark_turn();
+        self.chat.doing = if starting {
             "Waiting for the local model to start"
         } else {
             "Reading the context"
@@ -656,13 +755,57 @@ impl Workspace {
         .into();
     }
 
+    /// Compact the open conversation's context now. Codex and Claude Code do it themselves;
+    /// the local agent's record is compacted here.
+    fn compact(&mut self, ctx: &egui::Context) {
+        if self.chat.work.is_some() {
+            return;
+        }
+        if self.chat.provider != Provider::Local {
+            self.run_task(ctx, Some(agent_bridge::COMPACT.into()), Vec::new());
+            return;
+        }
+        let session = self.chat.session.clone();
+        let settings = self.preferences.model.clone();
+        self.start(
+            ctx,
+            "Compacting the context",
+            false,
+            move |project, _, _| {
+                local_agent::compact(project, &session, &settings).map(Output::Note)
+            },
+        );
+    }
+
+    /// List a conversation the agent has not named yet at once, under a temporary name, so it
+    /// can be opened again while it works unseen.
+    fn list_new_conversation(&mut self, said: &str) {
+        if !self.chat.session.is_empty() {
+            return;
+        }
+        let count = self.sessions.len() + self.parked.len();
+        self.chat.session = format!("{UNNAMED}{count}-{}", clock());
+        self.sessions.insert(
+            0,
+            memory::DesktopSession {
+                id: self.chat.session.clone(),
+                title: said.chars().take(120).collect(),
+                provider: self.chat.provider.key().into(),
+            },
+        );
+    }
+
     /// Send the user's message to Codex or Claude Code. Without a message, Claude Code
     /// carries on with the turn it started by itself.
     fn run_agent(&mut self, ctx: &egui::Context, prompt: Option<String>, images: Vec<PathBuf>) {
-        let provider = self.provider;
-        let session = self.session.clone();
-        let everything = Arc::clone(&self.everything);
-        let agent = Arc::clone(&self.agent);
+        let provider = self.chat.provider;
+        // The agent starts a new session for a conversation it has not named yet.
+        let session = match self.chat.session.starts_with(UNNAMED) {
+            true => String::new(),
+            false => self.chat.session.clone(),
+        };
+        let everything = Arc::clone(&self.chat.everything);
+        let agent = Arc::clone(&self.chat.agent);
         let trace = self.trace();
         let repaint = ctx.clone();
         let status = if prompt.is_some() {
@@ -751,21 +894,34 @@ impl Workspace {
             drop(running);
             emit_changes(project, emit);
             let result = result?;
+            // A compaction is not part of what was said; the agent reports its new size with
+            // the next turn.
+            if prompt.as_deref() == Some(agent_bridge::COMPACT) {
+                return Ok(Output::Note("Context compacted".into()));
+            }
             if let Some(id) = result.session.as_deref() {
                 let prompt = prompt.as_deref().unwrap_or_default();
                 memory::record_agent_turn(project, provider.key(), id, prompt, &result.answer)?;
             }
             Ok(Output::Agent(result))
         });
+        self.mark_turn();
+    }
+
+    /// The work just started is a turn of the open conversation.
+    fn mark_turn(&mut self) {
+        if let Some(work) = &mut self.chat.work {
+            work.turn = true;
+        }
     }
 
     /// Claude Code continues by itself when a background command ends. Its turn is shown
     /// as soon as it starts.
     fn watch_agent(&mut self, ctx: &egui::Context) {
-        if self.work.is_some() || self.provider == Provider::Local {
+        if self.chat.work.is_some() || self.chat.provider == Provider::Local {
             return;
         }
-        let stirring = match self.agent.try_lock() {
+        let stirring = match self.chat.agent.try_lock() {
             Ok(mut running) => running
                 .as_mut()
                 .is_some_and(agent_bridge::Running::stirring),
@@ -795,7 +951,7 @@ impl Workspace {
         let Some(project) = self.project.clone() else {
             return;
         };
-        if self.work.is_some() {
+        if self.chat.work.is_some() {
             return;
         }
         self.log(status);
@@ -805,13 +961,14 @@ impl Workspace {
             client: local.then(local_model::client),
             steering: Mutex::default(),
         });
-        self.doing = status.to_owned();
+        self.chat.doing = status.to_owned();
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_secs());
-        self.work = Some(Work {
+        self.chat.work = Some(Work {
             receiver,
             control: Arc::clone(&control),
+            turn: false,
             started: Instant::now(),
             seed,
         });
@@ -826,8 +983,33 @@ impl Workspace {
         });
     }
 
+    /// Take in what the work of every conversation reported. One going on unseen is handled
+    /// as the open one for the moment, so it is told and answered the same way.
     fn poll(&mut self, ctx: &egui::Context) {
-        while let Some(work) = &self.work {
+        self.poll_chat(ctx);
+        for index in (0..self.parked.len()).rev() {
+            std::mem::swap(&mut self.chat, &mut self.parked[index]);
+            let asked = self.chat.approval.is_some();
+            let working = self.chat.work.is_some();
+            self.poll_chat(ctx);
+            self.watch_agent(ctx);
+            if self.chat.approval.is_some() && !asked {
+                self.toast(format!("Asks for permission · {}", self.chat.title()));
+            } else if working && self.chat.work.is_none() {
+                self.toast(format!("Finished · {}", self.chat.title()));
+            }
+            std::mem::swap(&mut self.chat, &mut self.parked[index]);
+            // One that has nothing going on any more ends its agent; it opens from its record.
+            let chat = &self.parked[index];
+            if !chat.going() && chat.approval.is_none() && chat.work.is_none() {
+                let chat = self.parked.remove(index);
+                self.forget_unnamed(&chat);
+            }
+        }
+    }
+
+    fn poll_chat(&mut self, ctx: &egui::Context) {
+        while let Some(work) = &self.chat.work {
             match work.receiver.try_recv() {
                 Ok(Event::Done(result)) => self.finish(ctx, result),
                 Ok(event) => self.receive(event),
@@ -837,23 +1019,23 @@ impl Workspace {
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
-        if !self.live.text.is_empty() {
+        if !self.chat.live.text.is_empty() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
 
     fn receive(&mut self, event: Event) {
-        self.overview.heard();
+        self.chat.overview.heard();
         match event {
             Event::Delta(text) => {
-                if self.live.text.is_empty() {
-                    self.doing = "Writing the answer".into();
+                if self.chat.live.text.is_empty() {
+                    self.chat.doing = "Writing the answer".into();
                 }
-                self.live.tokens += 1;
-                self.live.text.push_str(&text);
+                self.chat.live.tokens += 1;
+                self.chat.live.text.push_str(&text);
             }
             Event::Message(text) => {
-                self.live = Live::default();
+                self.chat.live = Live::default();
                 self.say(Body::Text(text));
             }
             Event::User(text) => {
@@ -866,8 +1048,8 @@ impl Workspace {
                 arguments,
             } => {
                 let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
-                self.doing = label.chars().take(160).collect();
-                self.overview.called("", &name, &reference, &arguments);
+                self.chat.doing = label.chars().take(160).collect();
+                self.chat.overview.called("", &name, &reference, &arguments);
                 self.say(Body::Step {
                     name,
                     reference,
@@ -879,8 +1061,10 @@ impl Workspace {
             Event::Call(id, name, reference, arguments) => {
                 // Shown like the local agent's own steps.
                 let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
-                self.doing = label.chars().take(160).collect();
-                self.overview.called(&id, &name, &reference, &arguments);
+                self.chat.doing = label.chars().take(160).collect();
+                self.chat
+                    .overview
+                    .called(&id, &name, &reference, &arguments);
                 self.say(Body::Step {
                     name,
                     reference,
@@ -890,23 +1074,22 @@ impl Workspace {
                 });
             }
             Event::Result(id, text) => {
-                self.overview.returned(&id, &text, clock());
+                self.chat.overview.returned(&id, &text, clock());
                 let shown = &text[..text.floor_char_boundary(16_000)];
                 let said =
-                    self.messages
-                        .iter_mut()
-                        .rev()
-                        .find_map(|message| match &mut message.body {
+                    self.chat.messages.iter_mut().rev().find_map(|message| {
+                        match &mut message.body {
                             Body::Step { call, result, .. } if *call == id => Some(result),
                             _ => None,
-                        });
+                        }
+                    });
                 if let Some(result) = said {
                     *result = shown.to_owned();
                 }
             }
             Event::Activity(glyph, text, detail, level) => {
                 if glyph == "›" {
-                    self.doing = text.clone();
+                    self.chat.doing = text.clone();
                 }
                 self.record(glyph, text, detail, level);
             }
@@ -918,8 +1101,8 @@ impl Workspace {
                     self.command_output.drain(..extra);
                 }
             }
-            Event::Tasks(tasks) => self.overview.tasks(tasks),
-            Event::Context(context) => self.context = Some(context),
+            Event::Tasks(tasks) => self.chat.overview.tasks(tasks),
+            Event::Context(context) => self.chat.context = Some(context),
             Event::Compacted(tokens) => {
                 self.say(Body::Note(format!(
                     "CONTEXT COMPACTED · {tokens} estimated tokens"
@@ -927,17 +1110,17 @@ impl Workspace {
                 self.note("·", "Context compacted".into(), Level::Normal);
             }
             Event::Generated(tokens, seconds) => {
-                self.live = Live::default();
+                self.chat.live = Live::default();
                 if tokens > 0 && seconds > 0.0 {
-                    self.rate = Some(tokens as f64 / seconds);
+                    self.chat.rate = Some(tokens as f64 / seconds);
                 }
                 let text = format!("Reply ready · {tokens} text tokens · {seconds:.1} s");
                 self.log(text);
             }
             Event::Approval(approval) => {
-                self.doing = format!("Asks: {}", approval.title);
-                self.approval = Some(approval);
-                self.overview.asked(true);
+                self.chat.doing = format!("Asks: {}", approval.title);
+                self.chat.approval = Some(approval);
+                self.chat.overview.asked(true);
             }
             Event::Withdrawn => {
                 self.settle_approval("CANCELLED");
@@ -948,12 +1131,12 @@ impl Workspace {
     }
 
     fn finish(&mut self, ctx: &egui::Context, result: Result<Output, String>) {
-        let work = self.work.take();
+        let work = self.chat.work.take();
         let took = work.as_ref().map(|work| work.started.elapsed());
         let turn = matches!(result, Ok(Output::Agent(_) | Output::Answer(_)) | Err(_));
-        self.overview.ended(took.unwrap_or_default(), turn);
-        self.approval = None;
-        self.live = Live::default();
+        self.chat.overview.ended(took.unwrap_or_default(), turn);
+        self.chat.approval = None;
+        self.chat.live = Live::default();
         let task = work
             .as_ref()
             .is_some_and(|work| work.control.client.is_some());
@@ -970,6 +1153,10 @@ impl Workspace {
                 }
             }
             Ok(Output::Search(text)) => self.preferences.archive = text,
+            Ok(Output::Note(text)) => {
+                self.log(text.clone());
+                self.say(Body::Note(text));
+            }
             Ok(Output::Saved(path)) => {
                 let text = format!("Saved {}", path.display());
                 self.toast(text.clone());
@@ -981,20 +1168,19 @@ impl Workspace {
             }) => {
                 self.sessions = sessions;
                 if let Some(session) = self.sessions.first() {
-                    self.provider = Provider::from_key(&session.provider);
-                    self.session = session.id.clone();
+                    self.chat.provider = Provider::from_key(&session.provider);
+                    self.chat.session = session.id.clone();
                     self.show(transcript);
                 } else {
-                    self.provider = Provider::Local;
-                    self.new_conversation();
+                    self.new_conversation(Provider::Local);
                 }
                 self.log("Project ready");
             }
             Ok(Output::Transcript(transcript)) => self.show(transcript),
             Ok(Output::Earlier(transcript)) => {
-                let newer = std::mem::take(&mut self.messages);
+                let newer = std::mem::take(&mut self.chat.messages);
                 self.show(transcript);
-                self.messages.extend(newer);
+                self.chat.messages.extend(newer);
             }
             Ok(Output::Decided(results)) => {
                 for result in results {
@@ -1002,7 +1188,7 @@ impl Workspace {
                 }
             }
             Err(error) => {
-                self.unfinished = task;
+                self.chat.unfinished = task;
                 self.say(Body::Error(error.clone()));
                 self.note("!", error, Level::Error);
             }
@@ -1013,38 +1199,55 @@ impl Workspace {
         });
         if !late.is_empty() {
             self.run_task(ctx, Some(late.join("\n\n")), Vec::new());
+        } else if turn && self.preferences.model.auto_approve {
+            self.approve_all(ctx);
         }
     }
 
+    /// Approve every change of the agent's that does not conflict with the user's own edits.
+    fn approve_all(&mut self, ctx: &egui::Context) {
+        self.start(ctx, "Approving changes", false, move |project, _, emit| {
+            let paths: Vec<String> = file_review::pending_files(project)?
+                .into_iter()
+                .filter(|file| file.status != "conflict")
+                .map(|file| file.path)
+                .collect();
+            if paths.is_empty() {
+                return Ok(Output::Decided(Vec::new()));
+            }
+            let approve = file_review::Decision::Approve;
+            let results = file_review::decide_files(project, &paths, approve);
+            emit_changes(project, emit);
+            Ok(Output::Decided(results))
+        });
+    }
+
     fn remember_session(&mut self, id: String) {
+        if self.chat.session.starts_with(UNNAMED) {
+            let unnamed = std::mem::take(&mut self.chat.session);
+            self.sessions.retain(|session| session.id != unnamed);
+        }
         let known = self
             .sessions
             .iter()
-            .any(|session| session.id == id && session.provider == self.provider.key());
+            .any(|session| session.id == id && session.provider == self.chat.provider.key());
         if !known {
-            let title = self
-                .messages
-                .iter()
-                .find_map(|message| match &message.body {
-                    Body::User(text, _) => Some(text.chars().take(120).collect()),
-                    _ => None,
-                });
             self.sessions.insert(
                 0,
                 memory::DesktopSession {
                     id: id.clone(),
-                    title: title.unwrap_or_default(),
-                    provider: self.provider.key().into(),
+                    title: self.chat.title(),
+                    provider: self.chat.provider.key().into(),
                 },
             );
         }
-        self.session = id;
+        self.chat.session = id;
     }
 
     fn show(&mut self, transcript: Transcript) {
-        self.earlier = transcript.earlier;
-        self.unfinished |= transcript.unfinished;
-        self.messages = transcript
+        self.chat.earlier = transcript.earlier;
+        self.chat.unfinished |= transcript.unfinished;
+        self.chat.messages = transcript
             .entries
             .into_iter()
             .map(|entry| {
@@ -1070,7 +1273,7 @@ impl Workspace {
     }
 
     fn cancel(&mut self) {
-        if let Some(work) = &self.work {
+        if let Some(work) = &self.chat.work {
             work.control.cancelled.store(true, Ordering::Release);
             if let Some(client) = &work.control.client {
                 client.clone().shutdown();
@@ -1094,8 +1297,8 @@ impl Workspace {
 
     /// Close the open permission request and leave one line about it in the conversation.
     fn settle_approval(&mut self, outcome: &str) -> Option<Approval> {
-        let approval = self.approval.take()?;
-        self.overview.asked(false);
+        let approval = self.chat.approval.take()?;
+        self.chat.overview.asked(false);
         let subject = approval.details.lines().next().unwrap_or_default();
         let text = format!("{outcome} · {} · {subject}", approval.title);
         self.say(Body::Note(text));
@@ -1168,7 +1371,7 @@ impl Workspace {
     fn settings(&mut self, ctx: &egui::Context, left: f32) {
         use settings::Action;
         let managed = self.server.is_some() || self.starting.is_some();
-        let idle = self.work.is_none();
+        let idle = !self.busy();
         let available = settings::Available {
             idle,
             project: self.project.is_some(),
@@ -1213,12 +1416,17 @@ impl Workspace {
             Some(Action::ExportDebug) => self.export_debug(ctx),
             Some(Action::Terminal) => {
                 if let Some(project) = &self.project {
-                    let session = if self.session.trim().is_empty() {
+                    let session = if self.chat.session.trim().is_empty() {
                         Session::New
                     } else {
-                        Session::Resume(self.session.trim().into())
+                        Session::Resume(self.chat.session.trim().into())
                     };
-                    if let Err(error) = self.provider.agent().open_console(project, session, None) {
+                    if let Err(error) = self
+                        .chat
+                        .provider
+                        .agent()
+                        .open_console(project, session, None)
+                    {
                         self.fail(error);
                     }
                 }
@@ -1284,7 +1492,7 @@ impl Workspace {
     }
 
     fn say(&mut self, body: Body) {
-        self.messages.push(Message::new(body, clock()));
+        self.chat.messages.push(Message::new(body, clock()));
     }
 
     fn toast(&mut self, text: impl Into<String>) {
@@ -1335,6 +1543,9 @@ impl Workspace {
 impl Drop for Workspace {
     fn drop(&mut self) {
         self.cancel();
+        for chat in &self.parked {
+            chat.stop();
+        }
         self.stop_server();
         self.processes.stop_all();
     }
@@ -1493,4 +1704,64 @@ fn clock() -> String {
     // SAFETY: the call only writes the structure it is given.
     unsafe { GetLocalTime(&mut now) };
     format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A turn of the open conversation whose events the test sends.
+    fn turn(workspace: &mut Workspace) -> mpsc::Sender<Event> {
+        let (sender, receiver) = mpsc::channel();
+        workspace.chat.work = Some(Work {
+            receiver,
+            control: Arc::new(Control {
+                cancelled: AtomicBool::new(false),
+                client: None,
+                steering: Mutex::default(),
+            }),
+            turn: true,
+            started: Instant::now(),
+            seed: 0,
+        });
+        sender
+    }
+
+    #[test]
+    fn a_conversation_goes_on_unseen_while_another_is_open() {
+        let ctx = egui::Context::default();
+        let mut workspace = Workspace::default();
+        workspace.project = Some(PathBuf::from("."));
+        workspace.chat.provider = Provider::Claude;
+        workspace.say(Body::User("Fix the build".into(), Vec::new()));
+        workspace.list_new_conversation("Fix the build");
+        let first = workspace.chat.session.clone();
+        assert!(first.starts_with(UNNAMED));
+        let events = turn(&mut workspace);
+
+        // Opening a new conversation leaves the first one working.
+        workspace.new_conversation(Provider::Claude);
+        assert_eq!(workspace.parked.len(), 1);
+        assert!(workspace.chat.messages.is_empty());
+        events
+            .send(Event::Delta("Half of an answer".into()))
+            .unwrap();
+        workspace.poll(&ctx);
+        assert!(workspace.chat.live.text.is_empty());
+        assert_eq!(workspace.parked[0].live.text, "Half of an answer");
+        assert_eq!(workspace.state_of("claude", &first), Some(false));
+
+        // It opens as it is, and the empty one is let go.
+        workspace.open_conversation(&ctx, Provider::Claude, first.clone());
+        assert!(workspace.parked.is_empty());
+        assert_eq!(workspace.chat.live.text, "Half of an answer");
+
+        // Left again and ended there, it is let go, and its unnamed listing with it.
+        workspace.new_conversation(Provider::Claude);
+        events.send(Event::Done(Err("stopped".into()))).unwrap();
+        workspace.poll(&ctx);
+        assert!(workspace.parked.is_empty());
+        assert!(workspace.sessions.iter().all(|session| session.id != first));
+        assert!(workspace.toast.is_some());
+    }
 }

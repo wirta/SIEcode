@@ -66,10 +66,6 @@ fn row(key: impl std::hash::Hash, glyph: &'static str, text: String, time: Strin
 }
 
 impl Overview {
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-
     /// The running work reported something.
     pub fn heard(&mut self) {
         self.heard = Some(Instant::now());
@@ -304,6 +300,8 @@ pub enum Kind {
     Test,
     /// Waiting: a sleep, or a look at a background command's output.
     Wait,
+    /// Compiling or checking the code.
+    Build,
     /// Another command.
     Run,
     Other,
@@ -355,7 +353,25 @@ fn kind(name: &str, reference: &str) -> Kind {
         if is_test(command) {
             return Kind::Test;
         }
-        let first = command.split_whitespace().next().unwrap_or_default();
+        let mut words = command.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let second = words.next().unwrap_or_default();
+        let build = ["build", "check", "clippy", "compile", "run build"];
+        if matches!(
+            first,
+            "make" | "cmake" | "msbuild" | "gcc" | "clang" | "tsc" | "javac"
+        ) || matches!(
+            first,
+            "cargo" | "dotnet" | "npm" | "pnpm" | "yarn" | "gradle" | "mvn" | "go"
+        ) && build
+            .iter()
+            .any(|word| second == *word || command.contains(&format!(" {word}")))
+        {
+            return Kind::Build;
+        }
+        if first == "git" && matches!(second, "status" | "diff" | "log" | "show" | "blame") {
+            return Kind::Read;
+        }
         return match first {
             "rg" | "grep" | "findstr" | "select-string" | "find" | "fd" => Kind::Search,
             "get-childitem" | "dir" | "ls" | "gci" | "tree" => Kind::Search,
@@ -537,6 +553,13 @@ mod tests {
             (1, 2, 1, 5)
         );
         assert_eq!(overview.current(), Some(Kind::Test));
+        assert_eq!(kind("Bash", "cargo build --release"), Kind::Build);
+        assert_eq!(
+            kind("run", r#""powershell.exe" -Command "npm run build""#),
+            Kind::Build
+        );
+        assert_eq!(kind("Bash", "git diff src/main.rs"), Kind::Read);
+        assert_eq!(kind("Bash", "git commit -m x"), Kind::Run);
         let now = overview.now(None, None, "");
         assert!(
             now.iter()

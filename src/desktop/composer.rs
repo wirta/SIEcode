@@ -42,7 +42,7 @@ impl Workspace {
         if space.clicked() {
             ui.memory_mut(|memory| memory.request_focus(egui::Id::new(EDITOR)));
         }
-        let running = self.work.is_some();
+        let running = self.chat.work.is_some();
         let ready = self.project.is_some()
             && (!self.prompt.trim().is_empty() || !self.images.is_empty())
             && (!running || self.steerable() && self.images.is_empty());
@@ -57,8 +57,8 @@ impl Workspace {
             "Send (Enter). Shift+Enter starts a new line"
         };
         let mut submit = icon_button(&mut actions, Icon::Send, 34.0, ready, hint).clicked();
-        let local = self.provider == Provider::Local;
-        if local && !running && self.unfinished {
+        let local = self.chat.provider == Provider::Local;
+        if local && !running && self.chat.unfinished {
             let resume = button("RESUME")
                 .show(&mut actions)
                 .on_hover_text("Resume interrupted run without replaying commands");

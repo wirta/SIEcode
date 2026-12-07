@@ -155,33 +155,62 @@ pub enum Mood {
 /// An animation: the pose at a time in seconds.
 type Act = fn(f32) -> Pose;
 
-/// The act for a mood, and the words that go with it.
-fn play(mood: Mood) -> (Act, &'static [&'static str]) {
+/// An act and the words that go with it.
+type Play = (Act, &'static [&'static str]);
+
+/// The acts that fit a mood. The mascot moves from one to the next every few seconds, so a
+/// long stretch of the same work still varies.
+fn plays(mood: Mood) -> &'static [Play] {
     match mood {
-        Mood::Thinking => (
-            ponder,
-            &["Pondering", "Mulling it over", "Noodling", "Ruminating"],
-        ),
-        Mood::Writing => (sparkle, &["Scribbling", "Conjuring", "Brewing a reply"]),
-        Mood::Asking => (expect, &["Waiting for you"]),
-        Mood::Dozing => (doze, &["Dozing", "Napping", "Snoozing", "Resting its eyes"]),
+        Mood::Thinking => &[
+            (ponder, &["Pondering", "Mulling it over", "Ruminating"]),
+            (sparkle, &["Scheming", "Percolating", "Connecting dots"]),
+            (wiggle, &["Noodling", "Weighing options"]),
+        ],
+        Mood::Writing => &[
+            (
+                sparkle,
+                &["Scribbling", "Conjuring words", "Brewing a reply"],
+            ),
+            (juggle, &["Juggling words", "Arranging thoughts"]),
+        ],
+        Mood::Asking => &[(expect, &["Waiting for you"])],
+        Mood::Dozing => &[(doze, &["Dozing", "Napping", "Snoozing", "Resting its eyes"])],
         Mood::Calling(kind) => match kind {
-            Kind::Read => (munch, &["Munching", "Chomping", "Nibbling", "Crunching"]),
-            Kind::Search => (dig, &["Digging", "Rummaging", "Sniffing around"]),
-            Kind::Map => (
-                spin,
-                &["Getting its bearings", "Whirling", "Reading the map"],
-            ),
-            Kind::Edit => (juggle, &["Tinkering", "Juggling lines", "Shuffling bits"]),
-            Kind::Test => (
-                wiggle,
-                &["Fidgeting", "Crossing fingers", "Jiggling the bits"],
-            ),
-            Kind::Wait => (doze, &["Dozing", "Napping", "Snoozing"]),
-            Kind::Run | Kind::Other => (
-                hop,
-                &["Hopping through code", "Bouncing around", "Skipping along"],
-            ),
+            Kind::Read => &[
+                (munch, &["Munching", "Chomping", "Nibbling", "Crunching"]),
+                (ponder, &["Digesting", "Chewing it over"]),
+            ],
+            Kind::Search => &[
+                (dig, &["Digging", "Rummaging", "Sniffing around"]),
+                (spin, &["Looking around", "Scanning"]),
+            ],
+            Kind::Map => &[
+                (spin, &["Getting its bearings", "Reading the map"]),
+                (sparkle, &["Consulting the stars", "Connecting dots"]),
+            ],
+            Kind::Edit => &[
+                (juggle, &["Tinkering", "Juggling lines", "Shuffling bits"]),
+                (wiggle, &["Patching", "Tidying up"]),
+                (sparkle, &["Polishing", "Weaving it in"]),
+            ],
+            Kind::Test => &[
+                (wiggle, &["Fidgeting", "Jiggling the bits"]),
+                (ponder, &["Crossing fingers", "Awaiting the verdict"]),
+                (dig, &["Poking at it", "Checking the corners"]),
+            ],
+            Kind::Build => &[
+                (spin, &["Compiling", "Spinning up"]),
+                (juggle, &["Stacking bricks", "Assembling"]),
+                (doze, &["Waiting on the compiler"]),
+            ],
+            Kind::Wait => &[(doze, &["Dozing", "Napping", "Snoozing"])],
+            Kind::Run | Kind::Other => &[
+                (juggle, &["Juggling commands", "Tinkering"]),
+                (dig, &["Rummaging", "Busy busy"]),
+                (spin, &["Whirling", "Spinning up"]),
+                (hop, &["Hopping along", "Bouncing around"]),
+            ],
         },
     }
 }
@@ -518,15 +547,17 @@ pub struct Busy<'a> {
 /// the agent reported last.
 pub fn busy(ui: &mut Ui, busy: &Busy<'_>) {
     const CELL: f32 = 4.0;
-    const WORD_SECONDS: f32 = 7.0;
+    const ACT_SECONDS: f32 = 7.0;
     let t = busy.seconds;
-    let (act, words) = play(busy.mood);
+    let plays = plays(busy.mood);
+    let round = (t / ACT_SECONDS) as u64 + busy.seed;
+    let (act, words) = plays[(round % plays.len() as u64) as usize];
     let mut pose = act(t);
     if let (Eyes::Open, Some(eyes)) = (pose.eyes, blink(t)) {
         pose.eyes = eyes;
     }
-    let round = (t / WORD_SECONDS) as u64 + busy.seed;
-    let word = words[(round % words.len() as u64) as usize];
+    // Each time an act comes back, it brings its next word.
+    let word = words[(round / plays.len() as u64 % words.len() as u64) as usize];
     let height = 62.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let figure = pos2(rect.left() + 14.0, rect.top() + 10.0);
@@ -622,12 +653,13 @@ mod tests {
             Kind::Edit,
             Kind::Test,
             Kind::Wait,
+            Kind::Build,
             Kind::Run,
             Kind::Other,
         ];
         let moods = [Mood::Thinking, Mood::Writing, Mood::Asking, Mood::Dozing];
         let moods = moods.into_iter().chain(kinds.map(Mood::Calling));
-        for (act, words) in moods.map(play) {
+        for &(act, words) in moods.flat_map(plays) {
             assert!(!words.is_empty());
             for step in 0..200 {
                 let pose = act(step as f32 * 0.05);

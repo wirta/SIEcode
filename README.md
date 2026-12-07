@@ -302,6 +302,14 @@ background, such as long test runs, finish. For Claude Code the status line coun
 one ends Claude Code continues by itself and its answer appears in the conversation. The status line also shows how much of the
 model's context is in use. A permission request waits until you answer it.
 
+Several conversations can work at once. Start a new one with **+**, or open another from the list,
+while an agent works: the one you left keeps running, marked `*` in the list, or `?` when it waits
+for your permission, and a notice tells you when it finishes. **COMPACT** in the status line, or
+the message `/compact`, shrinks a long conversation's context between turns: Claude Code and Codex
+summarise it themselves, and the local agent keeps its pinned constraints, recent actions and
+changed files. For a new task, a new conversation is usually better; the map still finds what the
+earlier ones did.
+
 If something goes wrong, turn on **SETTINGS → DEBUG → Record agent traffic**, repeat it, and
 choose **Save session for analysis**: a zip on the Desktop holds the conversation, the events, the
 recorded traffic and the agent's own session log. It contains your source code and command output.
@@ -311,6 +319,12 @@ When an agent asks for permission, you can allow the request once, **always** in
 Saved rules apply to the local agent, Codex and Claude Code alike, and are listed under
 **SETTINGS > PERMISSIONS**, where you can remove them. A command that chains, pipes or redirects
 is never covered by a saved rule. SIECode's own map never asks, because it only reads.
+
+Every edit an agent makes is backed up and waits in **CHANGES** for you to approve or revert it.
+For long sessions, **SETTINGS > PERMISSIONS > Auto approve changes** approves them as each turn
+ends; a change that conflicts with your own edits still waits. When SIECode cannot back an edit
+up, the agent is told why instead of being told that you declined it, and the reason appears in
+**ACTIVITY**. **SETTINGS > DEBUG** shows the SIECode version, to match a problem to its source.
 
 ### Commands
 

@@ -99,7 +99,7 @@ impl Workspace {
         if !*open {
             return;
         }
-        let processes = self.processes.views(&self.session);
+        let processes = self.processes.views(&self.chat.session);
         let silent =
             processes.is_empty() && self.server_output.is_empty() && self.command_output.is_empty();
         let terminal = if silent {
@@ -118,7 +118,7 @@ impl Workspace {
 
     fn change_list(&mut self, ui: &mut Ui, rect: Rect) {
         let mut decision = None;
-        let idle = self.work.is_none();
+        let idle = !self.busy();
         let mut ui = theme::area(ui, rect, "changes", theme::column());
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         ui.horizontal_wrapped(|ui| {
@@ -193,7 +193,7 @@ impl Workspace {
             self.inspector.review = None;
             return;
         };
-        let idle = self.work.is_none();
+        let idle = !self.busy();
         let mut decision = None;
         let closed = theme::full_view(
             ctx,
@@ -225,22 +225,28 @@ impl Workspace {
     fn activity_list(&mut self, ui: &mut Ui, rect: Rect) {
         let mut ui = theme::area(ui, rect, "activity", theme::column());
         let working = self
+            .chat
             .work
             .as_ref()
-            .map(|work| (work.started.elapsed(), self.doing.as_str()));
-        if working.is_some() || self.overview.ticking() {
+            .map(|work| (work.started.elapsed(), self.chat.doing.as_str()));
+        if working.is_some() || self.chat.overview.ticking() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs(1));
         }
         let asking = self
+            .chat
             .approval
             .as_ref()
             .map(|approval| approval.title.as_str());
-        let now = self.overview.now(working, asking, &self.command_output);
+        let now = self
+            .chat
+            .overview
+            .now(working, asking, &self.command_output);
         let context = self
+            .chat
             .context
             .map(|context| (context.tokens, context.budget, context.compactions));
-        let totals = self.overview.totals(context, self.changes.len());
+        let totals = self.chat.overview.totals(context, self.changes.len());
         let expanded = &mut self.inspector.expanded;
         let activity = &mut self.activity;
         theme::scroll(
@@ -345,7 +351,7 @@ impl Workspace {
             .clicked(&mut row)
             && let Some(process) = shown
         {
-            let _ = self.processes.stop(&self.session, process.id);
+            let _ = self.processes.stop(&self.chat.session, process.id);
         }
         let size = vec2(row.available_width(), 28.0);
         let (select, response, color) =

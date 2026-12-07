@@ -207,8 +207,19 @@ fn decide_backup(
     Ok(Some(result))
 }
 
+/// The files an agent is about to edit, backed up for review.
+pub struct Captured {
+    pub paths: Vec<String>,
+    /// Files with an unreviewed change that something other than the agent's edits, such as
+    /// a command, changed since. Their review keeps the content from before the first edit.
+    pub changed_outside: Vec<String>,
+}
+
+/// Back up the files an agent is about to edit. A file already under review keeps the backup
+/// from before its first edit, so its review shows everything since, also changes that a
+/// command made in between.
 #[cfg(windows)]
-pub fn capture_agent_files(project: &Path, paths: &[&str]) -> Result<Vec<String>, String> {
+pub fn capture_agent_files(project: &Path, paths: &[&str]) -> Result<Captured, String> {
     if paths.is_empty() || paths.len() > 32 {
         return Err("File approval requires between one and 32 named paths".into());
     }
@@ -217,6 +228,7 @@ pub fn capture_agent_files(project: &Path, paths: &[&str]) -> Result<Vec<String>
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(error)?;
     let mut captured = Vec::new();
+    let mut changed_outside = Vec::new();
     for path in paths {
         let path = crate::windows_path(PathBuf::from(path));
         let relative = if path.is_absolute() {
@@ -255,13 +267,15 @@ pub fn capture_agent_files(project: &Path, paths: &[&str]) -> Result<Vec<String>
             )
             .optional()
             .map_err(error)?;
-        if existing
-            .as_ref()
-            .is_some_and(|existing| existing != &expected)
-        {
-            return Err(format!(
-                "Review the previous change to {name} before editing it again"
-            ));
+        // An edit that was cut short is still waiting to be checked.
+        let known = existing.as_deref().map(|existing| {
+            existing
+                .strip_prefix("unverified:")
+                .unwrap_or(existing)
+                .to_owned()
+        });
+        if known.is_some_and(|known| known != expected) {
+            changed_outside.push(name.clone());
         }
         let mode = file_mode(&path);
         tx.execute(
@@ -273,7 +287,10 @@ pub fn capture_agent_files(project: &Path, paths: &[&str]) -> Result<Vec<String>
         captured.push(name);
     }
     tx.commit().map_err(error)?;
-    Ok(captured)
+    Ok(Captured {
+        paths: captured,
+        changed_outside,
+    })
 }
 
 #[cfg(windows)]
@@ -1047,13 +1064,36 @@ mod tests {
         let files = capture_agent_files(project, &[path.to_str().unwrap()]).unwrap();
         fs::write(&path, b"agent edit").unwrap();
         assert!(decide(project, "a.txt", Decision::Revert).is_err());
-        finish_agent_files(project, &files, true).unwrap();
+        finish_agent_files(project, &files.paths, true).unwrap();
         assert!(preview(project, "a.txt").unwrap().contains("before"));
         fs::write(&path, b"external edit").unwrap();
         assert!(decide(project, "a.txt", Decision::Revert).is_err());
         fs::write(&path, b"agent edit").unwrap();
         decide(project, "a.txt", Decision::Revert).unwrap();
         assert_eq!(fs::read(path).unwrap(), b"before");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_file_a_command_changed_can_be_edited_again() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        let path = project.join("a.txt");
+        fs::write(&path, b"before").unwrap();
+        let name = path.to_str().unwrap();
+        let files = capture_agent_files(project, &[name]).unwrap();
+        fs::write(&path, b"agent edit").unwrap();
+        finish_agent_files(project, &files.paths, true).unwrap();
+        // A command, such as sed or a copy from a backup, changes the file in between.
+        fs::write(&path, b"command edit").unwrap();
+        let again = capture_agent_files(project, &[name]).unwrap();
+        assert_eq!(again.changed_outside, ["a.txt"]);
+        fs::write(&path, b"second agent edit").unwrap();
+        finish_agent_files(project, &again.paths, true).unwrap();
+        // The review still starts from before the first edit.
+        assert!(preview(project, "a.txt").unwrap().contains("before"));
+        decide(project, "a.txt", Decision::Revert).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"before");
     }
 
     #[test]

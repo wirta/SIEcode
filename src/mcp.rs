@@ -22,7 +22,8 @@ server, mcp__siecode__map in Claude Code) that is current with the files on disk
 searching or reading files (Grep, Glob, Read, rg). When the question names code, ask explain NAME for what it uses and what uses \
 it, impact NAME before changing it, or path FROM TO. When it describes behaviour in words, ask \
 find WORDS first. Use overview only for questions about the whole project. Then read only the \
-line ranges the map points to. The map also keeps every earlier conversation in this project, \
+line ranges the map points to. To find an exact string you already know, such as an error \
+message or a setting key, plain search is fine. The map also keeps every earlier conversation in this project, \
 this one included from before it was compacted. When work continues from before, or a detail \
 from earlier is needed (an error, a decision, what was tried), ask history (no target lists the \
 latest sessions and where each stopped; or give words), then message NUMBER for the exact text, \

@@ -27,6 +27,9 @@ pub struct ModelSettings {
     pub commands: bool,
     /// Record everything SIECode and the agents say to each other, for analysing problems.
     pub trace: bool,
+    /// Approve the agent's changes when each of its turns ends, instead of waiting for the
+    /// user to review them.
+    pub auto_approve: bool,
 }
 
 impl Default for ModelSettings {
@@ -47,6 +50,7 @@ impl Default for ModelSettings {
             auto_start: true,
             commands: true,
             trace: false,
+            auto_approve: false,
         }
     }
 }

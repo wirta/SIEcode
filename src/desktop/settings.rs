@@ -294,6 +294,9 @@ impl Settings {
 
     fn debug(&mut self, ui: &mut Ui, available: &Available) -> Option<Action> {
         title(ui, "DEBUG");
+        // A problem report names the version, so it can be matched to its source.
+        let version = concat!("This is SIECode ", env!("CARGO_PKG_VERSION"), ".");
+        notice(ui, version);
         ui.add_enabled_ui(available.idle, |ui| {
             check(ui, &mut self.model.trace, "Record agent traffic");
         });
@@ -444,6 +447,13 @@ impl Settings {
         notice(
             ui,
             "Edits are live and backed up for review. Host commands are not sandboxed and their changes are not backed up; allow only commands you trust.",
+        );
+        ui.add_space(22.0);
+        title(ui, "CHANGES");
+        check(ui, &mut self.model.auto_approve, "Auto approve changes");
+        notice(
+            ui,
+            "When on, the agent's changes are approved as each of its turns ends, so long sessions do not wait for your review. An approved change can no longer be reverted from the Changes list; a change that conflicts with your own edits still waits for you.",
         );
         let mut action = save(ui, available);
         ui.add_space(22.0);

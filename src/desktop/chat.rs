@@ -197,6 +197,29 @@ pub fn messages(
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     let mut opened = None;
     let width = ui.available_width();
+    // While text is selected, the messages near the view are drawn as if in view, so the
+    // selection holds while the view scrolls away from where it started.
+    let selecting = egui::text_selection::LabelSelectionState::load(ui.ctx()).has_selection();
+    let reach = if selecting { SELECTION_REACH } else { 0.0 };
+    let previous_agent = theme::beyond_view(ui, reach, |ui| {
+        each_message(ui, agent, messages, &mut opened, width)
+    });
+    ending(ui, agent, previous_agent, live, busy);
+    opened
+}
+
+/// How far beyond the view the messages are drawn while text is selected.
+const SELECTION_REACH: f32 = 6000.0;
+
+/// Draw the messages; those far from the view only take their space. Returns whether the last
+/// one is the agent's.
+fn each_message(
+    ui: &mut Ui,
+    agent: &str,
+    messages: &mut [Message],
+    opened: &mut Option<PathBuf>,
+    width: f32,
+) -> bool {
     let clip = ui.clip_rect();
     let mut previous_agent = false;
     for (index, message) in messages.iter_mut().enumerate() {
@@ -219,11 +242,15 @@ pub fn messages(
                 head(ui, agent, "/ AGENT", theme::TEXT);
             }
             if let Some(path) = show(ui, message) {
-                opened = Some(path);
+                *opened = Some(path);
             }
         });
         message.size.set((width, shown.response.rect.height()));
     }
+    previous_agent
+}
+
+fn ending(ui: &mut Ui, agent: &str, previous_agent: bool, live: &str, busy: Option<Busy<'_>>) {
     if !live.is_empty() {
         if !previous_agent {
             head(ui, agent, "/ AGENT", theme::TEXT);
@@ -233,7 +260,6 @@ pub fn messages(
     if let Some(busy) = busy {
         mascot::busy(ui, &busy);
     }
-    opened
 }
 
 /// Draw one message. Returns the picture the user opened in it.
@@ -635,6 +661,60 @@ mod tests {
         assert_eq!(opened, Some(path.clone()));
         let viewed = Viewed::open(&ctx, &path);
         assert_eq!(viewed.texture.unwrap().size(), [300, 200]);
+    }
+
+    #[test]
+    fn a_selection_dragged_past_the_bottom_scrolls_and_holds() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut said: Vec<Message> = (0..40)
+            .map(|n| Message::new(Body::Text(format!("Line {n} of a long answer.")), "".into()))
+            .collect();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 300.0));
+        // Each frame returns the text it copied.
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                    theme::scroll(ui, "chat", area, |ui| {
+                        messages(ui, "AGENT", &mut said, "", None);
+                    });
+                });
+            });
+            let mut copied = String::new();
+            for command in output.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    copied = text;
+                }
+            }
+            copied
+        };
+        let at = egui::pos2(30.0, 50.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(at, true)]);
+        // Held just past the bottom edge for five seconds of frames.
+        let below = egui::pos2(200.0, 296.0);
+        for _ in 0..300 {
+            frame(vec![egui::Event::PointerMoved(below)]);
+        }
+        frame(vec![button(below, false)]);
+        let copied = frame(vec![egui::Event::Copy]);
+        // The press landed inside the first word.
+        assert!(copied.starts_with("ne 0 of"), "{copied}");
+        // Far beyond the eight lines the view shows.
+        assert!(copied.contains("Line 20"), "{copied}");
     }
 
     #[test]

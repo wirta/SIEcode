@@ -245,6 +245,72 @@ pub fn follow<R>(
     output.inner
 }
 
+/// Scroll the area while text selected in it is dragged past its top or bottom, faster the
+/// further the pointer goes, so a selection can grow beyond what the view shows.
+fn scroll_while_selecting(ui: &mut Ui) {
+    /// How close to an edge the scrolling starts, and how fast it gets, per point past it.
+    const EDGE: f32 = 24.0;
+    const PER_POINT: f32 = 14.0;
+    let clip = ui.clip_rect();
+    let (down, origin, pointer, dt) = ui.input(|input| {
+        let pointer = &input.pointer;
+        let dt = input.stable_dt.min(0.1);
+        (
+            pointer.primary_down(),
+            pointer.press_origin(),
+            pointer.latest_pos(),
+            dt,
+        )
+    });
+    let (true, Some(origin), Some(pointer)) = (down, origin, pointer) else {
+        return;
+    };
+    // A drag on the scroll bar moves the view itself.
+    let text = Rect::from_min_max(
+        clip.min,
+        pos2(clip.right() - f32::from(SCROLL_WIDTH), clip.bottom()),
+    );
+    let selecting = egui::text_selection::LabelSelectionState::load(ui.ctx()).has_selection();
+    if !selecting || !text.contains(origin) {
+        return;
+    }
+    let past = if pointer.y < clip.top() + EDGE {
+        clip.top() + EDGE - pointer.y
+    } else if pointer.y > clip.bottom() - EDGE {
+        clip.bottom() - EDGE - pointer.y
+    } else {
+        return;
+    };
+    let speed = (past * PER_POINT).clamp(-2400.0, 2400.0);
+    ui.scroll_with_delta(vec2(0.0, speed * dt));
+    ui.ctx().request_repaint();
+}
+
+/// Draw `add` as if `reach` points above and below the view were in view too, but show only
+/// what falls in the view. egui keeps a text selection only while the text where it started
+/// is drawn, so this lets a selection reach beyond the view.
+pub fn beyond_view<R>(ui: &mut Ui, reach: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let clip = ui.clip_rect();
+    let layer = ui.layer_id();
+    let next = |ctx: &egui::Context| {
+        ctx.graphics_mut(|layers| layers.get_mut(layer).map_or(0, |list| list.next_idx().0))
+    };
+    let first = next(ui.ctx());
+    ui.set_clip_rect(clip.expand2(vec2(0.0, reach)));
+    let inner = add(ui);
+    ui.set_clip_rect(clip);
+    ui.ctx().graphics_mut(|layers| {
+        if let Some(list) = layers.get_mut(layer) {
+            for index in first..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(index), |shape| {
+                    shape.clip_rect = shape.clip_rect.intersect(clip);
+                });
+            }
+        }
+    });
+    inner
+}
+
 fn scroll_output<R>(
     ui: &mut Ui,
     salt: impl std::hash::Hash,
@@ -279,7 +345,9 @@ fn scroll_output<R>(
     let touch = ui.input(|input| input.any_touches());
     let output = area.id_salt(salt).drag_to_scroll(touch).show(ui, |ui| {
         ui.set_style(content);
-        add(ui)
+        let inner = add(ui);
+        scroll_while_selecting(ui);
+        inner
     });
     ui.set_style(style);
 
