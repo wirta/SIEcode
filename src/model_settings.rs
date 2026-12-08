@@ -30,6 +30,8 @@ pub struct ModelSettings {
     /// Approve the agent's changes when each of its turns ends, instead of waiting for the
     /// user to review them.
     pub auto_approve: bool,
+    /// The window's colour theme by its key; an unknown or empty key is the first theme.
+    pub theme: String,
 }
 
 impl Default for ModelSettings {
@@ -51,6 +53,7 @@ impl Default for ModelSettings {
             commands: true,
             trace: false,
             auto_approve: false,
+            theme: String::new(),
         }
     }
 }

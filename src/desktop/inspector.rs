@@ -91,7 +91,7 @@ impl Workspace {
             let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
             self.change_list(ui, rect);
         }
-        theme::rule(ui, inner, split, theme::EDGE);
+        theme::rule(ui, inner, split, theme::colors().edge);
         let head = Rect::from_min_size(pos2(inner.left(), split + 1.0), vec2(inner.width(), 59.0));
         let count = self.activity.len().to_string();
         let open = &mut self.inspector.activity_open;
@@ -124,8 +124,18 @@ impl Workspace {
         ui.horizontal_wrapped(|ui| {
             let ready = idle && !self.changes.is_empty();
             for (icon, label, choice, fill) in [
-                (Icon::Plus, "APPROVE ALL", Decision::Approve, theme::ACCEPT),
-                (Icon::Minus, "REJECT ALL", Decision::Revert, theme::ACCENT),
+                (
+                    Icon::Plus,
+                    "APPROVE ALL",
+                    Decision::Approve,
+                    theme::colors().accept,
+                ),
+                (
+                    Icon::Minus,
+                    "REJECT ALL",
+                    Decision::Revert,
+                    theme::colors().accent,
+                ),
             ] {
                 if button(label)
                     .icon(icon)
@@ -149,7 +159,9 @@ impl Workspace {
                 if self.changes.is_empty() {
                     ui.add_space(13.0);
                     let text = "No pending changes. Agent edits are live.";
-                    ui.add(egui::Label::new(pixel(text, 19.0).color(theme::NOTICE)).wrap());
+                    ui.add(
+                        egui::Label::new(pixel(text, 19.0).color(theme::colors().notice)).wrap(),
+                    );
                 }
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 for change in &self.changes {
@@ -164,7 +176,7 @@ impl Workspace {
                         ui.add_space(12.0);
                         let size = vec2(ui.available_width(), theme::LINE);
                         let (line, _) = ui.allocate_exact_size(size, Sense::hover());
-                        ui.painter().rect_filled(line, 0.0, theme::SLATE);
+                        ui.painter().rect_filled(line, 0.0, theme::colors().slate);
                     });
                 }
             },
@@ -269,7 +281,7 @@ impl Workspace {
                         .icon(Icon::Minus)
                         .size(DECISION_TEXT)
                         .height(DECISION_HEIGHT)
-                        .fill(theme::ACCENT)
+                        .fill(theme::colors().accent)
                         .enabled(!activity.is_empty())
                         .clicked(ui)
                     {
@@ -289,14 +301,20 @@ impl Workspace {
     }
 
     fn output(&mut self, ui: &mut Ui, rect: Rect, processes: &[View]) {
-        theme::rule(ui, rect, rect.top(), theme::EDGE);
+        theme::rule(ui, rect, rect.top(), theme::colors().edge);
         let start = rect.min + vec2(0.0, theme::LINE);
         let head = Rect::from_min_size(start, vec2(rect.width(), 29.0));
         let title = ">_  MODEL SERVER / COMMAND OUTPUT";
-        let galley = theme::single_line(ui.painter(), title, 16.0, theme::LABEL, head.width());
+        let galley = theme::single_line(
+            ui.painter(),
+            title,
+            16.0,
+            theme::colors().label,
+            head.width(),
+        );
         let at = head.left_center() - vec2(0.0, galley.size().y / 2.0);
-        ui.painter().galley(at, galley, theme::LABEL);
-        theme::rule(ui, head, head.bottom() - theme::LINE, theme::SLATE);
+        ui.painter().galley(at, galley, theme::colors().label);
+        theme::rule(ui, head, head.bottom() - theme::LINE, theme::colors().slate);
         let mut body = Rect::from_min_max(head.left_bottom() + vec2(0.0, 7.0), rect.max);
         let mut shown = None;
         if !processes.is_empty() {
@@ -316,7 +334,7 @@ impl Workspace {
                 .auto_shrink([false, false])
                 .stick_to_bottom(true),
             |ui| {
-                let color = theme::DETAIL;
+                let color = theme::colors().detail;
                 if let Some(process) = shown {
                     chat::output(ui, process.output.trim_end(), color);
                     return;
@@ -354,8 +372,13 @@ impl Workspace {
             let _ = self.processes.stop(&self.chat.session, process.id);
         }
         let size = vec2(row.available_width(), 28.0);
-        let (select, response, color) =
-            theme::framed(&mut row, size, true, theme::ACCENT, "Process output");
+        let (select, response, color) = theme::framed(
+            &mut row,
+            size,
+            true,
+            theme::colors().accent,
+            "Process output",
+        );
         let label = shown.map_or("Model server / all commands", |process| &process.label);
         let galley = theme::single_line(row.painter(), label, 16.0, color, select.width() - 34.0);
         let top = select.center().y - galley.size().y / 2.0;
@@ -403,7 +426,7 @@ fn heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, open: &mut bool) {
         egui::Align2::RIGHT_CENTER,
         count,
         theme::font(19.0),
-        theme::MUTED,
+        theme::colors().muted,
     );
     let toggle = ui.push_id(title, |ui| {
         theme::bare_icon_button(ui, icon, center, true, hint).clicked()
@@ -419,9 +442,15 @@ fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.add_space(theme::GAP);
     let (head, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), DECISION_HEIGHT), Sense::hover());
-    let galley = theme::single_line(ui.painter(), title, 16.0, theme::LABEL, head.width());
+    let galley = theme::single_line(
+        ui.painter(),
+        title,
+        16.0,
+        theme::colors().label,
+        head.width(),
+    );
     let at = head.left_center() - vec2(0.0, galley.size().y / 2.0);
-    ui.painter().galley(at, galley, theme::LABEL);
+    ui.painter().galley(at, galley, theme::colors().label);
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(head)
@@ -435,9 +464,9 @@ fn activity_row(ui: &mut Ui, entry: &Activity, open: bool) -> bool {
     let width = ui.available_width();
     let expandable = !entry.detail.is_empty();
     let color = match entry.level {
-        Level::Normal => theme::DETAIL,
-        Level::Warning => theme::WARNING,
-        Level::Error => theme::ERROR,
+        Level::Normal => theme::colors().detail,
+        Level::Warning => theme::colors().warning,
+        Level::Error => theme::colors().error,
     };
     let font = theme::font(16.0);
     // The text starts after the glyph and leaves room for the time only when there is one.
@@ -467,14 +496,14 @@ fn activity_row(ui: &mut Ui, entry: &Activity, open: bool) -> bool {
     let top = row.top() + 11.0;
     let painter = ui.painter();
     if response.hovered() && expandable || open {
-        painter.rect_filled(row, 0.0, theme::HOVER);
+        painter.rect_filled(row, 0.0, theme::colors().hover);
     }
     painter.text(
         pos2(row.left() + 4.0, top),
         egui::Align2::LEFT_TOP,
         entry.glyph,
         font.clone(),
-        theme::MUTED,
+        theme::colors().muted,
     );
     painter.galley(pos2(row.left() + 29.0, top), galley, color);
     painter.text(
@@ -482,12 +511,12 @@ fn activity_row(ui: &mut Ui, entry: &Activity, open: bool) -> bool {
         egui::Align2::RIGHT_TOP,
         &entry.time,
         font,
-        theme::DIM,
+        theme::colors().dim,
     );
     if open {
         let format = TextFormat {
             line_height: Some(22.0),
-            ..TextFormat::simple(theme::font(16.0), theme::DETAIL)
+            ..TextFormat::simple(theme::font(16.0), theme::colors().detail)
         };
         let job = LayoutJob::single_section(entry.detail.clone(), format);
         let area = egui::ScrollArea::vertical()
@@ -496,9 +525,9 @@ fn activity_row(ui: &mut Ui, entry: &Activity, open: bool) -> bool {
         block(ui, "detail", area, job, true);
         ui.add_space(10.0);
         let (line, _) = ui.allocate_exact_size(vec2(width, theme::LINE), Sense::hover());
-        ui.painter().rect_filled(line, 0.0, theme::RULE);
+        ui.painter().rect_filled(line, 0.0, theme::colors().rule);
     } else {
-        theme::rule(ui, row, row.bottom() - theme::LINE, theme::RULE);
+        theme::rule(ui, row, row.bottom() - theme::LINE, theme::colors().rule);
     }
     response.clicked()
 }
@@ -520,7 +549,7 @@ fn kind(change: &Change) -> &'static str {
 fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> (Option<Decision>, bool) {
     ui.add_space(10.0);
     let text = format!("{}  ·  {}", change.path, kind(change));
-    let color = theme::BODY;
+    let color = theme::colors().body;
     let width = ui.available_width();
     let galley = ui.painter().layout(
         text,
@@ -542,7 +571,7 @@ fn change_row(ui: &mut Ui, change: &Change, idle: bool) -> (Option<Decision>, bo
         .on_hover_text("Open the difference");
     if response.hovered() {
         ui.painter()
-            .rect_filled(row.expand2(vec2(4.0, 4.0)), 0.0, theme::HOVER);
+            .rect_filled(row.expand2(vec2(4.0, 4.0)), 0.0, theme::colors().hover);
     }
     let mut top = row.center().y - galley.size().y / 2.0;
     if stacked {
@@ -564,7 +593,7 @@ fn decisions(ui: &mut Ui, change: &Change, idle: bool, height: f32) -> Option<De
     if button("Revert")
         .size(DECISION_TEXT)
         .height(height)
-        .fill(theme::ACCENT)
+        .fill(theme::colors().accent)
         .enabled(idle && change.status != "conflict")
         .clicked(ui)
     {
@@ -573,7 +602,7 @@ fn decisions(ui: &mut Ui, change: &Change, idle: bool, height: f32) -> Option<De
     if button("Approve")
         .size(DECISION_TEXT)
         .height(height)
-        .fill(theme::ACCEPT)
+        .fill(theme::colors().accept)
         .enabled(idle)
         .clicked(ui)
     {
@@ -585,7 +614,7 @@ fn decisions(ui: &mut Ui, change: &Change, idle: bool, height: f32) -> Option<De
 /// Opens the difference over the whole window, like clicking the file.
 fn review_link(ui: &mut Ui) -> bool {
     let text = "> Open diff";
-    ui.add(egui::Label::new(pixel(text, 16.0).color(theme::MUTED)).sense(Sense::click()))
+    ui.add(egui::Label::new(pixel(text, 16.0).color(theme::colors().muted)).sense(Sense::click()))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
@@ -595,10 +624,10 @@ fn diff(text: &str) -> LayoutJob {
     let mut job = LayoutJob::default();
     for line in text.split_inclusive('\n') {
         let color = match line.as_bytes() {
-            [b'+', b'+', b'+', ..] | [b'-', b'-', b'-', ..] => theme::NOTICE,
-            [b'+', ..] => theme::GOOD,
-            [b'-', ..] => theme::ERROR,
-            _ => theme::DETAIL,
+            [b'+', b'+', b'+', ..] | [b'-', b'-', b'-', ..] => theme::colors().notice,
+            [b'+', ..] => theme::colors().good,
+            [b'-', ..] => theme::colors().error,
+            _ => theme::colors().detail,
         };
         let format = TextFormat {
             line_height: Some(22.0),
@@ -612,8 +641,8 @@ fn diff(text: &str) -> LayoutJob {
 /// Selectable code-like text on the dark background, scrolled within `area`.
 fn block(ui: &mut Ui, salt: &str, area: egui::ScrollArea, job: LayoutJob, wrap: bool) {
     egui::Frame::new()
-        .fill(theme::DIFF)
-        .stroke(Stroke::new(theme::LINE, theme::SLATE))
+        .fill(theme::colors().diff)
+        .stroke(Stroke::new(theme::LINE, theme::colors().slate))
         .inner_margin(10)
         .show(ui, |ui| {
             theme::scroll(ui, salt, area, |ui| {

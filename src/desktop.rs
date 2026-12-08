@@ -303,23 +303,37 @@ struct Workspace {
 
 pub fn run(project: Option<PathBuf>) -> Result<(), String> {
     nwg::init().map_err(|error| error.to_string())?;
-    let options = eframe::NativeOptions {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/siecode-icon.png"))
+        .map_err(|error| error.to_string())?;
+    let options = |renderer| eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SIECode")
             .with_decorations(false)
-            .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!("../assets/siecode-icon.png"))
-                    .map_err(|error| error.to_string())?,
-            )
+            .with_icon(icon.clone())
             .with_inner_size([1250.0, 800.0])
             .with_min_inner_size([750.0, 530.0]),
+        renderer,
         ..Default::default()
     };
+    // Direct3D 12 through wgpu draws a frame with a fraction of the processor time OpenGL
+    // takes on some drivers. A machine where it cannot start gets OpenGL, as does anyone
+    // who sets SIECODE_RENDERER=glow.
+    if std::env::var("SIECODE_RENDERER").as_deref() != Ok("glow")
+        && open_window(options(eframe::Renderer::Wgpu), project.clone()).is_ok()
+    {
+        return Ok(());
+    }
+    open_window(options(eframe::Renderer::Glow), project)
+}
+
+fn open_window(options: eframe::NativeOptions, project: Option<PathBuf>) -> Result<(), String> {
     eframe::run_native(
         "SIECode",
         options,
-        Box::new(|cc| {
-            theme::install(&cc.egui_ctx);
+        Box::new(move |cc| {
+            let settings = crate::model_settings::ModelSettings::load();
+            let chosen = settings.as_ref().map(|settings| settings.theme.as_str());
+            theme::install(&cc.egui_ctx, theme::Theme::from_key(chosen.unwrap_or("")));
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut workspace = Workspace::default();
             workspace.composer_height = composer::HEIGHT;
@@ -328,7 +342,7 @@ pub fn run(project: Option<PathBuf>) -> Result<(), String> {
                 .ok()
                 .and_then(|value| value.parse::<f32>().ok())
                 .filter(|value| (0.75..=2.5).contains(value));
-            match crate::model_settings::ModelSettings::load() {
+            match settings {
                 Ok(settings) => workspace.preferences.model = settings,
                 Err(error) => workspace.fail(error),
             }
@@ -355,7 +369,7 @@ impl eframe::App for Workspace {
         let screen = ctx.screen_rect();
         let (sidebar, inspector) = self.panel_widths(screen.width());
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BASE))
+            .frame(egui::Frame::new().fill(theme::colors().base))
             .show(ctx, |ui| {
                 titlebar::handle(ui, screen);
                 let window = screen;
@@ -1325,8 +1339,8 @@ impl Workspace {
         let modal = egui::Modal::new(egui::Id::new("confirm-revert"))
             .frame(
                 egui::Frame::new()
-                    .fill(theme::CARD)
-                    .stroke(egui::Stroke::new(theme::LINE, theme::TEXT))
+                    .fill(theme::colors().card)
+                    .stroke(egui::Stroke::new(theme::LINE, theme::colors().text))
                     .inner_margin(18),
             )
             .show(ctx, |ui| {
@@ -1343,13 +1357,16 @@ impl Workspace {
                         .auto_shrink([false, true]),
                     |ui| {
                         for path in &paths {
-                            ui.label(theme::pixel(path, 19.0).color(theme::NOTICE));
+                            ui.label(theme::pixel(path, 19.0).color(theme::colors().notice));
                         }
                     },
                 );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if theme::button("Revert").fill(theme::ACCENT).clicked(ui) {
+                    if theme::button("Revert")
+                        .fill(theme::colors().accent)
+                        .clicked(ui)
+                    {
                         choice = Some(true);
                     }
                     if theme::button("Cancel").clicked(ui) {
@@ -1414,6 +1431,18 @@ impl Workspace {
                 }
             }
             Some(Action::ExportDebug) => self.export_debug(ctx),
+            Some(Action::Theme(chosen)) => {
+                theme::apply(ctx, chosen);
+                self.preferences.model.theme = chosen.key().into();
+                // Only the theme is kept; other unsaved edits wait for Save settings.
+                let saved = crate::model_settings::ModelSettings::load().and_then(|mut saved| {
+                    saved.theme = chosen.key().into();
+                    saved.save()
+                });
+                if let Err(error) = saved {
+                    self.fail(error);
+                }
+            }
             Some(Action::Terminal) => {
                 if let Some(project) = &self.project {
                     let session = if self.chat.session.trim().is_empty() {
@@ -1480,12 +1509,12 @@ impl Workspace {
             .interactable(false)
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(theme::HOVER)
-                    .stroke(egui::Stroke::new(theme::LINE, theme::EDGE))
+                    .fill(theme::colors().hover)
+                    .stroke(egui::Stroke::new(theme::LINE, theme::colors().edge))
                     .inner_margin(egui::Margin::symmetric(16, 11))
                     .show(ui, |ui| {
                         ui.set_max_width(440.0);
-                        let text = theme::pixel(text, 19.0).color(theme::TEXT);
+                        let text = theme::pixel(text, 19.0).color(theme::colors().text);
                         ui.add(egui::Label::new(text).wrap());
                     });
             });
@@ -1621,7 +1650,7 @@ fn panel_edge(ui: &mut egui::Ui, screen: Rect, x: f32, id: &str) -> Option<Optio
         let gap = titlebar::SPACE + theme::DIVIDER;
         let top = pos2(x, screen.top() + theme::DIVIDER);
         let line = Rect::from_min_max(top, pos2(x + theme::LINE, screen.bottom() - gap));
-        ui.painter().rect_filled(line, 0.0, theme::EDGE);
+        ui.painter().rect_filled(line, 0.0, theme::colors().edge);
     }
     if response.double_clicked() {
         return Some(None);

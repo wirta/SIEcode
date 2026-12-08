@@ -28,8 +28,8 @@ impl Workspace {
 
     pub(super) fn composer(&mut self, ui: &mut Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
-        theme::rule(ui, rect, rect.top(), theme::EDGE);
-        theme::rule(ui, rect, rect.bottom() - theme::LINE, theme::EDGE);
+        theme::rule(ui, rect, rect.top(), theme::colors().edge);
+        theme::rule(ui, rect, rect.bottom() - theme::LINE, theme::colors().edge);
         self.grip(ui, rect);
         let inner = Rect::from_min_size(
             rect.min + vec2(0.0, theme::LINE),
@@ -70,7 +70,7 @@ impl Workspace {
             && button("IMAGE")
                 .icon(Icon::Plus)
                 .compact(rect.width() < 390.0)
-                .fill(theme::ACCENT)
+                .fill(theme::colors().accent)
                 .enabled(self.project.is_some() && !running)
                 .show(&mut actions)
                 .on_hover_text("Attach an image")
@@ -107,7 +107,7 @@ impl Workspace {
             let height = self.composer_height - response.drag_delta().y;
             self.composer_height = height.clamp(HEIGHT, 260.0);
         }
-        let stroke = Stroke::new(theme::LINE, theme::EDGE);
+        let stroke = Stroke::new(theme::LINE, theme::colors().edge);
         let corner = grip.right_bottom() - vec2(2.0, 4.0);
         for size in [8.0, 18.0] {
             let ends = [corner - vec2(size, 0.0), corner - vec2(0.0, size)];
@@ -151,24 +151,25 @@ impl Workspace {
                     .desired_width(width)
                     .desired_rows(1)
                     .layouter(&mut |ui, text, width| {
-                        layout(ui, text, 0.0, theme::TEXT, width, usize::MAX)
+                        layout(ui, text, 0.0, theme::colors().text, width, usize::MAX)
                     })
                     .show(ui);
                 if self.prompt.is_empty() {
                     let hint = "Ask SIECode to implement, investigate, or refactor...";
-                    let galley = layout(ui, hint, 18.0, theme::HINT, width, 1);
-                    ui.painter().galley(output.galley_pos, galley, theme::HINT);
+                    let galley = layout(ui, hint, 18.0, theme::colors().hint, width, 1);
+                    ui.painter()
+                        .galley(output.galley_pos, galley, theme::colors().hint);
                 }
                 self.block_cursor(ui, &output);
                 (submit, output.galley_pos.y)
             },
         );
-        let sign = layout(ui, ">", 0.0, theme::TEXT, 20.0, 1);
+        let sign = layout(ui, ">", 0.0, theme::colors().text, 20.0, 1);
         let beside = Rect::from_min_max(pos2(rect.left() - 30.0, rect.top()), rect.left_bottom());
         ui.painter().with_clip_rect(beside).galley(
             pos2(rect.left() - 22.0, top),
             sign,
-            theme::TEXT,
+            theme::colors().text,
         );
         submit
     }
@@ -184,7 +185,7 @@ impl Workspace {
         if focused {
             let phase = ui.input(|input| input.time) % (2.0 * HALF);
             let wait = Duration::from_secs_f64(HALF - phase % HALF);
-            ui.ctx().request_repaint_after(wait);
+            theme::animate(ui.ctx(), wait);
             if phase >= HALF {
                 return;
             }
@@ -192,7 +193,7 @@ impl Workspace {
         let place = output.galley.pos_from_cursor(&cursor);
         let at = output.galley_pos + vec2(place.left(), place.center().y - 12.0);
         let block = Rect::from_min_size(at, vec2(8.0, 18.0));
-        ui.painter().rect_filled(block, 0.0, theme::TEXT);
+        ui.painter().rect_filled(block, 0.0, theme::colors().text);
         if let Some(next) = self.prompt.chars().nth(cursor.ccursor.index)
             && !next.is_control()
         {
@@ -201,7 +202,7 @@ impl Workspace {
                 Align2::LEFT_CENTER,
                 next,
                 theme::font(24.0),
-                theme::BASE,
+                theme::colors().base,
             );
         }
     }

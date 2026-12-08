@@ -12,36 +12,198 @@ use eframe::egui::{
     vec2,
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-pub const BASE: Color32 = Color32::from_rgb(26, 16, 12);
-pub const TEXT: Color32 = Color32::from_rgb(255, 218, 198);
-pub const EDGE: Color32 = Color32::from_rgb(106, 75, 57);
-pub const MUTED: Color32 = Color32::from_rgb(138, 101, 80);
-pub const HINT: Color32 = Color32::from_rgb(116, 81, 63);
-pub const PRIMARY: Color32 = Color32::from_rgb(92, 65, 49);
-/// Choices and file actions, beside the brown main actions.
-pub const ACCENT: Color32 = Color32::from_rgb(82, 35, 0);
-/// The dark fill of an approving action.
-pub const ACCEPT: Color32 = Color32::from_rgb(26, 25, 22);
-pub const HOVER: Color32 = Color32::from_rgb(50, 33, 23);
-pub const CARD: Color32 = Color32::from_rgb(33, 21, 15);
-pub const USER: Color32 = Color32::from_rgb(40, 27, 20);
-pub const CODE: Color32 = Color32::from_rgb(29, 18, 13);
+/// Every colour of the window. Each theme fills all of them.
+pub struct Palette {
+    pub base: Color32,
+    pub text: Color32,
+    pub edge: Color32,
+    pub muted: Color32,
+    pub hint: Color32,
+    pub primary: Color32,
+    /// Choices and file actions, beside the main actions.
+    pub accent: Color32,
+    /// The dark fill of an approving action.
+    pub accept: Color32,
+    pub hover: Color32,
+    pub card: Color32,
+    pub user: Color32,
+    pub code: Color32,
+    pub body: Color32,
+    pub label: Color32,
+    pub notice: Color32,
+    pub detail: Color32,
+    pub dim: Color32,
+    pub rule: Color32,
+    pub slate: Color32,
+    pub diff: Color32,
+    pub good: Color32,
+    pub busy: Color32,
+    pub bad: Color32,
+    pub error: Color32,
+    pub warning: Color32,
+    /// Keywords in code blocks; strings take `good`.
+    pub keyword: Color32,
+    /// The logo and the mascot.
+    pub mascot: Color32,
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Theme {
+    /// Warm browns with peach text, the original look.
+    #[default]
+    Ember,
+    /// Deep forest greens with parchment text and gold lines.
+    Forest,
+}
+
+impl Theme {
+    pub const ALL: [Self; 2] = [Self::Ember, Self::Forest];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ember => "Ember",
+            Self::Forest => "Forest Green",
+        }
+    }
+
+    /// How the theme is saved in the settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Ember => "ember",
+            Self::Forest => "forest",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|theme| theme.key() == key)
+            .unwrap_or_default()
+    }
+
+    pub fn palette(self) -> &'static Palette {
+        match self {
+            Self::Ember => &EMBER,
+            Self::Forest => &FOREST,
+        }
+    }
+}
+
+static EMBER: Palette = Palette {
+    base: rgb(26, 16, 12),
+    text: rgb(255, 218, 198),
+    edge: rgb(106, 75, 57),
+    muted: rgb(138, 101, 80),
+    hint: rgb(116, 81, 63),
+    primary: rgb(92, 65, 49),
+    accent: rgb(82, 35, 0),
+    accept: rgb(26, 25, 22),
+    hover: rgb(50, 33, 23),
+    card: rgb(33, 21, 15),
+    user: rgb(40, 27, 20),
+    code: rgb(29, 18, 13),
+    body: rgb(240, 223, 215),
+    label: rgb(184, 158, 143),
+    notice: rgb(163, 134, 117),
+    detail: rgb(200, 178, 165),
+    dim: rgb(138, 111, 96),
+    rule: rgb(56, 37, 28),
+    slate: rgb(64, 45, 35),
+    diff: rgb(20, 13, 10),
+    good: rgb(187, 216, 173),
+    busy: rgb(240, 169, 106),
+    bad: rgb(179, 90, 65),
+    error: rgb(227, 155, 155),
+    warning: rgb(232, 201, 152),
+    keyword: rgb(197, 165, 232),
+    mascot: rgb(255, 219, 200),
+};
+
+/// After the Waris site: near-black green ground, parchment text, gold lines and labels,
+/// and its two button greens.
+static FOREST: Palette = Palette {
+    base: rgb(7, 16, 15),
+    text: rgb(232, 218, 190),
+    edge: rgb(96, 98, 78),
+    muted: rgb(138, 140, 124),
+    hint: rgb(102, 110, 98),
+    primary: rgb(37, 79, 60),
+    accent: rgb(84, 68, 36),
+    accept: rgb(14, 24, 21),
+    hover: rgb(25, 41, 34),
+    card: rgb(16, 27, 24),
+    user: rgb(20, 31, 28),
+    code: rgb(11, 21, 19),
+    body: rgb(232, 224, 209),
+    label: rgb(201, 177, 138),
+    notice: rgb(170, 168, 153),
+    detail: rgb(200, 199, 191),
+    dim: rgb(140, 140, 128),
+    rule: rgb(46, 50, 41),
+    slate: rgb(58, 62, 50),
+    diff: rgb(5, 10, 9),
+    good: rgb(176, 205, 180),
+    busy: rgb(224, 186, 120),
+    bad: rgb(178, 92, 72),
+    error: rgb(227, 155, 155),
+    warning: rgb(232, 201, 152),
+    keyword: rgb(201, 177, 138),
+    mascot: rgb(215, 197, 169),
+};
+
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+pub fn current() -> Theme {
+    Theme::ALL[usize::from(CURRENT.load(Ordering::Relaxed)) % Theme::ALL.len()]
+}
+
+pub fn colors() -> &'static Palette {
+    current().palette()
+}
+
+/// Switch the whole window to `theme`; the next frame draws with it.
+pub fn apply(ctx: &egui::Context, theme: Theme) {
+    let index = Theme::ALL
+        .iter()
+        .position(|each| *each == theme)
+        .unwrap_or(0);
+    CURRENT.store(index as u8, Ordering::Relaxed);
+    ctx.set_visuals(visuals());
+    ctx.request_repaint();
+}
+
+/// The logo in the theme's colour, as an image egui loads once per theme.
+pub fn logo() -> egui::ImageSource<'static> {
+    static LOGOS: std::sync::LazyLock<Vec<Vec<u8>>> = std::sync::LazyLock::new(|| {
+        let svg = include_str!("../../assets/siecode-logo.svg");
+        Theme::ALL
+            .iter()
+            .map(|theme| {
+                let [r, g, b, _] = theme.palette().mascot.to_array();
+                svg.replace("#FFDBC8", &format!("#{r:02X}{g:02X}{b:02X}"))
+                    .into_bytes()
+            })
+            .collect()
+    });
+    let theme = current();
+    let index = Theme::ALL
+        .iter()
+        .position(|each| *each == theme)
+        .unwrap_or(0);
+    egui::ImageSource::Bytes {
+        uri: format!("bytes://siecode-logo-{}.svg", theme.key()).into(),
+        bytes: egui::load::Bytes::Static(&LOGOS[index]),
+    }
+}
+
 /// The room that a scroll bar takes beside the content.
 pub const SCROLL_WIDTH: i8 = 6;
-pub const BODY: Color32 = Color32::from_rgb(240, 223, 215);
-pub const LABEL: Color32 = Color32::from_rgb(184, 158, 143);
-pub const NOTICE: Color32 = Color32::from_rgb(163, 134, 117);
-pub const DETAIL: Color32 = Color32::from_rgb(200, 178, 165);
-pub const DIM: Color32 = Color32::from_rgb(138, 111, 96);
-pub const RULE: Color32 = Color32::from_rgb(56, 37, 28);
-pub const SLATE: Color32 = Color32::from_rgb(64, 45, 35);
-pub const DIFF: Color32 = Color32::from_rgb(20, 13, 10);
-pub const GOOD: Color32 = Color32::from_rgb(187, 216, 173);
-pub const BUSY: Color32 = Color32::from_rgb(240, 169, 106);
-pub const BAD: Color32 = Color32::from_rgb(179, 90, 65);
-pub const ERROR: Color32 = Color32::from_rgb(227, 155, 155);
-pub const WARNING: Color32 = Color32::from_rgb(232, 201, 152);
 
 pub const LINE: f32 = 2.0;
 pub const GAP: f32 = 12.0;
@@ -54,18 +216,24 @@ pub const BOX: f32 = 32.0;
 /// The distance of the panel dividers from the panel's top.
 pub const DIVIDER: f32 = 22.5;
 
-pub fn install(ctx: &egui::Context) {
+pub fn install(ctx: &egui::Context, theme: Theme) {
+    apply(ctx, theme);
+    install_fonts(ctx);
+}
+
+/// egui's own colours for the widgets it draws, from the current theme.
+fn visuals() -> egui::Visuals {
     let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = BASE;
-    visuals.window_fill = CARD;
-    visuals.window_stroke = Stroke::new(LINE, TEXT);
+    visuals.panel_fill = colors().base;
+    visuals.window_fill = colors().card;
+    visuals.window_stroke = Stroke::new(LINE, colors().text);
     visuals.window_corner_radius = CornerRadius::ZERO;
     visuals.menu_corner_radius = CornerRadius::ZERO;
-    visuals.extreme_bg_color = BASE;
-    visuals.override_text_color = Some(TEXT);
-    visuals.selection.bg_fill = PRIMARY;
+    visuals.extreme_bg_color = colors().base;
+    visuals.override_text_color = Some(colors().text);
+    visuals.selection.bg_fill = colors().primary;
     // The composer paints the prototype's block cursor itself.
-    visuals.text_cursor.stroke = Stroke::new(LINE, TEXT);
+    visuals.text_cursor.stroke = Stroke::new(LINE, colors().text);
     for widget in [
         &mut visuals.widgets.noninteractive,
         &mut visuals.widgets.inactive,
@@ -74,15 +242,18 @@ pub fn install(ctx: &egui::Context) {
         &mut visuals.widgets.open,
     ] {
         widget.corner_radius = CornerRadius::ZERO;
-        widget.bg_fill = CARD;
-        widget.weak_bg_fill = CARD;
-        widget.bg_stroke = Stroke::new(LINE, EDGE);
-        widget.fg_stroke = Stroke::new(1.5_f32, TEXT);
+        widget.bg_fill = colors().card;
+        widget.weak_bg_fill = colors().card;
+        widget.bg_stroke = Stroke::new(LINE, colors().edge);
+        widget.fg_stroke = Stroke::new(1.5_f32, colors().text);
         widget.expansion = 0.0;
     }
-    visuals.widgets.hovered.weak_bg_fill = HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(LINE, TEXT);
-    ctx.set_visuals(visuals);
+    visuals.widgets.hovered.weak_bg_fill = colors().hover;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(LINE, colors().text);
+    visuals
+}
+
+fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "VT323".into(),
@@ -339,7 +510,7 @@ fn scroll_output<R>(
         &mut widgets.hovered,
         &mut widgets.active,
     ] {
-        widget.bg_fill = EDGE;
+        widget.bg_fill = colors().edge;
     }
     let content = style.clone();
     let touch = ui.input(|input| input.any_touches());
@@ -368,6 +539,19 @@ fn scroll_output<R>(
         ui.ctx().request_repaint();
     }
     output
+}
+
+/// Ask for the next frame of an animation after `wait`. egui wakes one predicted frame
+/// early, which would double the frame rate of an animation, so that much is added back.
+/// A minimized window does not animate; restoring it draws it again.
+pub fn animate(ctx: &egui::Context, wait: std::time::Duration) {
+    let (minimized, early) = ctx.input(|input| {
+        let minimized = input.viewport().minimized == Some(true);
+        (minimized, input.predicted_dt)
+    });
+    if !minimized {
+        ctx.request_repaint_after(wait + std::time::Duration::from_secs_f32(early.max(0.0)));
+    }
 }
 
 pub fn column() -> egui::Layout {
@@ -402,16 +586,16 @@ fn frame(ui: &Ui, rect: Rect, response: &Response, enabled: bool, fill: Color32)
     let fade = if enabled { 1.0 } else { 0.38 };
     let hovered = response.hovered() && enabled;
     let fill = match fill {
-        Color32::TRANSPARENT if hovered => HOVER,
-        _ if hovered => fill.lerp_to_gamma(TEXT, 0.12),
+        Color32::TRANSPARENT if hovered => colors().hover,
+        _ if hovered => fill.lerp_to_gamma(colors().text, 0.12),
         _ => fill.gamma_multiply(fade),
     };
-    let color = TEXT.gamma_multiply(fade);
+    let color = colors().text.gamma_multiply(fade);
     let stroke = Stroke::new(LINE, color);
     ui.painter()
         .rect(rect, 0.0, fill, stroke, StrokeKind::Inside);
     if response.has_focus() {
-        let outline = Stroke::new(1.0_f32, TEXT);
+        let outline = Stroke::new(1.0_f32, colors().text);
         ui.painter()
             .rect_stroke(rect.expand(3.0), 0.0, outline, StrokeKind::Inside);
     }
@@ -522,8 +706,8 @@ pub fn full_view(
     let modal = egui::Modal::new(egui::Id::new(id))
         .frame(
             egui::Frame::new()
-                .fill(CARD)
-                .stroke(Stroke::new(LINE, TEXT))
+                .fill(colors().card)
+                .stroke(Stroke::new(LINE, colors().text))
                 .inner_margin(18),
         )
         .show(ctx, |ui| {
@@ -541,10 +725,16 @@ pub fn full_view(
 
 /// The title of a full view, in what is left of its header row.
 pub fn view_title(ui: &Ui, text: &str) {
-    let galley = single_line(ui.painter(), text, 19.0, BODY, ui.available_width());
+    let galley = single_line(
+        ui.painter(),
+        text,
+        19.0,
+        colors().body,
+        ui.available_width(),
+    );
     let rect = ui.max_rect();
     let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, BODY);
+    ui.painter().galley(at, galley, colors().body);
 }
 
 /// An icon button without a border, in the same box as the framed ones.
@@ -559,9 +749,11 @@ pub fn bare_icon_button(
     let rect = Rect::from_center_size(center, Vec2::splat(BOX));
     let response = ui.interact(rect, ui.id().with(hint), sense(enabled));
     if response.hovered() && enabled || response.has_focus() {
-        ui.painter().rect_filled(rect, 0.0, HOVER);
+        ui.painter().rect_filled(rect, 0.0, colors().hover);
     }
-    let color = TEXT.gamma_multiply(if enabled { 1.0 } else { 0.38 });
+    let color = colors()
+        .text
+        .gamma_multiply(if enabled { 1.0 } else { 0.38 });
     icon(ui.painter(), kind, center, color);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, hint));
     response.on_hover_text(hint)
@@ -569,7 +761,13 @@ pub fn bare_icon_button(
 
 /// The title of a side panel section: conversations, changes or activity.
 pub fn heading(ui: &Ui, rect: Rect, title: &str) -> Rect {
-    text_at(ui.painter(), rect.left_center(), title, HEADING, TEXT)
+    text_at(
+        ui.painter(),
+        rect.left_center(),
+        title,
+        HEADING,
+        colors().text,
+    )
 }
 
 pub struct Button<'a> {
@@ -661,7 +859,7 @@ impl Button<'_> {
 
 pub fn text_width(painter: &Painter, text: &str, size: f32) -> f32 {
     painter
-        .layout_no_wrap(text.into(), font(size), TEXT)
+        .layout_no_wrap(text.into(), font(size), colors().text)
         .size()
         .x
 }
@@ -684,7 +882,7 @@ pub fn framed(
 /// The short vertical rule beside the headings.
 pub fn short_rule(ui: &Ui, left: f32, top: f32) {
     let rect = Rect::from_min_size(pos2(left, top + DIVIDER), vec2(LINE, 30.0));
-    ui.painter().rect_filled(rect, 0.0, EDGE);
+    ui.painter().rect_filled(rect, 0.0, colors().edge);
 }
 
 pub fn rule(ui: &Ui, rect: Rect, top: f32, color: Color32) {
@@ -696,17 +894,17 @@ pub fn rule(ui: &Ui, rect: Rect, top: f32, color: Color32) {
 pub fn option(ui: &mut Ui, text: &str, active: bool) -> bool {
     let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let fill = if active {
-        PRIMARY
+        colors().primary
     } else if response.hovered() || response.has_focus() {
-        HOVER
+        colors().hover
     } else {
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(row, 0.0, fill);
-    let galley = single_line(ui.painter(), text, 20.0, TEXT, row.width() - 12.0);
+    let galley = single_line(ui.painter(), text, 20.0, colors().text, row.width() - 12.0);
     let top = row.center().y - galley.size().y / 2.0;
     ui.painter()
-        .galley(pos2(row.left() + 6.0, top), galley, TEXT);
+        .galley(pos2(row.left() + 6.0, top), galley, colors().text);
     let kind = WidgetType::SelectableLabel;
     response.widget_info(|| WidgetInfo::selected(kind, true, active, text));
     response.clicked()
@@ -727,7 +925,7 @@ pub fn chevron(ui: &Ui, rect: Rect, color: Color32) {
 #[cfg(test)]
 pub fn drag_selects(touch_screen: bool, add: &mut dyn FnMut(&mut Ui)) -> bool {
     let ctx = egui::Context::default();
-    install(&ctx);
+    install(&ctx, Theme::Ember);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
     let mut frame = |events: Vec<egui::Event>| {
         let input = egui::RawInput {

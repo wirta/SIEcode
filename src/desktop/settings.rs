@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 enum Page {
     #[default]
     General,
+    Appearance,
     Model,
     Claude,
     Codex,
@@ -77,6 +78,8 @@ pub(super) enum Action {
     SignIn(Client),
     /// Save the open conversation and its logs for analysing a problem.
     ExportDebug,
+    /// Switch to a colour theme and keep it.
+    Theme(theme::Theme),
 }
 
 /// What the buttons may do right now.
@@ -108,9 +111,9 @@ impl Settings {
             .constrain(false)
             .show(ctx, |ui| {
                 ui.allocate_rect(rect, Sense::click());
-                let stroke = Stroke::new(theme::LINE, theme::TEXT);
+                let stroke = Stroke::new(theme::LINE, theme::colors().text);
                 ui.painter()
-                    .rect(rect, 0.0, theme::CARD, stroke, StrokeKind::Inside);
+                    .rect(rect, 0.0, theme::colors().card, stroke, StrokeKind::Inside);
                 let inner = rect.shrink(theme::LINE);
                 let nav = Rect::from_min_size(inner.min, vec2(148.0, inner.height()));
                 self.navigation(ui, nav);
@@ -129,6 +132,7 @@ impl Settings {
                         ui.add_space(24.0);
                         action = match self.page {
                             Page::General => self.general(ui, available),
+                            Page::Appearance => appearance(ui),
                             Page::Model => self.model(ui, available),
                             Page::Claude => self.client(ui, Client::Claude),
                             Page::Codex => self.client(ui, Client::Codex),
@@ -155,11 +159,12 @@ impl Settings {
 
     fn navigation(&mut self, ui: &mut Ui, rect: Rect) {
         let line = Rect::from_min_size(rect.right_top(), vec2(theme::LINE, rect.height()));
-        ui.painter().rect_filled(line, 0.0, theme::EDGE);
+        ui.painter().rect_filled(line, 0.0, theme::colors().edge);
         let mut ui = theme::area(ui, rect.shrink(10.0), "settings-nav", theme::column());
         ui.spacing_mut().item_spacing.y = 0.0;
         for (page, label) in [
             (Page::General, "GENERAL"),
+            (Page::Appearance, "APPEARANCE"),
             (Page::Model, "LOCAL MODEL"),
             (Page::Claude, "CLAUDE CODE"),
             (Page::Codex, "CODEX"),
@@ -171,13 +176,22 @@ impl Settings {
             let size = vec2(ui.available_width(), 38.0);
             let (row, response) = ui.allocate_exact_size(size, Sense::click());
             if active {
-                let stroke = Stroke::new(theme::LINE, theme::TEXT);
-                ui.painter()
-                    .rect(row, 0.0, theme::PRIMARY, stroke, StrokeKind::Inside);
+                let stroke = Stroke::new(theme::LINE, theme::colors().text);
+                ui.painter().rect(
+                    row,
+                    0.0,
+                    theme::colors().primary,
+                    stroke,
+                    StrokeKind::Inside,
+                );
             } else if response.hovered() || response.has_focus() {
-                ui.painter().rect_filled(row, 0.0, theme::HOVER);
+                ui.painter().rect_filled(row, 0.0, theme::colors().hover);
             }
-            let color = if active { theme::TEXT } else { theme::MUTED };
+            let color = if active {
+                theme::colors().text
+            } else {
+                theme::colors().muted
+            };
             let at = row.left_center() + vec2(10.0, 0.0);
             theme::text_at(ui.painter(), at, label, 22.0, color);
             let kind = egui::WidgetType::SelectableLabel;
@@ -271,12 +285,14 @@ impl Settings {
         ui.horizontal_wrapped(|ui| {
             if program.is_none()
                 && button(&format!("Install {}", client.name()))
-                    .fill(theme::PRIMARY)
+                    .fill(theme::colors().primary)
                     .clicked(ui)
             {
                 action = Some(Action::Install(client));
             }
-            if program.is_some() && !signed_in && button("Sign in").fill(theme::PRIMARY).clicked(ui)
+            if program.is_some()
+                && !signed_in
+                && button("Sign in").fill(theme::colors().primary).clicked(ui)
             {
                 action = Some(Action::SignIn(client));
             }
@@ -411,7 +427,7 @@ impl Settings {
         let search = ready && !self.query.trim().is_empty();
         ui.horizontal_wrapped(|ui| {
             if button("Search memory")
-                .fill(theme::PRIMARY)
+                .fill(theme::colors().primary)
                 .enabled(search)
                 .clicked(ui)
             {
@@ -425,7 +441,7 @@ impl Settings {
             }
         });
         ui.add_space(8.0);
-        chat::output(ui, &self.archive, theme::DETAIL);
+        chat::output(ui, &self.archive, theme::colors().detail);
         action
     }
 
@@ -477,10 +493,59 @@ impl Settings {
     }
 }
 
+/// The themes, each with its own colours beside its name. Choosing one applies it at once.
+fn appearance(ui: &mut Ui) -> Option<Action> {
+    title(ui, "THEME");
+    let mut chosen = None;
+    let current = theme::current();
+    let colors = theme::colors();
+    for each in theme::Theme::ALL {
+        let active = each == current;
+        let size = vec2(ui.available_width(), 46.0);
+        let (row, response) = ui.allocate_exact_size(size, Sense::click());
+        if active {
+            let stroke = Stroke::new(theme::LINE, colors.text);
+            ui.painter()
+                .rect(row, 0.0, colors.primary, stroke, StrokeKind::Inside);
+        } else if response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(row, 0.0, colors.hover);
+        }
+        // A strip of the theme's own colours: ground, panel, actions and text.
+        let own = each.palette();
+        let swatches = [own.base, own.card, own.primary, own.accent, own.text];
+        let mut at = row.left_center() + vec2(12.0, -11.0);
+        for color in swatches {
+            let swatch = Rect::from_min_size(at, vec2(22.0, 22.0));
+            ui.painter().rect(
+                swatch,
+                0.0,
+                color,
+                Stroke::new(1.0_f32, colors.edge),
+                StrokeKind::Inside,
+            );
+            at.x += 22.0;
+        }
+        let color = if active { colors.text } else { colors.muted };
+        let name = row.left_center() + vec2(12.0 + 22.0 * 5.0 + 16.0, 0.0);
+        theme::text_at(ui.painter(), name, each.name(), 22.0, color);
+        let kind = egui::WidgetType::RadioButton;
+        response.widget_info(|| egui::WidgetInfo::selected(kind, true, active, each.name()));
+        if response.clicked() && !active {
+            chosen = Some(Action::Theme(each));
+        }
+        ui.add_space(6.0);
+    }
+    notice(
+        ui,
+        "The theme changes at once and is kept for the next start.",
+    );
+    chosen
+}
+
 fn save(ui: &mut Ui, available: &Available) -> Option<Action> {
     ui.add_space(11.0);
     button("Save settings")
-        .fill(theme::PRIMARY)
+        .fill(theme::colors().primary)
         .enabled(available.idle)
         .clicked(ui)
         .then_some(Action::Save)
@@ -493,7 +558,7 @@ fn title(ui: &mut Ui, text: &str) {
 
 fn notice(ui: &mut Ui, text: &str) {
     ui.add_space(5.0);
-    ui.add(egui::Label::new(pixel(text, 19.0).color(theme::NOTICE)).wrap());
+    ui.add(egui::Label::new(pixel(text, 19.0).color(theme::colors().notice)).wrap());
     ui.add_space(5.0);
 }
 
@@ -506,38 +571,39 @@ fn check(ui: &mut Ui, value: &mut bool, label: &str) {
     }
     let mark = Rect::from_center_size(row.left_center() + vec2(9.0, 0.0), vec2(18.0, 18.0));
     let edge = if response.hovered() || response.has_focus() {
-        theme::TEXT
+        theme::colors().text
     } else {
-        theme::EDGE
+        theme::colors().edge
     };
     ui.painter().rect(
         mark,
         0.0,
-        theme::CARD,
+        theme::colors().card,
         Stroke::new(theme::LINE, edge),
         StrokeKind::Inside,
     );
     if *value {
-        ui.painter().rect_filled(mark.shrink(5.0), 0.0, theme::TEXT);
+        ui.painter()
+            .rect_filled(mark.shrink(5.0), 0.0, theme::colors().text);
     }
     let at = row.left_center() + vec2(28.0, 0.0);
-    theme::text_at(ui.painter(), at, label, 19.0, theme::TEXT);
+    theme::text_at(ui.painter(), at, label, 19.0, theme::colors().text);
     let kind = egui::WidgetType::Checkbox;
     response.widget_info(|| egui::WidgetInfo::selected(kind, ui.is_enabled(), *value, label));
 }
 
 fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> egui::Response {
-    let name = ui.label(pixel(label, 19.0).color(theme::LABEL));
+    let name = ui.label(pixel(label, 19.0).color(theme::colors().label));
     ui.scope(|ui| {
         // TextEdit draws its frame with the general edge colours.
-        ui.visuals_mut().extreme_bg_color = theme::CARD;
-        ui.visuals_mut().selection.stroke = Stroke::new(theme::LINE, theme::TEXT);
+        ui.visuals_mut().extreme_bg_color = theme::colors().card;
+        ui.visuals_mut().selection.stroke = Stroke::new(theme::LINE, theme::colors().text);
         let response = ui.add(
             egui::TextEdit::singleline(value)
                 .font(theme::font(19.0))
                 .margin(egui::Margin::symmetric(7, 7))
                 .desired_width(f32::INFINITY)
-                .hint_text(pixel(hint, 19.0).color(theme::HINT)),
+                .hint_text(pixel(hint, 19.0).color(theme::colors().hint)),
         );
         ui.add_space(8.0);
         response

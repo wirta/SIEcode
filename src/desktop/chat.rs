@@ -101,11 +101,15 @@ fn thumbnail(ui: &mut Ui, picture: &Picture) -> bool {
         }
         None => {
             let at = rect.left_center() + vec2(10.0, 0.0);
-            theme::text_at(painter, at, "No image", 16.0, theme::DIM);
+            theme::text_at(painter, at, "No image", 16.0, theme::colors().dim);
         }
     }
     let hovered = response.hovered() || response.has_focus();
-    let color = if hovered { theme::TEXT } else { theme::EDGE };
+    let color = if hovered {
+        theme::colors().text
+    } else {
+        theme::colors().edge
+    };
     painter.rect_stroke(
         rect,
         0.0,
@@ -149,7 +153,7 @@ pub fn view(ctx: &egui::Context, viewed: &mut Option<Viewed>) {
                         rect.left_top() + vec2(0.0, 12.0),
                         text,
                         19.0,
-                        theme::DIM,
+                        theme::colors().dim,
                     );
                 }
             }
@@ -239,7 +243,7 @@ fn each_message(
         }
         let shown = ui.push_id(index, |ui| {
             if starts {
-                head(ui, agent, "/ AGENT", theme::TEXT);
+                head(ui, agent, "/ AGENT", theme::colors().text);
             }
             if let Some(path) = show(ui, message) {
                 *opened = Some(path);
@@ -253,7 +257,7 @@ fn each_message(
 fn ending(ui: &mut Ui, agent: &str, previous_agent: bool, live: &str, busy: Option<Busy<'_>>) {
     if !live.is_empty() {
         if !previous_agent {
-            head(ui, agent, "/ AGENT", theme::TEXT);
+            head(ui, agent, "/ AGENT", theme::colors().text);
         }
         markdown(ui, live);
     }
@@ -268,15 +272,15 @@ fn show(ui: &mut Ui, message: &mut Message) -> Option<PathBuf> {
     match &message.body {
         Body::User(text, pictures) => {
             ui.add_space(4.0);
-            head(ui, "YOU", &message.time, theme::TEXT);
+            head(ui, "YOU", &message.time, theme::colors().text);
             egui::Frame::new()
-                .fill(theme::USER)
-                .stroke(Stroke::new(theme::LINE, theme::EDGE))
+                .fill(theme::colors().user)
+                .stroke(Stroke::new(theme::LINE, theme::colors().edge))
                 .inner_margin(egui::Margin::symmetric(13, 11))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     let mut job = LayoutJob::default();
-                    job.append(text, 0.0, format(23.0, 29.9, theme::BODY));
+                    job.append(text, 0.0, format(23.0, 29.9, theme::colors().body));
                     ui.add(
                         egui::Label::new(job)
                             .wrap()
@@ -315,20 +319,20 @@ fn show(ui: &mut Ui, message: &mut Message) -> Option<PathBuf> {
         }
         Body::Note(text) => {
             egui::Frame::new()
-                .fill(theme::USER)
+                .fill(theme::colors().user)
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     let line = text.replace(['\r', '\n'], " ");
-                    let label = pixel(line, 16.0).color(theme::DETAIL);
+                    let label = pixel(line, 16.0).color(theme::colors().detail);
                     ui.add(egui::Label::new(label).truncate());
                 });
             ui.add_space(14.0);
         }
         Body::Error(text) => {
-            head(ui, "SIECODE", "/ ERROR", theme::ERROR);
+            head(ui, "SIECODE", "/ ERROR", theme::colors().error);
             let mut job = LayoutJob::default();
-            job.append(text, 0.0, format(23.0, 29.9, theme::BODY));
+            job.append(text, 0.0, format(23.0, 29.9, theme::colors().body));
             ui.add(
                 egui::Label::new(job)
                     .wrap()
@@ -347,7 +351,7 @@ fn head(ui: &mut Ui, who: &str, detail: &str, color: Color32) {
     job.append(
         detail,
         7.0,
-        TextFormat::simple(theme::font(18.0), theme::DIM),
+        TextFormat::simple(theme::font(18.0), theme::colors().dim),
     );
     ui.add(egui::Label::new(job));
     ui.add_space(9.0);
@@ -364,9 +368,9 @@ fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, shown: &Shown, ope
     let top = ui.cursor().top();
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let color = if response.hovered() || response.has_focus() {
-        theme::TEXT
+        theme::colors().text
     } else {
-        theme::DETAIL
+        theme::colors().detail
     };
     let left = rect.left_center() + vec2(16.0, 0.0);
     let painter = ui.painter();
@@ -380,7 +384,7 @@ fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, shown: &Shown, ope
         egui::Align2::RIGHT_CENTER,
         time,
         theme::font(18.0),
-        theme::DIM,
+        theme::colors().dim,
     );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, &label)
@@ -398,7 +402,7 @@ fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, shown: &Shown, ope
                 );
                 if !shown.result.is_empty() {
                     ui.add_space(10.0);
-                    ui.label(pixel("RESULT", 16.0).color(theme::DIM));
+                    ui.label(pixel("RESULT", 16.0).color(theme::colors().dim));
                     ui.add(
                         egui::Label::new(pixel(shown.result, 18.0))
                             .selectable(true)
@@ -413,15 +417,15 @@ fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, shown: &Shown, ope
         egui::pos2(rect.left(), top),
         egui::pos2(rect.left() + theme::LINE, ui.cursor().top()),
     );
-    ui.painter().rect_filled(line, 0.0, theme::SLATE);
+    ui.painter().rect_filled(line, 0.0, theme::colors().slate);
     ui.add_space(12.0);
     response.clicked()
 }
 
 fn block(ui: &mut Ui, margin: i8, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .fill(theme::CODE)
-        .stroke(Stroke::new(theme::LINE, theme::EDGE))
+        .fill(theme::colors().code)
+        .stroke(Stroke::new(theme::LINE, theme::colors().edge))
         .inner_margin(margin)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -446,19 +450,19 @@ pub fn markdown(ui: &mut Ui, text: &str) {
             && hashes.bytes().all(|byte| byte == b'#')
         {
             ui.add_space(6.0);
-            inline(ui, heading, 0.0, theme::TEXT);
+            inline(ui, heading, 0.0, theme::colors().text);
             ui.add_space(6.0);
         } else if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
             ui.horizontal_top(|ui| {
                 ui.add_space(5.0);
                 let (dot, _) = ui.allocate_exact_size(vec2(17.0, 29.9), Sense::hover());
                 let dot = dot.left_center() + vec2(3.0, 0.0);
-                ui.painter().circle_filled(dot, 3.0, theme::BODY);
-                inline(ui, item, 0.0, theme::BODY);
+                ui.painter().circle_filled(dot, 3.0, theme::colors().body);
+                inline(ui, item, 0.0, theme::colors().body);
             });
             ui.add_space(4.0);
         } else if !line.trim().is_empty() {
-            inline(ui, line, 1.0, theme::BODY);
+            inline(ui, line, 1.0, theme::colors().body);
             ui.add_space(8.0);
         }
     }
@@ -490,7 +494,7 @@ fn inline(ui: &mut Ui, mut input: &str, indent: f32, color: Color32) {
         if *marker == "`" {
             emphasis.font_id = egui::FontId::monospace(17.5);
         }
-        emphasis.color = theme::TEXT;
+        emphasis.color = theme::colors().text;
         job.append(&input[body..end], space, emphasis);
         space = 0.0;
         input = &input[end + marker.len()..];
@@ -530,7 +534,9 @@ fn code_block(ui: &mut Ui, index: usize, code: &str) {
         let rect =
             egui::Rect::from_min_size(egui::pos2(top.x + width - size.x - 3.0, top.y + 3.0), size);
         let mut corner = theme::area(ui, rect, "copy", theme::row());
-        corner.painter().rect_filled(rect, 0.0, theme::CODE);
+        corner
+            .painter()
+            .rect_filled(rect, 0.0, theme::colors().code);
         if theme::button("Copy").clicked(&mut corner) {
             ui.ctx().copy_text(code.into());
         }
@@ -552,16 +558,16 @@ fn highlight(code: &str) -> LayoutJob {
     let mut job = LayoutJob::default();
     let mut last = 0;
     for token in TOKENS.find_iter(code) {
-        job.append(&code[last..token.start()], 0.0, style(theme::TEXT));
+        job.append(&code[last..token.start()], 0.0, style(theme::colors().text));
         let color = if token.as_str().starts_with(['"', '\'']) {
-            theme::GOOD
+            theme::colors().good
         } else {
-            Color32::from_rgb(197, 165, 232)
+            theme::colors().keyword
         };
         job.append(token.as_str(), 0.0, style(color));
         last = token.end();
     }
-    job.append(&code[last..], 0.0, style(theme::TEXT));
+    job.append(&code[last..], 0.0, style(theme::colors().text));
     job
 }
 
@@ -582,7 +588,7 @@ mod tests {
     #[test]
     fn an_opened_step_shows_its_result_below_its_input() {
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::install(&ctx, theme::Theme::Ember);
         let mut said = vec![Message::new(
             Body::Step {
                 name: "Bash".into(),
@@ -623,7 +629,7 @@ mod tests {
         let path = dir.path().join("shot.png");
         image::RgbImage::new(300, 200).save(&path).unwrap();
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::install(&ctx, theme::Theme::Ember);
         let mut said = vec![Message::new(
             Body::User("Look".into(), vec![Picture::new(path.clone())]),
             "10:00".into(),
@@ -666,7 +672,7 @@ mod tests {
     #[test]
     fn a_selection_dragged_past_the_bottom_scrolls_and_holds() {
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::install(&ctx, theme::Theme::Ember);
         let mut said: Vec<Message> = (0..40)
             .map(|n| Message::new(Body::Text(format!("Line {n} of a long answer.")), "".into()))
             .collect();

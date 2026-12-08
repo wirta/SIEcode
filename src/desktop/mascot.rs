@@ -6,7 +6,7 @@
 //! agent does and dozes while it waits for work in the background.
 use super::overview::Kind;
 use super::theme;
-use eframe::egui::{Color32, Painter, Pos2, Rect, Sense, Ui, pos2, vec2};
+use eframe::egui::{Painter, Pos2, Rect, Sense, Ui, pos2, vec2};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -18,22 +18,17 @@ const MOUTH: (usize, std::ops::RangeInclusive<usize>) = (8, 3..=8);
 
 struct Drawing {
     cells: [[bool; SIZE]; SIZE],
-    color: Color32,
 }
 
 /// The mascot's SVG is pixel art on an 11 by 11 grid, drawn as one path of straight lines.
 static DRAWING: LazyLock<Drawing> = LazyLock::new(|| {
     parse(include_str!("../../assets/siecode-mascot.svg")).unwrap_or(Drawing {
         cells: [[true; SIZE]; SIZE],
-        color: theme::TEXT,
     })
 });
 
 fn parse(svg: &str) -> Option<Drawing> {
     let path = svg.split(" d=\"").nth(1)?.split('"').next()?;
-    let fill = svg.split("fill=\"#").nth(1)?.get(..6)?;
-    let color = u32::from_str_radix(fill, 16).ok()?;
-    let [_, r, g, b] = color.to_be_bytes();
     let mut shapes: Vec<Vec<(f32, f32)>> = Vec::new();
     let (mut x, mut y) = (0.0, 0.0);
     let mut tokens = path
@@ -92,10 +87,7 @@ fn parse(svg: &str) -> Option<Drawing> {
             }
         }
     }
-    Some(Drawing {
-        cells,
-        color: Color32::from_rgb(r, g, b),
-    })
+    Some(Drawing { cells })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -451,7 +443,8 @@ fn paint(painter: &Painter, at: Pos2, cell: f32, pose: &Pose) {
         Rect::from_min_max(min, pos2(snap(left + width), snap(top + height)))
     };
     let drawing = &*DRAWING;
-    let color = drawing.color;
+    // The drawing's own fill is the first theme's; each theme colours it.
+    let color = theme::colors().mascot;
     let mut cells = drawing.cells;
     match pose.eyes {
         Eyes::Open | Eyes::Squint => {}
@@ -526,8 +519,7 @@ pub fn still(ui: &Ui, rect: Rect) {
         Some(_) => 0.02,
         None => until_blink(t),
     };
-    ui.ctx()
-        .request_repaint_after(Duration::from_secs_f32(wait.max(0.02)));
+    theme::animate(ui.ctx(), Duration::from_secs_f32(wait.max(0.02)));
 }
 
 /// What the agent is up to, for the busy line.
@@ -565,24 +557,33 @@ pub fn busy(ui: &mut Ui, busy: &Busy<'_>) {
     let dots = ".".repeat(1 + (t * 2.0) as usize % 3);
     let mut status = format!("{word}{dots:<3}  {} s", t as u64);
     if busy.tokens > 0 {
-        status.push_str(&format!(" · {} tokens", busy.tokens));
+        status.push_str(&format!(" Â· {} tokens", busy.tokens));
     }
     let text = pos2(
         rect.left() + 14.0 + CELL * SIZE as f32 + 22.0,
         rect.top() + 10.0,
     );
     let painter = ui.painter();
-    theme::text_at(painter, text + vec2(0.0, 12.0), &status, 19.0, theme::TEXT);
+    theme::text_at(
+        painter,
+        text + vec2(0.0, 12.0),
+        &status,
+        19.0,
+        theme::colors().text,
+    );
     if !busy.doing.is_empty() {
         let room = rect.right() - text.x - 8.0;
         let line = busy.doing.replace(['\r', '\n'], " ");
-        let galley = theme::single_line(painter, &line, 16.0, theme::DIM, room);
-        painter.galley(text + vec2(0.0, 26.0), galley, theme::DIM);
+        let galley = theme::single_line(painter, &line, 16.0, theme::colors().dim, room);
+        painter.galley(text + vec2(0.0, 26.0), galley, theme::colors().dim);
     }
     // About 30 frames a second is smooth for pixel art and light on the processor; a doze
-    // that may last long needs far fewer.
+    // that may last long needs far fewer. Out of view it does not move; scrolling back
+    // draws it again.
     let frame = if busy.mood == Mood::Dozing { 125 } else { 33 };
-    ui.ctx().request_repaint_after(Duration::from_millis(frame));
+    if ui.is_rect_visible(rect) {
+        theme::animate(ui.ctx(), Duration::from_millis(frame));
+    }
 }
 
 #[cfg(test)]
@@ -605,7 +606,10 @@ mod tests {
         }
         // The grin is open towards its corner.
         assert!(!drawing.cells[MOUTH.0][*MOUTH.1.end()]);
-        assert_eq!(drawing.color, Color32::from_rgb(0xFF, 0xDB, 0xC8));
+        // The first theme keeps the colour the artwork was drawn in.
+        let svg = include_str!("../../assets/siecode-mascot.svg");
+        let [r, g, b, _] = theme::Theme::Ember.palette().mascot.to_array();
+        assert!(svg.contains(&format!("fill=\"#{r:02X}{g:02X}{b:02X}\"")));
     }
 
     #[test]

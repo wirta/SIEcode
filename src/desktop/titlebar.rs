@@ -98,7 +98,7 @@ pub fn controls(ui: &mut Ui, screen: Rect) {
     // There are no edges to show or drag when the window fills the screen.
     let expanded = maximized(ui) || fullscreen(ui);
     if !expanded {
-        let stroke = Stroke::new(1.0_f32, theme::EDGE);
+        let stroke = Stroke::new(1.0_f32, theme::colors().edge);
         ui.painter()
             .rect_stroke(screen, 0.0, stroke, StrokeKind::Inside);
         grips(ui, screen);
@@ -118,12 +118,12 @@ pub fn controls(ui: &mut Ui, screen: Rect) {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
         let fill = match (response.hovered() || response.has_focus(), index) {
             (false, _) => Color32::TRANSPARENT,
-            (true, 0) => theme::BAD,
-            (true, _) => theme::HOVER,
+            (true, 0) => theme::colors().bad,
+            (true, _) => theme::colors().hover,
         };
         let inside = if expanded { rect } else { rect.shrink(1.0) };
         ui.painter().rect_filled(inside, 0.0, fill);
-        theme::icon(ui.painter(), icon, rect.center(), theme::TEXT);
+        theme::icon(ui.painter(), icon, rect.center(), theme::colors().text);
         if response.clicked() {
             match index {
                 0 => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
