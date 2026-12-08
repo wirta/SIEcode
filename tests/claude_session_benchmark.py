@@ -148,7 +148,7 @@ def run(out, model, condition, task):
                                               "args": ["mcp", "--project", str(folder)]}}}
         extra = [f"--mcp-config={json.dumps(servers)}",
                  "--allowedTools=Read,Edit,Write,Glob,Grep,mcp__siecode__map",
-                 f"--append-system-prompt={coding.instructions()}"]
+                 f"--append-system-prompt={codex_agent.instructions()}"]
     else:
         extra = plain
     second, seconds = claude(folder, model, spec["second"], extra)

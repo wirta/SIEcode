@@ -196,13 +196,12 @@ def prepare(folder, spec):
     archive = subprocess.run(["git", "archive", SNAPSHOT], cwd=ROOT, capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         files.extractall(folder, filter="data")
-    # The Python prototype is not published. The tasks that edit it use the copy it had at the
-    # snapshot, saved on the developer's machine.
-    if "SIECodePythonProto" in repr(spec):
-        if not PROTOTYPE.exists():
-            raise SystemExit(f"This task needs the unpublished prototype copy {PROTOTYPE}")
-        with tarfile.open(PROTOTYPE) as files:
-            files.extractall(folder, filter="data")
+    # The Python prototype is not published. Every task needs the copy it had at the snapshot,
+    # saved on the developer's machine: some tasks edit it, and the snapshot's Rust tests read it.
+    if not PROTOTYPE.exists():
+        raise SystemExit(f"The benchmark needs the unpublished prototype copy {PROTOTYPE}")
+    with tarfile.open(PROTOTYPE) as files:
+        files.extractall(folder, filter="data")
     for key in ("inject", "inject2"):
         if key in spec:
             name, old, new = spec[key]
