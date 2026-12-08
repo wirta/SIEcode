@@ -60,15 +60,18 @@ pub enum Theme {
     Ember,
     /// Deep forest greens with parchment text and gold lines.
     Forest,
+    /// Glowing green on black, like a monochrome terminal screen.
+    Phosphor,
 }
 
 impl Theme {
-    pub const ALL: [Self; 2] = [Self::Ember, Self::Forest];
+    pub const ALL: [Self; 3] = [Self::Ember, Self::Forest, Self::Phosphor];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Ember => "Ember",
             Self::Forest => "Forest Green",
+            Self::Phosphor => "Phosphor",
         }
     }
 
@@ -77,6 +80,7 @@ impl Theme {
         match self {
             Self::Ember => "ember",
             Self::Forest => "forest",
+            Self::Phosphor => "phosphor",
         }
     }
 
@@ -91,6 +95,7 @@ impl Theme {
         match self {
             Self::Ember => &EMBER,
             Self::Forest => &FOREST,
+            Self::Phosphor => &PHOSPHOR,
         }
     }
 }
@@ -155,6 +160,38 @@ static FOREST: Palette = Palette {
     warning: rgb(232, 201, 152),
     keyword: rgb(201, 177, 138),
     mascot: rgb(215, 197, 169),
+};
+
+/// A monochrome green screen: every colour is the one phosphor at another brightness,
+/// except problems, which glow amber so they still stand out.
+static PHOSPHOR: Palette = Palette {
+    base: rgb(4, 12, 6),
+    text: rgb(80, 255, 120),
+    edge: rgb(30, 110, 50),
+    muted: rgb(40, 150, 70),
+    hint: rgb(30, 110, 52),
+    primary: rgb(14, 70, 30),
+    accent: rgb(20, 55, 25),
+    accept: rgb(6, 20, 10),
+    hover: rgb(12, 40, 20),
+    card: rgb(7, 20, 10),
+    user: rgb(10, 28, 14),
+    code: rgb(5, 16, 8),
+    body: rgb(100, 235, 130),
+    label: rgb(60, 200, 95),
+    notice: rgb(50, 170, 80),
+    detail: rgb(80, 210, 110),
+    dim: rgb(40, 140, 65),
+    rule: rgb(16, 50, 24),
+    slate: rgb(22, 66, 32),
+    diff: rgb(2, 8, 4),
+    good: rgb(150, 255, 170),
+    busy: rgb(180, 255, 120),
+    bad: rgb(200, 140, 40),
+    error: rgb(255, 176, 64),
+    warning: rgb(230, 220, 110),
+    keyword: rgb(170, 255, 190),
+    mascot: rgb(80, 255, 120),
 };
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
