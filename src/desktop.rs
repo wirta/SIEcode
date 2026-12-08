@@ -313,6 +313,7 @@ pub fn run(project: Option<PathBuf>) -> Result<(), String> {
             .with_inner_size([1250.0, 800.0])
             .with_min_inner_size([750.0, 530.0]),
         renderer,
+        wgpu_options: direct3d(),
         ..Default::default()
     };
     // Direct3D 12 through wgpu draws a frame with a fraction of the processor time OpenGL
@@ -324,6 +325,33 @@ pub fn run(project: Option<PathBuf>) -> Result<(), String> {
         return Ok(());
     }
     open_window(options(eframe::Renderer::Glow), project)
+}
+
+/// wgpu limited to Direct3D 12. Left to choose, it takes Vulkan where the driver has it: a
+/// Vulkan window is not composed with the desktop, so it stutters when moved, and it loads
+/// every backend's driver beside it, which tripled the memory in use. The integrated GPU
+/// is preferred, as a window needs no more, and one drawn on the other GPU of a laptop is
+/// copied to the screen's every frame.
+fn direct3d() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    use eframe::wgpu;
+    let setup = WgpuSetupCreateNew::default();
+    WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {
+            instance_descriptor: wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::DX12,
+                ..setup.instance_descriptor
+            },
+            power_preference: wgpu::PowerPreference::LowPower,
+            // A window's few textures need no large blocks reserved in advance.
+            device_descriptor: std::sync::Arc::new(move |adapter| wgpu::DeviceDescriptor {
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..(setup.device_descriptor)(adapter)
+            }),
+            ..setup
+        }),
+        ..WgpuConfiguration::default()
+    }
 }
 
 fn open_window(options: eframe::NativeOptions, project: Option<PathBuf>) -> Result<(), String> {

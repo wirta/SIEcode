@@ -557,7 +557,7 @@ pub fn busy(ui: &mut Ui, busy: &Busy<'_>) {
     let dots = ".".repeat(1 + (t * 2.0) as usize % 3);
     let mut status = format!("{word}{dots:<3}  {} s", t as u64);
     if busy.tokens > 0 {
-        status.push_str(&format!(" Â· {} tokens", busy.tokens));
+        status.push_str(&format!(" · {} tokens", busy.tokens));
     }
     let text = pos2(
         rect.left() + 14.0 + CELL * SIZE as f32 + 22.0,
