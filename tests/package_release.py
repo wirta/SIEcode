@@ -58,6 +58,17 @@ LIABLE FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWIS
 OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."""
 
 
+def apache_text():
+    """The Apache License 2.0 as another compiled package ships it, for those that do not."""
+    for package in compiled_packages():
+        folder = Path(package["manifest_path"]).parent
+        for path in sorted(folder.glob("LICENSE*APACHE*")):
+            text = path.read_text(encoding="utf8", errors="replace")
+            if "Apache License" in text and "Version 2.0" in text:
+                return text.strip()
+    return None
+
+
 def standard_text(package):
     """The license text of a package without a license file, with its authors as the holders."""
     license = package.get("license") or ""
@@ -66,6 +77,11 @@ def standard_text(package):
         return f"Used under the MIT license, one of its license choices.\n\nCopyright (c) {holders}\n\n{MIT}"
     if license == "BSL-1.0":
         return f"Copyright (c) {holders}\n\n{BOOST}"
+    if license == "CC0-1.0":
+        return (f"{holders} dedicated this work to the public domain under CC0 1.0 Universal: "
+                "https://creativecommons.org/publicdomain/zero/1.0/legalcode")
+    if license == "Apache-2.0" and (text := apache_text()):
+        return f"Copyright (c) {holders}\n\nLicensed under the Apache License, Version 2.0:\n\n{text}"
     return None
 
 
