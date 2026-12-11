@@ -79,12 +79,37 @@ fn texture(ctx: &egui::Context, path: &Path, side: u32) -> Option<egui::TextureH
     Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
 }
 
-/// A picture in the chat. True when it is clicked open.
+/// The pixels a thumbnail is read at.
+fn thumbnail_side(ctx: &egui::Context) -> u32 {
+    (THUMBNAIL * 3.0 * ctx.pixels_per_point()) as u32
+}
+
+/// An attached picture in the chat. True when it is clicked open.
 fn thumbnail(ui: &mut Ui, picture: &Picture) -> bool {
-    let side = (THUMBNAIL * 3.0 * ui.ctx().pixels_per_point()) as u32;
+    let side = thumbnail_side(ui.ctx());
     let texture = picture
         .thumbnail
         .get_or_init(|| texture(ui.ctx(), &picture.path, side));
+    framed(ui, &picture.path, texture.as_ref())
+}
+
+/// A picture an answer shows. Answers are drawn from their text each frame, so the
+/// thumbnail is kept in egui's memory, read once for each path.
+fn shown_picture(ui: &mut Ui, path: &Path) -> bool {
+    let id = egui::Id::new(("shown picture", path));
+    let texture = match ui.data(|data| data.get_temp::<Option<egui::TextureHandle>>(id)) {
+        Some(texture) => texture,
+        None => {
+            let texture = texture(ui.ctx(), path, thumbnail_side(ui.ctx()));
+            ui.data_mut(|data| data.insert_temp(id, texture.clone()));
+            texture
+        }
+    };
+    framed(ui, path, texture.as_ref())
+}
+
+/// A thumbnail with its frame and name. True when it is clicked open.
+fn framed(ui: &mut Ui, path: &Path, texture: Option<&egui::TextureHandle>) -> bool {
     let size = match texture {
         Some(texture) => {
             let size = texture.size_vec2();
@@ -116,11 +141,7 @@ fn thumbnail(ui: &mut Ui, picture: &Picture) -> bool {
         Stroke::new(theme::LINE, color),
         egui::StrokeKind::Inside,
     );
-    let name = picture
-        .path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ImageButton, true, &name));
     response.on_hover_text(name).clicked() && texture.is_some()
 }
@@ -208,8 +229,8 @@ pub fn messages(
     let previous_agent = theme::beyond_view(ui, reach, |ui| {
         each_message(ui, agent, messages, &mut opened, width)
     });
-    ending(ui, agent, previous_agent, live, busy);
-    opened
+    let ended = ending(ui, agent, previous_agent, live, busy);
+    opened.or(ended)
 }
 
 /// How far beyond the view the messages are drawn while text is selected.
@@ -254,16 +275,27 @@ fn each_message(
     previous_agent
 }
 
-fn ending(ui: &mut Ui, agent: &str, previous_agent: bool, live: &str, busy: Option<Busy<'_>>) {
+/// The answer being written and the busy line. Returns the picture the user opened in it.
+fn ending(
+    ui: &mut Ui,
+    agent: &str,
+    previous_agent: bool,
+    live: &str,
+    busy: Option<Busy<'_>>,
+) -> Option<PathBuf> {
+    let mut opened = None;
     if !live.is_empty() {
         if !previous_agent {
             head(ui, agent, "/ AGENT", theme::colors().text);
         }
-        markdown(ui, live);
+        if let Some(path) = markdown(ui, live) {
+            opened = Some(path);
+        }
     }
     if let Some(busy) = busy {
         mascot::busy(ui, &busy);
     }
+    opened
 }
 
 /// Draw one message. Returns the picture the user opened in it.
@@ -302,7 +334,7 @@ fn show(ui: &mut Ui, message: &mut Message) -> Option<PathBuf> {
             ui.add_space(29.0);
         }
         Body::Text(text) => {
-            markdown(ui, text);
+            opened = markdown(ui, text);
             ui.add_space(10.0);
         }
         Body::Step {
@@ -434,10 +466,14 @@ fn block(ui: &mut Ui, margin: i8, add: impl FnOnce(&mut Ui)) {
         });
 }
 
-pub fn markdown(ui: &mut Ui, text: &str) {
+/// Draw an answer. Returns the picture the user opened in it.
+pub fn markdown(ui: &mut Ui, text: &str) -> Option<PathBuf> {
+    let mut opened = None;
     let mut lines = text.lines();
     let mut blocks = 0;
     while let Some(line) = lines.next() {
+        let (line, pictures) = pictures(line);
+        let line = line.as_ref();
         if line.trim_start().starts_with("```") {
             let code: Vec<_> = lines
                 .by_ref()
@@ -465,12 +501,188 @@ pub fn markdown(ui: &mut Ui, text: &str) {
             inline(ui, line, 1.0, theme::colors().body);
             ui.add_space(8.0);
         }
+        if !pictures.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(theme::GAP, theme::GAP);
+                for path in &pictures {
+                    if shown_picture(ui, path) {
+                        opened = Some(path.clone());
+                    }
+                }
+            });
+            ui.add_space(10.0);
+        }
     }
+    opened
+}
+
+/// Markdown images, `![text](target)`. Those on this computer are taken out of the line to
+/// be shown under it. Others stay as links: the chat does not fetch from the web.
+fn pictures(line: &str) -> (std::borrow::Cow<'_, str>, Vec<PathBuf>) {
+    static IMAGE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"!\[([^\]\n]*)\]\(([^)\s]+)\)").expect("valid image pattern")
+    });
+    if !line.contains("![") {
+        return (line.into(), Vec::new());
+    }
+    let mut found = Vec::new();
+    let line = IMAGE.replace_all(line, |image: &regex::Captures| {
+        match local_path(&image[2]) {
+            Some(path) => {
+                found.push(path);
+                String::new()
+            }
+            None => format!("[{}]({})", &image[1], &image[2]),
+        }
+    });
+    (line, found)
+}
+
+/// A link's target on this computer: a `file:` URL or an absolute path.
+fn local_path(target: &str) -> Option<PathBuf> {
+    let path = match target.strip_prefix("file:") {
+        Some(rest) => {
+            let rest = rest.trim_start_matches('/');
+            let mut bytes = Vec::with_capacity(rest.len());
+            let mut iter = rest.bytes();
+            while let Some(byte) = iter.next() {
+                let hex = |byte: Option<u8>| (byte? as char).to_digit(16);
+                if byte == b'%' {
+                    let mut ahead = iter.clone();
+                    if let (Some(high), Some(low)) = (hex(ahead.next()), hex(ahead.next())) {
+                        bytes.push((high * 16 + low) as u8);
+                        iter = ahead;
+                        continue;
+                    }
+                }
+                bytes.push(byte);
+            }
+            PathBuf::from(String::from_utf8(bytes).ok()?)
+        }
+        None => PathBuf::from(target),
+    };
+    path.is_absolute().then_some(path)
+}
+
+/// Links in an answer: markdown links, web and file URLs, and absolute Windows paths.
+static LINK: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r#"\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|(?:https?|file)://[^\s<>"'`]+|\b[A-Za-z]:[\\/][^\s<>"'`|*?]*"#,
+    )
+    .expect("valid link pattern")
+});
+
+/// Trim the punctuation a sentence puts after a bare link. A closing bracket stays when the
+/// link opened one, as web addresses sometimes do.
+fn bare_link(link: &str) -> &str {
+    let mut link = link.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if link.ends_with(close) && !link.contains(open) {
+            link = &link[..link.len() - 1];
+        }
+    }
+    link
+}
+
+/// Append text to a line, with its links underlined. Each link is a section of its own, and
+/// `links` gets its section's index and target. Markdown links are taken only outside code.
+fn append_linked(
+    job: &mut LayoutJob,
+    links: &mut Vec<(u32, String)>,
+    text: &str,
+    mut space: f32,
+    format: &TextFormat,
+    code: bool,
+) {
+    let mut rest = text;
+    while let Some(found) = LINK.captures(rest) {
+        let whole = found.get(0).expect("a whole match");
+        let (shown, target, end) = match (found.get(1), found.get(2)) {
+            (Some(_), Some(_)) if code => (whole.as_str(), "", whole.end()),
+            (Some(shown), Some(target)) => (shown.as_str(), target.as_str(), whole.end()),
+            _ => {
+                let link = bare_link(whole.as_str());
+                (link, link, whole.start() + link.len())
+            }
+        };
+        let before = &rest[..whole.start()];
+        if !before.is_empty() {
+            job.append(before, space, format.clone());
+            space = 0.0;
+        }
+        if target.is_empty() {
+            job.append(shown, space, format.clone());
+        } else {
+            let mut link = format.clone();
+            link.color = theme::colors().text;
+            link.underline = Stroke::new(theme::LINE, theme::colors().dim);
+            links.push((job.sections.len() as u32, target.to_owned()));
+            job.append(shown, space, link);
+        }
+        space = 0.0;
+        rest = &rest[end..];
+    }
+    if !rest.is_empty() {
+        job.append(rest, space, format.clone());
+    }
+}
+
+/// The link under the pointer in a line drawn at `at`.
+fn hovered_link<'a>(
+    galley: &egui::Galley,
+    at: egui::Pos2,
+    pointer: egui::Pos2,
+    links: &'a [(u32, String)],
+) -> Option<&'a str> {
+    let pointer = pointer - at.to_vec2();
+    let row = galley
+        .rows
+        .iter()
+        .find(|row| row.rect.y_range().contains(pointer.y))?;
+    let glyph = row
+        .glyphs
+        .iter()
+        .find(|glyph| (glyph.pos.x..glyph.pos.x + glyph.advance_width).contains(&pointer.x))?;
+    links
+        .iter()
+        .find(|(section, _)| *section == glyph.section_index)
+        .map(|(_, target)| target.as_str())
+}
+
+/// Files the chat opens with their own program. Anything else on this computer, such as a
+/// program or a script an answer names, is shown in Explorer instead of being run.
+const OPENED: [&str; 18] = [
+    "htm", "html", "pdf", "png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "txt", "md", "log",
+    "csv", "json", "xml", "yaml", "toml",
+];
+
+/// Open a link's target: a web page in the browser, a folder or a document with its
+/// program, and any other file selected in Explorer.
+fn open_link(ctx: &egui::Context, target: &str) {
+    if target.starts_with("http://") || target.starts_with("https://") {
+        ctx.open_url(egui::OpenUrl::new_tab(target));
+        return;
+    }
+    let Some(path) = local_path(target) else {
+        return;
+    };
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    let opened = path.is_dir() || OPENED.contains(&extension.to_ascii_lowercase().as_str());
+    let mut explorer = std::process::Command::new("explorer.exe");
+    if opened {
+        explorer.arg(&path);
+    } else {
+        use std::os::windows::process::CommandExt;
+        explorer.raw_arg(format!("/select,\"{}\"", path.display()));
+    }
+    // Explorer hands the file on and returns; its exit code says nothing about that.
+    let _ = explorer.spawn();
 }
 
 fn inline(ui: &mut Ui, mut input: &str, indent: f32, color: Color32) {
     let plain = format(23.0, 29.9, color);
     let mut job = LayoutJob::default();
+    let mut links = Vec::new();
     let mut space = indent;
     while !input.is_empty() {
         let span = ["`", "**"]
@@ -483,11 +695,11 @@ fn inline(ui: &mut Ui, mut input: &str, indent: f32, color: Color32) {
             })
             .min_by_key(|(start, ..)| *start);
         let Some((start, body, end, marker)) = span else {
-            job.append(input, space, plain);
+            append_linked(&mut job, &mut links, input, space, &plain, false);
             break;
         };
         if start > 0 {
-            job.append(&input[..start], space, plain.clone());
+            append_linked(&mut job, &mut links, &input[..start], space, &plain, false);
             space = 0.0;
         }
         let mut emphasis = plain.clone();
@@ -495,16 +707,37 @@ fn inline(ui: &mut Ui, mut input: &str, indent: f32, color: Color32) {
             emphasis.font_id = egui::FontId::monospace(17.5);
         }
         emphasis.color = theme::colors().text;
-        job.append(&input[body..end], space, emphasis);
+        let code = *marker == "`";
+        append_linked(
+            &mut job,
+            &mut links,
+            &input[body..end],
+            space,
+            &emphasis,
+            code,
+        );
         space = 0.0;
         input = &input[end + marker.len()..];
     }
-    ui.add(
-        egui::Label::new(job)
-            .wrap()
+    job.wrap.max_width = ui.available_width();
+    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    let response = ui.add(
+        egui::Label::new(galley.clone())
             .selectable(true)
             .sense(theme::drag_select(ui)),
     );
+    let at = response.rect.left_top();
+    let pointer = response.hover_pos();
+    if let Some(target) = pointer.and_then(|pointer| hovered_link(&galley, at, pointer, &links)) {
+        let target = target.to_owned();
+        let clicked = response.clicked();
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(&target);
+        if clicked {
+            open_link(ui.ctx(), &target);
+        }
+    }
 }
 
 /// The index tells the blocks of one message apart, so each scrolls by itself.
@@ -739,5 +972,136 @@ mod tests {
                 "touch screen: {touch_screen}"
             );
         }
+    }
+
+    /// Draw an answer in an 800 by 600 window for each list of events, and return what the
+    /// last frame asked the platform to open.
+    fn answer_frames(text: &str, frames: Vec<Vec<egui::Event>>) -> (Option<PathBuf>, Vec<String>) {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Theme::Ember);
+        let mut opened = None;
+        let mut urls = Vec::new();
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(path) = markdown(ui, text) {
+                        opened = Some(path);
+                    }
+                });
+            });
+            for command in output.platform_output.commands {
+                if let egui::OutputCommand::OpenUrl(open) = command {
+                    urls.push(open.url);
+                }
+            }
+        }
+        (opened, urls)
+    }
+
+    fn click(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        vec![
+            vec![],
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+        ]
+    }
+
+    #[test]
+    fn a_web_link_in_an_answer_opens_on_a_click() {
+        // The link starts the line, so its first letters are under the pointer.
+        let text = "https://example.com/page. Read it.";
+        let (_, urls) = answer_frames(text, click(egui::pos2(20.0, 20.0)));
+        assert_eq!(urls, ["https://example.com/page"]);
+        let (_, urls) = answer_frames(text, click(egui::pos2(700.0, 20.0)));
+        assert!(urls.is_empty());
+        let (_, urls) = answer_frames(
+            "[the page](https://example.com) here",
+            click(egui::pos2(20.0, 20.0)),
+        );
+        assert_eq!(urls, ["https://example.com"]);
+    }
+
+    #[test]
+    fn links_are_found_in_text_and_code() {
+        let mut job = LayoutJob::default();
+        let mut links = Vec::new();
+        let plain = format(23.0, 29.9, Color32::WHITE);
+        let text = "See [docs](https://a.io/x_(y)), file:///D:/My%20Work/a.html, (https://b.io). Or D:\\out\\log.txt";
+        append_linked(&mut job, &mut links, text, 0.0, &plain, false);
+        let targets: Vec<_> = links.iter().map(|(_, target)| target.as_str()).collect();
+        assert_eq!(
+            targets,
+            [
+                "https://a.io/x_(y)",
+                "file:///D:/My%20Work/a.html",
+                "https://b.io",
+                "D:\\out\\log.txt"
+            ]
+        );
+        assert_eq!(
+            job.text,
+            "See docs, file:///D:/My%20Work/a.html, (https://b.io). Or D:\\out\\log.txt"
+        );
+        let mut code = LayoutJob::default();
+        let mut links = Vec::new();
+        append_linked(
+            &mut code,
+            &mut links,
+            "[a](https://c.io)",
+            0.0,
+            &plain,
+            true,
+        );
+        assert!(links.is_empty());
+        assert_eq!(code.text, "[a](https://c.io)");
+    }
+
+    #[test]
+    fn file_links_become_paths() {
+        assert_eq!(
+            local_path("file:///D:/My%20Work/a.html"),
+            Some(PathBuf::from("D:/My Work/a.html"))
+        );
+        assert_eq!(
+            local_path("C:\\x\\y.png"),
+            Some(PathBuf::from("C:\\x\\y.png"))
+        );
+        assert_eq!(local_path("docs/a.png"), None);
+        assert_eq!(
+            local_path("file:///D:/100%"),
+            Some(PathBuf::from("D:/100%"))
+        );
+    }
+
+    #[test]
+    fn a_picture_in_an_answer_is_shown_and_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chart.png");
+        image::RgbImage::new(300, 200).save(&path).unwrap();
+        let text = format!(
+            "Here: ![chart]({}) and ![web](https://x.io/a.png)",
+            path.display()
+        );
+        let (line, found) = pictures(&text);
+        assert_eq!(found, std::slice::from_ref(&path));
+        assert_eq!(line, "Here:  and [web](https://x.io/a.png)");
+        // The line of text, then the 180 by 120 picture under it.
+        let (opened, _) = answer_frames(&text, click(egui::pos2(60.0, 100.0)));
+        assert_eq!(opened, Some(path));
     }
 }

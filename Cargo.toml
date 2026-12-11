@@ -19,12 +19,16 @@ tempfile = "3"
 ureq = { version = "3.5.2", default-features = false, features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
+# Already in eframe's build: reads a pasted image, which egui passes on only as text.
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "wgpu"] }
 egui_extras = { version = "0.31.1", default-features = false, features = ["svg"] }
 # eframe's wgpu leaves out Direct3D 12; this turns it on. No other crate of its own.
 wgpu = { version = "24.0.5", default-features = false, features = ["dx12"] }
+# Already in eframe's build: its message hook sees Ctrl+V when the clipboard holds no text.
+winit = { version = "0.30.13", default-features = false }
 native-windows-gui = { version = "1.0.13", default-features = false, features = ["file-dialog"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 lto = true

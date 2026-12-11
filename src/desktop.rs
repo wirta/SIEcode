@@ -314,6 +314,10 @@ pub fn run(project: Option<PathBuf>) -> Result<(), String> {
             .with_min_inner_size([750.0, 530.0]),
         renderer,
         wgpu_options: direct3d(),
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_msg_hook(paste_hook);
+        })),
         ..Default::default()
     };
     // Direct3D 12 through wgpu draws a frame with a fraction of the processor time OpenGL
@@ -325,6 +329,52 @@ pub fn run(project: Option<PathBuf>) -> Result<(), String> {
         return Ok(());
     }
     open_window(options(eframe::Renderer::Glow), project)
+}
+
+/// Set when Ctrl+V or Shift+Insert is pressed. egui hears of a paste only when the clipboard
+/// holds text, so the composer checks this for a copied image.
+static PASTE: AtomicBool = AtomicBool::new(false);
+
+/// Sees each window message before winit does, and lets winit handle all of them.
+fn paste_hook(message: *const std::ffi::c_void) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_INSERT, VK_SHIFT, VK_V,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, WM_KEYDOWN};
+    // SAFETY: winit passes the message it is about to dispatch.
+    let message = unsafe { &*message.cast::<MSG>() };
+    if message.message == WM_KEYDOWN {
+        // SAFETY: GetKeyState only reads the keyboard state of this thread.
+        let held = |key| unsafe { GetKeyState(i32::from(key)) } < 0;
+        let key = message.wParam as u16;
+        if key == VK_V && held(VK_CONTROL) || key == VK_INSERT && held(VK_SHIFT) {
+            PASTE.store(true, Ordering::Relaxed);
+        }
+    }
+    false
+}
+
+/// Keep a pasted image as a PNG file, which the agents read like an attached one, and the
+/// chat shows again when the conversation is reopened. Its name is the hash of its pixels,
+/// so pasting the same image twice keeps one file.
+fn save_pasted(image: arboard::ImageData, folder: &Path) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    let (width, height) = (image.width as u32, image.height as u32);
+    let pixels = image::RgbaImage::from_raw(width, height, image.bytes.into_owned())
+        .ok_or("the clipboard's image has the wrong size")?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    pixels
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    let png = png.into_inner();
+    let hash = Sha256::digest(&png);
+    let name: String = hash[..6].iter().map(|byte| format!("{byte:02x}")).collect();
+    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let path = folder.join(format!("pasted-{name}.png"));
+    if !path.exists() {
+        std::fs::write(&path, png).map_err(|error| error.to_string())?;
+    }
+    Ok(path)
 }
 
 /// wgpu limited to Direct3D 12. Left to choose, it takes Vulkan where the driver has it: a
@@ -426,6 +476,8 @@ impl eframe::App for Workspace {
         chat::view(ctx, &mut self.picture);
         self.confirmation(ctx);
         self.show_toast(ctx, inspector);
+        // A paste the composer did not take in this frame is not kept for a later one.
+        PASTE.store(false, Ordering::Relaxed);
     }
 }
 
@@ -562,18 +614,47 @@ impl Workspace {
             return;
         }
         match picker.get_selected_items() {
-            Ok(paths) => {
-                for path in paths.into_iter().map(PathBuf::from) {
-                    if self.images.len() >= 4 {
-                        self.fail("Attach up to four images per message");
-                        break;
-                    }
-                    if !self.images.contains(&path) {
-                        self.images.push(path);
-                    }
-                }
-            }
+            Ok(paths) => self.attach(paths.into_iter().map(PathBuf::from)),
             Err(error) => self.fail(error.to_string()),
+        }
+    }
+
+    /// Attach the images on the clipboard: a copied picture, or image files copied in a file
+    /// manager. Text on the clipboard goes into the prompt as usual, so it attaches nothing.
+    fn paste_images(&mut self) {
+        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            return;
+        };
+        if clipboard.get_text().is_ok_and(|text| !text.is_empty()) {
+            return;
+        }
+        if let Ok(files) = clipboard.get().file_list() {
+            let images = files.into_iter().filter(|path| {
+                let extension = path.extension().unwrap_or_default().to_string_lossy();
+                ["png", "jpg", "jpeg", "bmp"].contains(&extension.to_ascii_lowercase().as_str())
+            });
+            self.attach(images);
+            return;
+        }
+        if let Ok(image) = clipboard.get_image() {
+            let folder = crate::model_settings::app_folder().map(|folder| folder.join("pasted"));
+            match folder.and_then(|folder| save_pasted(image, &folder)) {
+                Ok(path) => self.attach([path]),
+                Err(error) => self.fail(format!("Could not keep the pasted image: {error}")),
+            }
+        }
+    }
+
+    /// Add images to the next message, at most four.
+    fn attach(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for path in paths {
+            if self.images.len() >= 4 {
+                self.fail("Attach up to four images per message");
+                break;
+            }
+            if !self.images.contains(&path) {
+                self.images.push(path);
+            }
         }
     }
 
@@ -1820,5 +1901,27 @@ mod tests {
         assert!(workspace.parked.is_empty());
         assert!(workspace.sessions.iter().all(|session| session.id != first));
         assert!(workspace.toast.is_some());
+    }
+
+    #[test]
+    fn a_pasted_image_is_kept_once_as_a_png() {
+        let folder = tempfile::tempdir().unwrap();
+        let pixels = [255u8, 0, 0, 255].repeat(6);
+        let pasted = || arboard::ImageData {
+            width: 3,
+            height: 2,
+            bytes: pixels.as_slice().into(),
+        };
+        let path = save_pasted(pasted(), folder.path()).unwrap();
+        assert_eq!(save_pasted(pasted(), folder.path()).unwrap(), path);
+        let image = image::open(&path).unwrap().to_rgba8();
+        assert_eq!(image.dimensions(), (3, 2));
+        assert_eq!(image.get_pixel(2, 1).0, [255, 0, 0, 255]);
+        let wrong = arboard::ImageData {
+            width: 4,
+            height: 4,
+            bytes: pixels.as_slice().into(),
+        };
+        assert!(save_pasted(wrong, folder.path()).is_err());
     }
 }

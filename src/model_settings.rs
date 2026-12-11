@@ -223,9 +223,15 @@ impl ModelSettings {
     }
 }
 
+/// SIECode's own folder in the user's local app data, for settings and pasted images.
 #[cfg(windows)]
-fn settings_file() -> Result<PathBuf, String> {
+pub fn app_folder() -> Result<PathBuf, String> {
     let path =
         std::env::var_os("LOCALAPPDATA").ok_or("Windows local app-data directory missing")?;
-    Ok(PathBuf::from(path).join("SIECode/settings.json"))
+    Ok(PathBuf::from(path).join("SIECode"))
+}
+
+#[cfg(windows)]
+fn settings_file() -> Result<PathBuf, String> {
+    Ok(app_folder()?.join("settings.json"))
 }

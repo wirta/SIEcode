@@ -7,7 +7,7 @@ use super::{Provider, Workspace};
 use eframe::egui::{
     self, Align2, Color32, Galley, Rect, Sense, Stroke, Ui, pos2, text::LayoutJob, vec2,
 };
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
 /// The starting height, and the lowest one the grip allows.
@@ -66,15 +66,14 @@ impl Workspace {
                 self.run_task(&ctx, None, Vec::new());
             }
         }
-        if local
-            && button("IMAGE")
-                .icon(Icon::Plus)
-                .compact(rect.width() < 390.0)
-                .fill(theme::colors().accent)
-                .enabled(self.project.is_some() && !running)
-                .show(&mut actions)
-                .on_hover_text("Attach an image")
-                .clicked()
+        if button("IMAGE")
+            .icon(Icon::Plus)
+            .compact(rect.width() < 390.0)
+            .fill(theme::colors().accent)
+            .enabled(self.project.is_some() && !running)
+            .show(&mut actions)
+            .on_hover_text("Attach an image, or paste one with Ctrl+V")
+            .clicked()
         {
             self.attach_images();
         }
@@ -84,6 +83,19 @@ impl Workspace {
             pos2(right, inner.bottom()),
         );
         submit |= self.editor(ui, area) && ready;
+        // A paste lands in the prompt, or nowhere when no field has the focus.
+        let prompt = ui.memory(|memory| {
+            memory
+                .focused()
+                .is_none_or(|id| id == egui::Id::new(EDITOR))
+        });
+        if super::PASTE.swap(false, Ordering::Relaxed)
+            && prompt
+            && self.project.is_some()
+            && !running
+        {
+            self.paste_images();
+        }
         if !self.images.is_empty() {
             let top = rect.bottom() - ATTACHMENTS;
             let row = Rect::from_min_max(pos2(rect.left() + 12.0, top), rect.max);

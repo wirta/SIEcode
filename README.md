@@ -293,8 +293,12 @@ conversation acts out what it does: it munches files it reads, digs when it sear
 through test runs and ponders while it thinks. It dozes while only background commands run, and
 shows for how long and what the agent did last. Every tool call appears in the conversation, and
 opening it shows what it sent and got back. You can select and copy any text, also on a touch
-screen with a mouse. Images you attach go to the agent and appear in your message; click one to
-see it over the whole window.
+screen with a mouse. Attach images with IMAGE, or paste one into the prompt with Ctrl+V: a copied
+picture or image files copied in Explorer. They go to any of the agents and appear in your message;
+click one to see it over the whole window. Web addresses, file links and paths in an answer can be
+clicked: a web page opens in your browser, a document or folder with its own program, and any
+other file is shown in Explorer rather than run. Images an answer links to on this computer appear
+under its line.
 You can send new instructions while the agent works, and continue a task that was stopped.
 
 Codex and Claude Code keep running between your messages, so commands they started in the
