@@ -260,6 +260,13 @@ impl Conversation {
     }
 }
 
+/// The models an agent offers, while they are asked for and once known.
+enum Offered {
+    Asking(mpsc::Receiver<Result<Vec<agent_bridge::Model>, String>>),
+    Known(Vec<agent_bridge::Model>),
+    Failed(String),
+}
+
 /// Codex and Claude Code name a conversation only when its first turn ends. Until then it is
 /// listed under a name that starts with this.
 const UNNAMED: &str = "new:";
@@ -284,6 +291,11 @@ struct Workspace {
     activity: Vec<Activity>,
     inspector: inspector::Inspector,
     sidebar_hidden: bool,
+    /// The ARCHIVE section of the conversation list is open.
+    archive_open: bool,
+    /// The models Claude Code and Codex offer, by the provider's key, asked once each time
+    /// SIECode starts.
+    offered: std::collections::HashMap<&'static str, Offered>,
     inspector_hidden: bool,
     /// Panel widths the user has dragged. Without one the window size decides.
     sidebar_width: Option<f32>,
@@ -443,6 +455,7 @@ impl eframe::App for Workspace {
         }
         self.poll(ctx);
         self.poll_server(ctx);
+        self.poll_models();
         self.watch_agent(ctx);
         let screen = ctx.screen_rect();
         let (sidebar, inspector) = self.panel_widths(screen.width());
@@ -543,6 +556,75 @@ impl Workspace {
         });
         self.starting = Some(receiver);
         self.log("Starting llama-server");
+    }
+
+    /// The model chosen for Codex or Claude Code; empty for the agent's default.
+    fn chosen_model(&self, provider: Provider) -> &str {
+        match provider {
+            Provider::Claude => &self.preferences.model.claude_model,
+            Provider::Codex => &self.preferences.model.codex_model,
+            Provider::Local => "",
+        }
+    }
+
+    /// Choose the model for Codex or Claude Code. The open conversation takes it with its
+    /// next message, as does every later one.
+    fn choose_model(&mut self, provider: Provider, model: String) {
+        let model_settings = &mut self.preferences.model;
+        let slot = match provider {
+            Provider::Claude => &mut model_settings.claude_model,
+            Provider::Codex => &mut model_settings.codex_model,
+            Provider::Local => return,
+        };
+        if *slot == model {
+            return;
+        }
+        *slot = model;
+        if let Err(error) = model_settings.save() {
+            self.fail(error);
+        }
+    }
+
+    /// The models the agent offers, asked for in the background the first time they are
+    /// needed, and again after a failure when `retry` is set.
+    fn offered(
+        &mut self,
+        ctx: &egui::Context,
+        provider: Provider,
+        retry: bool,
+    ) -> Option<&Offered> {
+        let ask = match self.offered.get(provider.key()) {
+            None => true,
+            Some(Offered::Failed(_)) => retry,
+            Some(_) => false,
+        };
+        if ask && let Some(project) = self.project.clone() {
+            let (sender, receiver) = mpsc::channel();
+            let agent = provider.agent();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = sender.send(agent_bridge::models(&agent, &project));
+                ctx.request_repaint();
+            });
+            self.offered
+                .insert(provider.key(), Offered::Asking(receiver));
+        }
+        self.offered.get(provider.key())
+    }
+
+    fn poll_models(&mut self) {
+        for offered in self.offered.values_mut() {
+            if let Offered::Asking(receiver) = offered {
+                match receiver.try_recv() {
+                    Ok(Ok(models)) => *offered = Offered::Known(models),
+                    Ok(Err(error)) => *offered = Offered::Failed(error),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        *offered = Offered::Failed("The agent did not list its models".into());
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        }
     }
 
     fn poll_server(&mut self, ctx: &egui::Context) {
@@ -753,6 +835,7 @@ impl Workspace {
             id: self.chat.session.clone(),
             title: String::new(),
             provider: provider.key().into(),
+            archived: false,
         };
         self.start(ctx, "Loading conversation", false, move |project, _, _| {
             read_transcript(project, &session).map(Output::Transcript)
@@ -840,6 +923,7 @@ impl Workspace {
                     id: self.chat.session.clone(),
                     title: shown.chars().take(120).collect(),
                     provider: provider.key().into(),
+                    archived: false,
                 },
             );
         }
@@ -916,6 +1000,7 @@ impl Workspace {
                 id: self.chat.session.clone(),
                 title: said.chars().take(120).collect(),
                 provider: self.chat.provider.key().into(),
+                archived: false,
             },
         );
     }
@@ -933,6 +1018,7 @@ impl Workspace {
         let agent = Arc::clone(&self.chat.agent);
         let trace = self.trace();
         let repaint = ctx.clone();
+        let model = self.chosen_model(provider).to_owned();
         let status = if prompt.is_some() {
             "Request sent"
         } else {
@@ -979,6 +1065,7 @@ impl Workspace {
                     ))
                 },
                 images: &images,
+                model: &model,
                 steer: &|| {
                     let steering = std::mem::take(&mut *control.steering.lock().expect("steering"));
                     for text in &steering {
@@ -1356,6 +1443,7 @@ impl Workspace {
                     id: id.clone(),
                     title: self.chat.title(),
                     provider: self.chat.provider.key().into(),
+                    archived: false,
                 },
             );
         }

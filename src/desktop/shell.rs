@@ -6,6 +6,7 @@ use super::chat;
 use super::mascot::{self, Busy, Mood};
 use super::theme::{self, Icon, button, icon_button, pixel};
 use super::{Permission, Provider, Workspace};
+use crate::memory;
 use eframe::egui::{
     self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
     text::{LayoutJob, TextFormat},
@@ -42,19 +43,64 @@ impl Workspace {
         if theme::bare_icon_button(ui, Icon::Plus, plus, ready, "New conversation").clicked() {
             self.new_conversation(self.chat.provider);
         }
-        let list = Rect::from_min_max(
-            head.left_bottom(),
-            pos2(rect.right() - theme::GAP, rect.bottom() - 20.0),
+        // ARCHIVE sits at the bottom while closed; open, it takes half of the panel.
+        let bottom = rect.bottom() - 20.0;
+        let free = bottom - head.bottom() - theme::SECTION_HEAD;
+        let split = head.bottom() + if self.archive_open { free / 2.0 } else { free };
+        // The rows' archive buttons stand under the plus.
+        let right = plus.x + theme::BOX / 2.0;
+        let list = Rect::from_min_max(head.left_bottom(), pos2(right, split));
+        let shown =
+            |archived: bool| move |session: &&memory::DesktopSession| session.archived == archived;
+        let mut chosen = self.thread_list(ui, list, "conversations", idle, shown(false));
+        let inner = Rect::from_min_max(
+            pos2(rect.left() + margin, split),
+            pos2(rect.right() - margin, bottom),
         );
-        let mut ui = theme::area(ui, list, "threads", theme::column());
-        let mut selected = None;
+        theme::rule(ui, inner, split, theme::colors().edge);
+        let head = Rect::from_min_size(
+            pos2(inner.left(), split + 1.0),
+            vec2(inner.width(), theme::SECTION_HEAD),
+        );
+        let count = self.sessions.iter().filter(shown(true)).count().to_string();
+        theme::collapsible_heading(ui, head, "ARCHIVE", &count, &mut self.archive_open);
+        if self.archive_open {
+            let list = Rect::from_min_max(head.left_bottom(), pos2(right, bottom));
+            chosen = chosen.or(self.thread_list(ui, list, "archive", idle, shown(true)));
+        }
+        match chosen {
+            Some((index, Row::Open)) => {
+                let session = &self.sessions[index];
+                let provider = Provider::from_key(&session.provider);
+                self.open_conversation(ui.ctx(), provider, session.id.clone());
+            }
+            Some((index, Row::Archive(archived))) => self.archive(index, archived),
+            None => {}
+        }
+    }
+
+    /// One list of conversations, those `shown` lets through. Returns the row the user chose
+    /// and what to do with it.
+    fn thread_list(
+        &self,
+        ui: &mut Ui,
+        rect: Rect,
+        name: &str,
+        idle: bool,
+        shown: impl Fn(&&memory::DesktopSession) -> bool,
+    ) -> Option<(usize, Row)> {
+        let mut ui = theme::area(ui, rect, name, theme::column());
+        let mut chosen = None;
         theme::scroll(
             &mut ui,
-            "conversations",
+            name,
             egui::ScrollArea::vertical().auto_shrink([false, false]),
             |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 for (index, session) in self.sessions.iter().enumerate() {
+                    if !shown(&session) {
+                        continue;
+                    }
                     let active = self.chat.session == session.id
                         && self.chat.provider.key() == session.provider;
                     let provider = Provider::from_key(&session.provider).label();
@@ -63,16 +109,32 @@ impl Workspace {
                     } else {
                         self.state_of(&session.provider, &session.id)
                     };
-                    if conversation(ui, &session.title, provider, active, state, idle) && !active {
-                        selected = Some(index);
+                    // A conversation not yet named by its agent has nothing to keep it under.
+                    let named = !session.id.is_empty() && !session.id.starts_with(super::UNNAMED);
+                    let archive = named.then_some(session.archived);
+                    let row = ui.push_id((&session.provider, &session.id), |ui| {
+                        conversation(ui, &session.title, provider, active, state, idle, archive)
+                    });
+                    match row.inner {
+                        Some(Row::Open) if active => {}
+                        Some(row) => chosen = Some((index, row)),
+                        None => {}
                     }
                 }
             },
         );
-        if let Some(index) = selected {
-            let session = &self.sessions[index];
-            let provider = Provider::from_key(&session.provider);
-            self.open_conversation(ui.ctx(), provider, session.id.clone());
+        chosen
+    }
+
+    /// Move a listed conversation into the archive or out of it.
+    fn archive(&mut self, index: usize, archived: bool) {
+        let Some(project) = self.project.clone() else {
+            return;
+        };
+        let session = &mut self.sessions[index];
+        match memory::set_archived(&project, &session.provider, &session.id, archived) {
+            Ok(()) => session.archived = archived,
+            Err(error) => self.fail(error),
         }
     }
 
@@ -463,6 +525,10 @@ impl Workspace {
         }
         let room = status.left() - left.min_rect().right() - 2.0 * theme::GAP;
         self.model_select(&mut left, room);
+        if self.chat.provider != Provider::Local {
+            let room = status.left() - left.min_rect().right() - 2.0 * theme::GAP;
+            self.agent_model_select(&mut left, room);
+        }
         // Between turns, a conversation that has begun can have its context compacted now.
         let compactable = self.chat.work.is_none() && !self.chat.messages.is_empty();
         if button("COMPACT")
@@ -575,8 +641,93 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// The model Codex or Claude Code uses, beside the agent's own choice. The agent lists
+    /// its models itself, so the list follows its updates.
+    fn agent_model_select(&mut self, ui: &mut Ui, room: f32) {
+        let provider = self.chat.provider;
+        let chosen = self.chosen_model(provider).to_owned();
+        let ctx = ui.ctx().clone();
+        let popup = ui.make_persistent_id("agent-model-popup");
+        let (models, problem) = match self.offered(&ctx, provider, false) {
+            Some(super::Offered::Known(models)) => (models.clone(), None),
+            Some(super::Offered::Failed(error)) => (Vec::new(), Some(error.clone())),
+            Some(super::Offered::Asking(_)) | None => {
+                (Vec::new(), Some("Asking the agent…".into()))
+            }
+        };
+        let default = models.iter().find(|model| model.default);
+        let label = match models.iter().find(|model| model.id == chosen) {
+            Some(model) => model.name.clone(),
+            None if !chosen.is_empty() => chosen.clone(),
+            None => default.map_or("Default model".into(), |model| model.name.clone()),
+        };
+        let galley = theme::single_line(
+            ui.painter(),
+            &label,
+            20.0,
+            theme::colors().text,
+            (room - 43.0).clamp(40.0, 150.0),
+        );
+        let size = vec2(galley.size().x + 43.0, 34.0);
+        let (rect, response, color) =
+            theme::framed(ui, size, true, theme::colors().accent, "Model");
+        let top = rect.center().y - galley.size().y / 2.0;
+        ui.painter()
+            .galley_with_override_text_color(pos2(rect.left() + 11.0, top), galley, color);
+        theme::chevron(ui, rect, color);
+        if response.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(popup));
+            // A list the agent could not give is asked for again when the user looks.
+            self.offered(&ctx, provider, true);
+        }
+        let mut choice = None;
+        egui::popup_above_or_below_widget(
+            ui,
+            popup,
+            &response,
+            egui::AboveOrBelow::Above,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.set_min_width(210.0);
+                if let Some(problem) = &problem {
+                    ui.label(pixel(problem, 16.0).color(theme::colors().muted));
+                    return;
+                }
+                // Claude Code has a default of its own that follows its recommendation.
+                if provider == Provider::Claude {
+                    let name = default.map_or("Default".into(), |model| {
+                        format!("Default · {}", model.name)
+                    });
+                    if theme::option(ui, &name, chosen.is_empty()) {
+                        choice = Some(String::new());
+                    }
+                }
+                for model in &models {
+                    let active = model.id == chosen
+                        || chosen.is_empty() && model.default && provider == Provider::Codex;
+                    if theme::option(ui, &model.name, active) {
+                        choice = Some(model.id.clone());
+                    }
+                }
+            },
+        );
+        if let Some(model) = choice {
+            self.choose_model(provider, model);
+        }
+    }
+}
+
+/// What the user did with a listed conversation.
+enum Row {
+    Open,
+    /// Put it in the archive, or with false take it out.
+    Archive(bool),
+}
+
 /// One listed conversation. `state` is set for one going on unseen: true while it waits for
-/// the user's answer.
+/// the user's answer. `archived` is set when it can be archived, and tells whether it is.
 fn conversation(
     ui: &mut Ui,
     title: &str,
@@ -584,7 +735,8 @@ fn conversation(
     active: bool,
     state: Option<bool>,
     idle: bool,
-) -> bool {
+    archived: Option<bool>,
+) -> Option<Row> {
     let size = vec2(ui.available_width(), 34.0);
     let sense = if idle { Sense::click() } else { Sense::hover() };
     let (row, response) = ui.allocate_exact_size(size, sense);
@@ -598,14 +750,27 @@ fn conversation(
     };
     let title = title.replace(['\r', '\n'], " ");
     let text = format!("{prefix}{}", title.to_uppercase());
-    let galley = theme::single_line(ui.painter(), &text, 22.0, color, row.width() - 8.0);
+    let button = if archived.is_some() { theme::BOX } else { 0.0 };
+    let galley = theme::single_line(ui.painter(), &text, 22.0, color, row.width() - 8.0 - button);
     let top = row.center().y - galley.size().y / 2.0;
     ui.painter().galley(pos2(row.left(), top), galley, color);
     let kind = egui::WidgetType::SelectableLabel;
     response.widget_info(|| egui::WidgetInfo::selected(kind, idle, active, &title));
-    response
+    let opened = response
         .on_hover_text(format!("{provider} · {title}"))
-        .clicked()
+        .clicked();
+    if let Some(archived) = archived {
+        let (icon, hint) = if archived {
+            (Icon::Unarchive, "Restore from archive")
+        } else {
+            (Icon::Archive, "Archive")
+        };
+        let center = pos2(row.right() - theme::BOX / 2.0, row.center().y);
+        if theme::bare_icon_button(ui, icon, center, true, hint).clicked() {
+            return Some(Row::Archive(!archived));
+        }
+    }
+    opened.then_some(Row::Open)
 }
 
 /// The model server's state. Without room for the text only its colour remains.

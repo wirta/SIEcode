@@ -32,6 +32,10 @@ pub struct ModelSettings {
     pub auto_approve: bool,
     /// The window's colour theme by its key; an unknown or empty key is the first theme.
     pub theme: String,
+    /// The models chosen for Claude Code and Codex, by the names the agents list them under;
+    /// empty for the agent's own default.
+    pub claude_model: String,
+    pub codex_model: String,
 }
 
 impl Default for ModelSettings {
@@ -54,6 +58,8 @@ impl Default for ModelSettings {
             trace: false,
             auto_approve: false,
             theme: String::new(),
+            claude_model: String::new(),
+            codex_model: String::new(),
         }
     }
 }

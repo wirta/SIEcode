@@ -280,8 +280,12 @@ siecode map --project C:\Projects\MyApp -- "history"
 
 `siecode gui` (or starting `siecode` with no arguments) opens the window. Choose a project with
 **CHANGE** at the top, pick a model or agent at the bottom, and send with Enter or the arrow;
-Shift+Enter starts a new line. Conversations are on the left and file changes and activity on the
-right: click a changed file to see its difference over the whole window. **ACTIVITY** shows what
+Shift+Enter starts a new line. With Claude Code or Codex a second button beside the agent shows the
+model it uses and lets you choose another; the list comes from the agent itself, and the open
+conversation switches with your next message. Claude Code never credits itself in commits or pull
+requests that it writes in SIECode. Conversations are on the left; the box at the end of each row
+moves it to **ARCHIVE** below them, which opens like the sections on the right and brings a
+conversation back the same way. File changes and activity are on the right: click a changed file to see its difference over the whole window. **ACTIVITY** shows what
 happens **now** (what the agent is doing, for how long, a question waiting for your answer, calls
 that have not returned with what the agent said they are for and their latest output line, and
 commands in the background), what

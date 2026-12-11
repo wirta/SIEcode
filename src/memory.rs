@@ -59,6 +59,11 @@ pub(crate) fn database(project: &Path) -> Result<Connection, String> {
             original BLOB,
             mode INTEGER,
             expected TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS archived_sessions(
+            provider TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            PRIMARY KEY(provider, session_id)
         );",
     )
     .map_err(db_error)?;
@@ -277,10 +282,54 @@ pub struct DesktopSession {
     pub id: String,
     pub title: String,
     pub provider: String,
+    /// Put away by the user: listed under ARCHIVE instead of with the conversations.
+    pub archived: bool,
 }
 
 #[cfg(windows)]
 pub fn desktop_threads(project: &Path) -> Result<Vec<DesktopSession>, String> {
+    let mut threads = listed_threads(project)?;
+    let local = project.join(".siecode/local.sqlite");
+    if local.try_exists().map_err(|error| error.to_string())? {
+        let db = database(project)?;
+        let mut statement = db
+            .prepare("SELECT provider, session_id FROM archived_sessions")
+            .map_err(db_error)?;
+        let archived = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(db_error)?
+            .collect::<Result<std::collections::HashSet<_>, _>>()
+            .map_err(db_error)?;
+        for thread in &mut threads {
+            thread.archived = archived.contains(&(thread.provider.clone(), thread.id.clone()));
+        }
+    }
+    Ok(threads)
+}
+
+/// Put a conversation away under ARCHIVE, or bring it back.
+#[cfg(windows)]
+pub fn set_archived(
+    project: &Path,
+    provider: &str,
+    session: &str,
+    archived: bool,
+) -> Result<(), String> {
+    let db = database(project)?;
+    let sql = if archived {
+        "INSERT OR IGNORE INTO archived_sessions(provider, session_id) VALUES (?1, ?2)"
+    } else {
+        "DELETE FROM archived_sessions WHERE provider = ?1 AND session_id = ?2"
+    };
+    db.execute(sql, params![provider, session])
+        .map_err(db_error)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn listed_threads(project: &Path) -> Result<Vec<DesktopSession>, String> {
     let local = project.join(".siecode/local.sqlite");
     let mut threads = Vec::new();
     if local.try_exists().map_err(|error| error.to_string())? {
@@ -297,6 +346,7 @@ pub fn desktop_threads(project: &Path) -> Result<Vec<DesktopSession>, String> {
                     id: row.get(0)?,
                     title: row.get(1)?,
                     provider: "local".into(),
+                    archived: false,
                 })
             })
             .map_err(db_error)?
@@ -316,6 +366,7 @@ pub fn desktop_threads(project: &Path) -> Result<Vec<DesktopSession>, String> {
             id: String::new(),
             title,
             provider: "local".into(),
+            archived: false,
         }));
         let mut statement = db
             .prepare(
@@ -332,6 +383,7 @@ pub fn desktop_threads(project: &Path) -> Result<Vec<DesktopSession>, String> {
                     id: row.get(0)?,
                     title: row.get(1)?,
                     provider: row.get(2)?,
+                    archived: false,
                 })
             })
             .map_err(db_error)?;
@@ -360,6 +412,7 @@ pub fn desktop_threads(project: &Path) -> Result<Vec<DesktopSession>, String> {
                 id,
                 title: text.split_whitespace().collect::<Vec<_>>().join(" "),
                 provider: "local".into(),
+                archived: false,
             })
         })
         .map_err(db_error)?;
@@ -463,4 +516,33 @@ fn read_only(path: &Path) -> Result<Connection, String> {
 
 fn db_error(error: rusqlite::Error) -> String {
     format!("Project memory: {error}")
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_archived_conversation_stays_archived_until_restored() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        record_agent_turn(project, "claude", "one", "First question", "answer").unwrap();
+        record_agent_turn(project, "codex", "two", "Second question", "answer").unwrap();
+        let archived = |project| -> Vec<(String, bool)> {
+            desktop_threads(project)
+                .unwrap()
+                .into_iter()
+                .map(|thread| (thread.id, thread.archived))
+                .collect()
+        };
+        set_archived(project, "claude", "one", true).unwrap();
+        // Archiving twice keeps one entry.
+        set_archived(project, "claude", "one", true).unwrap();
+        assert_eq!(
+            archived(project),
+            [("two".to_owned(), false), ("one".to_owned(), true)]
+        );
+        set_archived(project, "claude", "one", false).unwrap();
+        assert!(archived(project).iter().all(|(_, archived)| !archived));
+    }
 }

@@ -86,7 +86,13 @@ impl Workspace {
                 .count();
         let view = &self.inspector;
         // The open sections share the height their headings leave.
-        let heads = CHANGES_HEAD + SECTION_HEAD + if outputs > 0 { SECTION_HEAD } else { 0.0 };
+        let heads = CHANGES_HEAD
+            + theme::SECTION_HEAD
+            + if outputs > 0 {
+                theme::SECTION_HEAD
+            } else {
+                0.0
+            };
         let open = [
             view.changes_open,
             view.activity_open,
@@ -98,7 +104,7 @@ impl Workspace {
 
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), CHANGES_HEAD));
         let count = self.changes.len().to_string();
-        heading(
+        theme::collapsible_heading(
             ui,
             head,
             "CHANGES",
@@ -113,10 +119,10 @@ impl Workspace {
         theme::rule(ui, inner, split, theme::colors().edge);
         let head = Rect::from_min_size(
             pos2(inner.left(), split + 1.0),
-            vec2(inner.width(), SECTION_HEAD),
+            vec2(inner.width(), theme::SECTION_HEAD),
         );
         let count = self.activity.len().to_string();
-        heading(
+        theme::collapsible_heading(
             ui,
             head,
             "ACTIVITY",
@@ -134,10 +140,10 @@ impl Workspace {
         theme::rule(ui, inner, split, theme::colors().edge);
         let head = Rect::from_min_size(
             pos2(inner.left(), split + 1.0),
-            vec2(inner.width(), SECTION_HEAD),
+            vec2(inner.width(), theme::SECTION_HEAD),
         );
         let count = outputs.to_string();
-        heading(ui, head, "OUTPUT", &count, &mut self.inspector.output_open);
+        theme::collapsible_heading(ui, head, "OUTPUT", &count, &mut self.inspector.output_open);
         if open[2] {
             let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), inner.bottom()));
             self.output(ui, rect, &processes);
@@ -425,36 +431,8 @@ impl Workspace {
     }
 }
 
-/// The heights of the CHANGES heading, which stands below the panel's top, and of the
-/// headings below it.
+/// The height of the CHANGES heading, which stands below the panel's top.
 const CHANGES_HEAD: f32 = 73.0;
-const SECTION_HEAD: f32 = 59.0;
-
-fn heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, open: &mut bool) {
-    let rect = rect.translate(vec2(0.0, 1.0));
-    theme::heading(ui, rect, title);
-    let (icon, hint) = if *open {
-        (Icon::Minus, "Collapse")
-    } else {
-        (Icon::Plus, "Expand")
-    };
-    // The minus, the wider sign, ends where the panel's content ends.
-    let center = pos2(rect.right() - 7.0, rect.center().y);
-    // Counted from the button, so the headings' lengths do not move the numbers.
-    ui.painter().text(
-        pos2(center.x - theme::BOX / 2.0 - 8.0, center.y),
-        egui::Align2::RIGHT_CENTER,
-        count,
-        theme::font(19.0),
-        theme::colors().muted,
-    );
-    let toggle = ui.push_id(title, |ui| {
-        theme::bare_icon_button(ui, icon, center, true, hint).clicked()
-    });
-    if toggle.inner {
-        *open = !*open;
-    }
-}
 
 /// The title of a part of the activity list, as tall as a button, which `add` may put at
 /// its right end. The rows below bring their own rules.

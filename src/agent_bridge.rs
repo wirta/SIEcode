@@ -36,6 +36,25 @@ pub struct Turn<'a> {
     pub warning: &'a dyn Fn(&str),
     /// The images attached to the user's message.
     pub images: &'a [std::path::PathBuf],
+    /// The model the user chose for the agent by its [`Model::id`]; empty for the agent's own
+    /// default.
+    pub model: &'a str,
+}
+
+/// A model an agent offers, as the agent itself lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    /// What the agent takes as the model's name.
+    pub id: String,
+    /// What the user sees.
+    pub name: String,
+    /// The one the agent uses when none is chosen.
+    pub default: bool,
+}
+
+/// The models Codex or Claude Code offers, from a short-lived process of its own.
+pub fn models(agent: &Agent, project: &Path) -> Result<Vec<Model>, String> {
+    Running::start(agent, project, "", None, Box::new(|| {}))?.models()
 }
 
 /// The agent process that serves the open conversation. It stays open between messages, so
@@ -82,6 +101,14 @@ impl Running {
         }
     }
 
+    /// The models the agent offers.
+    pub fn models(&mut self) -> Result<Vec<Model>, String> {
+        match self {
+            Self::Claude(claude) => Ok(claude.models.clone()),
+            Self::Codex(codex) => codex.models(),
+        }
+    }
+
     /// True when the agent has started a turn of its own; only Claude Code does.
     pub fn stirring(&mut self) -> bool {
         match self {
@@ -120,7 +147,7 @@ impl Codex {
     ) -> Result<Self, String> {
         let agent = Agent::Codex;
         let mut command = agent.executable()?;
-        agent.attach_map(&mut command, project)?;
+        agent.prepare(&mut command, project)?;
         command.args(["app-server", "--listen", "stdio://"]);
         Self::over(
             Wire::start(command, project, trace, notify)?,
@@ -203,8 +230,20 @@ impl Codex {
     /// steer the running turn; one Codex no longer takes becomes the next turn.
     pub fn turn(&mut self, prompt: &str, turn: &Turn<'_>) -> Result<Inspection, String> {
         let input = Self::message(prompt, turn.images)?;
-        let started = self.request("turn/start", json!({"threadId":self.thread,"input":input}))?;
+        let mut params = json!({"threadId":self.thread,"input":input});
+        // The model stays with the thread's later turns, too.
+        if !turn.model.is_empty() {
+            params["model"] = json!(turn.model);
+        }
+        let started = self.request("turn/start", params)?;
         self.follow(started, turn)
+    }
+
+    /// The models Codex offers. Only the first page is asked for; it holds the current ones.
+    fn models(&mut self) -> Result<Vec<Model>, String> {
+        let id = self.request("model/list", json!({}))?;
+        let listed = Self::reply(&self.wire, id)?;
+        Ok(codex_models(&listed))
     }
 
     /// Compact the thread's context now. Codex runs it as a turn of its own.
@@ -497,6 +536,10 @@ pub struct Claude {
     backups: std::collections::BTreeMap<String, Vec<String>>,
     window: usize,
     compactions: usize,
+    /// The models Claude Code offers, from its answer when it started.
+    models: Vec<Model>,
+    /// The model last set in this process; empty until one is.
+    model: String,
 }
 
 impl Claude {
@@ -510,7 +553,7 @@ impl Claude {
     ) -> Result<Self, String> {
         let agent = Agent::Claude;
         let mut command = agent.executable()?;
-        agent.attach_map(&mut command, project)?;
+        agent.prepare(&mut command, project)?;
         command.args([
             "--print",
             "--verbose",
@@ -542,6 +585,7 @@ impl Claude {
 
     fn over(mut wire: Wire, project: &Path, session: &str) -> Result<Self, String> {
         wire.send(&json!({"type":"control_request","request_id":"siecode-init","request":{"subtype":"initialize"}}))?;
+        let models;
         let started = Instant::now();
         loop {
             let message = wire
@@ -555,6 +599,7 @@ impl Claude {
                         response["error"]
                     ));
                 }
+                models = claude_models(&response["response"]);
                 break;
             }
             if started.elapsed() > Duration::from_secs(60) {
@@ -569,6 +614,8 @@ impl Claude {
             backups: Default::default(),
             window: 200_000,
             compactions: 0,
+            models,
+            model: String::new(),
         })
     }
 
@@ -624,6 +671,20 @@ impl Claude {
     pub fn turn(&mut self, prompt: Option<&str>, turn: &Turn<'_>) -> Result<Inspection, String> {
         // The user's messages that Claude Code has not started yet.
         let mut waiting = 0usize;
+        // Claude Code takes a model for the rest of the conversation. The change goes ahead of
+        // the message, so the message gets the new model; its answer is not needed.
+        // Claude Code names its own default `default`.
+        if turn.model != self.model {
+            let model = if turn.model.is_empty() {
+                "default"
+            } else {
+                turn.model
+            };
+            let request = json!({"type":"control_request","request_id":"siecode-model",
+                "request":{"subtype":"set_model","model":model}});
+            self.wire.send(&request)?;
+            self.model = turn.model.to_owned();
+        }
         if let Some(prompt) = prompt {
             self.say(prompt, turn.images)?;
             waiting += 1;
@@ -899,6 +960,44 @@ fn capture_protected(
         }
         Err(error) => refused(format!("its review backup could not be made: {error}")),
     }
+}
+
+/// The models in Claude Code's answer to `initialize`. Its first, `default`, follows Claude
+/// Code's recommendation; it is listed by the model it stands for. Older models it lists
+/// as overflow are left out.
+fn claude_models(answer: &Value) -> Vec<Model> {
+    let listed = answer["models"].as_array().map_or(&[][..], Vec::as_slice);
+    let default = listed
+        .iter()
+        .find(|model| model["value"] == "default")
+        .and_then(|model| model["resolvedModel"].as_str());
+    listed
+        .iter()
+        .filter(|model| model["overflow"] != true && model["value"] != "default")
+        .filter_map(|model| {
+            Some(Model {
+                id: model["value"].as_str()?.to_owned(),
+                name: model["displayName"].as_str()?.to_owned(),
+                default: default.is_some() && model["resolvedModel"].as_str() == default,
+            })
+        })
+        .collect()
+}
+
+/// The models in Codex's answer to `model/list`.
+fn codex_models(answer: &Value) -> Vec<Model> {
+    let listed = answer["data"].as_array().map_or(&[][..], Vec::as_slice);
+    listed
+        .iter()
+        .filter_map(|model| {
+            let id = model["model"].as_str().or(model["id"].as_str())?;
+            Some(Model {
+                id: id.to_owned(),
+                name: model["displayName"].as_str().unwrap_or(id).to_owned(),
+                default: model["isDefault"] == true,
+            })
+        })
+        .collect()
 }
 
 /// The name a Codex item is shown under, or None for messages and reasoning.
@@ -1215,6 +1314,7 @@ mod tests {
             steer: &|| std::mem::take(&mut *steering.borrow_mut()),
             warning: &|_| {},
             images: &[],
+            model: "",
         };
         let mut codex = Codex::over(wire, root.path(), "existing").unwrap();
         let result = codex.turn("status", &turn).unwrap();
@@ -1268,6 +1368,7 @@ mod tests {
                 steer: &Vec::new,
                 warning: &|_| {},
                 images: &[],
+                model: "",
             },
         ) else {
             panic!("the request outlived the silence");
@@ -1312,12 +1413,100 @@ mod tests {
                     steer: &Vec::new,
                     warning: &|_| {},
                     images: &[],
+                    model: "",
                 },
             )
             .unwrap();
         assert_eq!(result.answer, "declined");
         assert_eq!(result.session.as_deref(), Some("fixture"));
     }
+    #[test]
+    fn claude_lists_its_models_and_takes_the_chosen_one_before_the_message() {
+        let root = tempfile::tempdir().unwrap();
+        // The model goes first, and once: the second turn with the same model sends none.
+        let wire = fixture(
+            r#"
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"},{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5"},{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet 5.5"},{"value":"claude-opus-4-7","resolvedModel":"claude-opus-4-7","displayName":"Opus 4.7","overflow":true}]}}}')
+            foreach ($answer in 'one', 'two') {
+                $first = [Console]::ReadLine() | ConvertFrom-Json
+                if ($answer -eq 'one') {
+                    if ($first.request.subtype -ne 'set_model' -or $first.request.model -ne 'sonnet') { exit 3 }
+                    $first = [Console]::ReadLine() | ConvertFrom-Json
+                }
+                if ($first.type -ne 'user') { exit 4 }
+                [Console]::WriteLine('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}')
+                [Console]::WriteLine('{"type":"result","session_id":"fixture","result":"' + $answer + '","is_error":false}')
+            }
+        "#,
+            root.path(),
+        );
+        let mut claude = Claude::over(wire, root.path(), "").unwrap();
+        let named: Vec<_> = claude
+            .models
+            .iter()
+            .map(|model| (model.id.as_str(), model.name.as_str(), model.default))
+            .collect();
+        assert_eq!(
+            named,
+            [("opus", "Opus 5.5", true), ("sonnet", "Sonnet 5.5", false)]
+        );
+        for answer in ["one", "two"] {
+            let turn = Turn {
+                cancelled: &AtomicBool::new(false),
+                delta: &|_| {},
+                activity: &|_, _| {},
+                call: &|_, _, _, _| {},
+                result: &|_, _| {},
+                output: &|_| {},
+                approval: &|_| false,
+                message: &|_| {},
+                context: &|_, _, _| {},
+                tasks: &|_| {},
+                steer: &Vec::new,
+                warning: &|_| {},
+                images: &[],
+                model: "sonnet",
+            };
+            assert_eq!(claude.turn(Some("hi"), &turn).unwrap().answer, answer);
+        }
+    }
+
+    /// Both agents list their models: `cargo test live_models -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the installed, signed-in Claude Code and Codex"]
+    fn live_models_are_listed_by_both_agents() {
+        let root = tempfile::tempdir().unwrap();
+        for agent in [Agent::Claude, Agent::Codex] {
+            let listed = models(&agent, root.path()).unwrap();
+            eprintln!("{listed:?}");
+            assert_eq!(listed.iter().filter(|model| model.default).count(), 1);
+        }
+    }
+
+    #[test]
+    fn codex_models_are_read_from_its_list() {
+        let listed = json!({"data":[
+            {"id":"gpt-6.2-sol","model":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","isDefault":true},
+            {"id":"gpt-6-luna","model":"gpt-6-luna","displayName":"GPT-6-Luna","isDefault":false}
+        ],"nextCursor":null});
+        assert_eq!(
+            codex_models(&listed),
+            [
+                Model {
+                    id: "gpt-6.2-sol".into(),
+                    name: "GPT-6.2-Sol".into(),
+                    default: true
+                },
+                Model {
+                    id: "gpt-6-luna".into(),
+                    name: "GPT-6-Luna".into(),
+                    default: false
+                },
+            ]
+        );
+    }
+
     #[test]
     fn claude_tool_results_are_paired_with_their_calls() {
         let root = tempfile::tempdir().unwrap();
@@ -1359,6 +1548,7 @@ mod tests {
                     steer: &Vec::new,
                     warning: &|_| {},
                     images: &[],
+                    model: "",
                 },
             )
             .unwrap();
@@ -1392,6 +1582,7 @@ mod tests {
             steer: &Vec::new,
             warning: &|text| eprintln!("warning: {text}"),
             images: &[],
+            model: "",
         };
         let ask = "Remember the word PELICAN. Reply only with OK.";
         let mut claude =
@@ -1455,6 +1646,7 @@ mod tests {
             steer: &Vec::new,
             warning: &|_| {},
             images: &images,
+            model: "",
         };
         let ask = "Which colour fills the attached image? Reply with one lowercase word.";
         let mut claude = Claude::start(root.path(), "", None, Box::new(|| {})).unwrap();
@@ -1489,6 +1681,7 @@ mod tests {
             steer: &Vec::new,
             warning: &|_| {},
             images: &[],
+            model: "",
         };
         let mut claude = Claude::start(root.path(), "", None, Box::new(|| {})).unwrap();
         let first = claude
@@ -1536,6 +1729,7 @@ mod tests {
             steer: &Vec::new,
             warning: &|_| {},
             images: &[],
+            model: "",
         };
         let mut codex = Codex::start(root.path(), "", None, Box::new(|| {})).unwrap();
         let first = codex
@@ -1603,6 +1797,7 @@ mod tests {
             steer: &Vec::new,
             warning: &|_| {},
             images: &[],
+            model: "",
         };
         let mut claude = Claude::over(wire, root.path(), "").unwrap();
         let answer = claude.turn(Some("status"), &turn).unwrap();

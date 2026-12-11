@@ -617,6 +617,10 @@ pub enum Icon {
     Maximize,
     Restore,
     Close,
+    /// A box with its lid: put a conversation away.
+    Archive,
+    /// An arrow out of an open box: bring a conversation back.
+    Unarchive,
 }
 
 fn frame(ui: &Ui, rect: Rect, response: &Response, enabled: bool, fill: Color32) -> Color32 {
@@ -719,6 +723,19 @@ fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, color: Color32, text: 
         Icon::Close => {
             line(at(-5.0, -5.0), at(5.0, 5.0));
             line(at(-5.0, 5.0), at(5.0, -5.0));
+        }
+        Icon::Archive => {
+            outline(at(-7.5, -6.5), at(7.5, -2.5));
+            outline(at(-6.0, -2.5), at(6.0, 6.5));
+            line(at(-2.5, 1.5), at(2.5, 1.5));
+        }
+        Icon::Unarchive => {
+            line(at(-6.0, 0.0), at(-6.0, 6.5));
+            line(at(-6.0, 6.5), at(6.0, 6.5));
+            line(at(6.0, 6.5), at(6.0, 0.0));
+            line(at(0.0, 3.5), at(0.0, -6.5));
+            line(at(0.0, -6.5), at(-3.5, -3.0));
+            line(at(0.0, -6.5), at(3.5, -3.0));
         }
     }
 }
@@ -925,6 +942,36 @@ pub fn short_rule(ui: &Ui, left: f32, top: f32) {
 pub fn rule(ui: &Ui, rect: Rect, top: f32, color: Color32) {
     let line = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), LINE));
     ui.painter().rect_filled(line, 0.0, color);
+}
+
+/// The height of a side panel section's heading below the first: ACTIVITY, OUTPUT, ARCHIVE.
+pub const SECTION_HEAD: f32 = 59.0;
+
+/// A side panel section's heading with its count and the sign that opens and closes it.
+pub fn collapsible_heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, open: &mut bool) {
+    let rect = rect.translate(vec2(0.0, 1.0));
+    heading(ui, rect, title);
+    let (icon, hint) = if *open {
+        (Icon::Minus, "Collapse")
+    } else {
+        (Icon::Plus, "Expand")
+    };
+    // The minus, the wider sign, ends where the panel's content ends.
+    let center = pos2(rect.right() - 7.0, rect.center().y);
+    // Counted from the button, so the headings' lengths do not move the numbers.
+    ui.painter().text(
+        pos2(center.x - BOX / 2.0 - 8.0, center.y),
+        egui::Align2::RIGHT_CENTER,
+        count,
+        font(19.0),
+        colors().muted,
+    );
+    let toggle = ui.push_id(title, |ui| {
+        bare_icon_button(ui, icon, center, true, hint).clicked()
+    });
+    if toggle.inner {
+        *open = !*open;
+    }
 }
 
 /// One choice in an open list.

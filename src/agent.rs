@@ -137,9 +137,9 @@ impl Agent {
             .map_err(|error| format!("The sign-in did not start: {error}"))
     }
 
-    /// Offer the project map to the agent as an MCP server. The map only reads, so the agent
-    /// may use it without asking.
-    pub(crate) fn attach_map(&self, command: &mut Command, project: &Path) -> Result<(), String> {
+    /// Set the agent up for SIECode: offer it the project map as an MCP server, which only
+    /// reads, so the agent may use it without asking. Claude Code also gets [`CLAUDE_SETTINGS`].
+    pub(crate) fn prepare(&self, command: &mut Command, project: &Path) -> Result<(), String> {
         let program = std::env::current_exe()
             .map_err(|error| format!("Cannot find SIECode itself: {error}"))?;
         let (program, project) = (program.to_string_lossy(), project.to_string_lossy());
@@ -151,6 +151,7 @@ impl Agent {
                     "args": ["mcp", "--project", project],
                 }}});
                 command
+                    .arg(format!("--settings={CLAUDE_SETTINGS}"))
                     .arg(format!("--mcp-config={servers}"))
                     .arg("--allowedTools=mcp__siecode__map")
                     .arg(format!(
@@ -205,7 +206,7 @@ impl Agent {
             return Err("The inspection prompt exceeds 32 KiB".into());
         }
         let mut command = self.executable()?;
-        self.attach_map(&mut command, project)?;
+        self.prepare(&mut command, project)?;
         match self {
             Self::Codex | Self::Local => {
                 command.args([
@@ -427,7 +428,7 @@ impl Agent {
             return Err("use --resume ID to give Codex a follow-up prompt at launch".into());
         }
         let mut command = self.executable()?;
-        self.attach_map(&mut command, project)?;
+        self.prepare(&mut command, project)?;
         command.current_dir(project);
         match (&self, session) {
             (Self::Codex | Self::Local, Session::New) => {}
@@ -460,15 +461,37 @@ impl Agent {
     }
 }
 
+/// Settings every Claude Code session gets from SIECode: no credit for Claude in commits and
+/// pull requests. SIECode starts it without the user's own settings files, so a preference
+/// kept there does not reach it. `includeCoAuthoredBy` is the older name of the setting.
+pub const CLAUDE_SETTINGS: &str =
+    r#"{"attribution":{"commit":"","pr":""},"includeCoAuthoredBy":false}"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn claude_writes_commits_without_crediting_itself() {
+        let mut command = Command::new("claude");
+        Agent::Claude
+            .prepare(&mut command, Path::new(r"C:\work\app"))
+            .unwrap();
+        let settings = command
+            .get_args()
+            .find_map(|arg| arg.to_str()?.strip_prefix("--settings=").map(str::to_owned))
+            .unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+        assert_eq!(settings["attribution"]["commit"], "");
+        assert_eq!(settings["attribution"]["pr"], "");
+        assert_eq!(settings["includeCoAuthoredBy"], false);
+    }
+
+    #[test]
     fn codex_gets_the_map_and_its_instruction() {
         let mut command = Command::new("codex");
         Agent::Codex
-            .attach_map(&mut command, Path::new(r"C:\work\app"))
+            .prepare(&mut command, Path::new(r"C:\work\app"))
             .unwrap();
         let args: Vec<String> = command
             .get_args()
