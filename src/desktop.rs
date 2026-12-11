@@ -593,7 +593,9 @@ impl Workspace {
             if let Err(error) = server.stop() {
                 self.fail(error.to_string());
             }
-            self.server_output = server.output();
+            // A server stopped on purpose has nothing more to say; the output of one that
+            // failed stays, as it tells why.
+            self.server_output.clear();
             self.log("Model server stopped");
         }
     }
@@ -1327,20 +1329,13 @@ impl Workspace {
         }
     }
 
-    /// Approve every change of the agent's that does not conflict with the user's own edits.
+    /// Approve the agents' changes for the auto approve setting; `file_review` decides which.
     fn approve_all(&mut self, ctx: &egui::Context) {
         self.start(ctx, "Approving changes", false, move |project, _, emit| {
-            let paths: Vec<String> = file_review::pending_files(project)?
-                .into_iter()
-                .filter(|file| file.status != "conflict")
-                .map(|file| file.path)
-                .collect();
-            if paths.is_empty() {
-                return Ok(Output::Decided(Vec::new()));
+            let results = file_review::approve_agent_changes(project)?;
+            if !results.is_empty() {
+                emit_changes(project, emit);
             }
-            let approve = file_review::Decision::Approve;
-            let results = file_review::decide_files(project, &paths, approve);
-            emit_changes(project, emit);
             Ok(Output::Decided(results))
         });
     }

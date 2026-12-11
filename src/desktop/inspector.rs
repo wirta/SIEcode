@@ -58,9 +58,11 @@ pub struct Activity {
 
 #[derive(Default)]
 pub struct Inspector {
-    /// Both sections start minimized. Their counters tell when something arrives.
+    /// The sections start minimized. Their counters tell when something arrives.
     changes_open: bool,
     activity_open: bool,
+    /// Shown only while there is output: the model server's, a command's or a process's.
+    output_open: bool,
     /// The process whose output is shown instead of everything.
     process: Option<u64>,
     /// Activity rows opened to show their content.
@@ -76,43 +78,69 @@ impl Workspace {
             pos2(rect.left() + theme::INSET, rect.top()),
             pos2(rect.right() - theme::SECTION, rect.bottom()),
         );
-        let head = Rect::from_min_size(inner.min, vec2(inner.width(), 73.0));
+        let processes = self.processes.views(&self.chat.session);
+        let outputs = processes.len()
+            + [&self.server_output, &self.command_output]
+                .iter()
+                .filter(|text| !text.is_empty())
+                .count();
+        let view = &self.inspector;
+        // The open sections share the height their headings leave.
+        let heads = CHANGES_HEAD + SECTION_HEAD + if outputs > 0 { SECTION_HEAD } else { 0.0 };
+        let open = [
+            view.changes_open,
+            view.activity_open,
+            view.output_open && outputs > 0,
+        ];
+        let share =
+            (inner.height() - heads) / open.iter().filter(|open| **open).count().max(1) as f32;
+        let height = |open: bool| if open { share } else { 0.0 };
+
+        let head = Rect::from_min_size(inner.min, vec2(inner.width(), CHANGES_HEAD));
         let count = self.changes.len().to_string();
-        let view = &mut self.inspector;
-        heading(ui, head, "CHANGES", &count, &mut view.changes_open);
-        let body = inner.bottom() - head.bottom();
-        let changes = match (view.changes_open, view.activity_open) {
-            (false, _) => 0.0,
-            (true, false) => body - 60.0,
-            (true, true) => body / 2.0,
-        };
-        let split = head.bottom() + changes;
-        if changes > 0.0 {
+        heading(
+            ui,
+            head,
+            "CHANGES",
+            &count,
+            &mut self.inspector.changes_open,
+        );
+        let split = head.bottom() + height(open[0]);
+        if open[0] {
             let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
             self.change_list(ui, rect);
         }
         theme::rule(ui, inner, split, theme::colors().edge);
-        let head = Rect::from_min_size(pos2(inner.left(), split + 1.0), vec2(inner.width(), 59.0));
+        let head = Rect::from_min_size(
+            pos2(inner.left(), split + 1.0),
+            vec2(inner.width(), SECTION_HEAD),
+        );
         let count = self.activity.len().to_string();
-        let open = &mut self.inspector.activity_open;
-        heading(ui, head, "ACTIVITY", &count, open);
-        if !*open {
+        heading(
+            ui,
+            head,
+            "ACTIVITY",
+            &count,
+            &mut self.inspector.activity_open,
+        );
+        let split = head.bottom() + height(open[1]);
+        if open[1] {
+            let list = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
+            self.activity_list(ui, list);
+        }
+        if outputs == 0 {
             return;
         }
-        let processes = self.processes.views(&self.chat.session);
-        let silent =
-            processes.is_empty() && self.server_output.is_empty() && self.command_output.is_empty();
-        let terminal = if silent {
-            0.0
-        } else {
-            ((inner.bottom() - split) * 0.4).max(105.0)
-        };
-        let top = (inner.bottom() - terminal).max(head.bottom());
-        let list = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), top));
-        self.activity_list(ui, list);
-        if !silent {
-            let output = Rect::from_min_max(pos2(inner.left(), top), inner.right_bottom());
-            self.output(ui, output, &processes);
+        theme::rule(ui, inner, split, theme::colors().edge);
+        let head = Rect::from_min_size(
+            pos2(inner.left(), split + 1.0),
+            vec2(inner.width(), SECTION_HEAD),
+        );
+        let count = outputs.to_string();
+        heading(ui, head, "OUTPUT", &count, &mut self.inspector.output_open);
+        if open[2] {
+            let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), inner.bottom()));
+            self.output(ui, rect, &processes);
         }
     }
 
@@ -300,22 +328,9 @@ impl Workspace {
         );
     }
 
+    /// The output section's body: which process to show, then its output.
     fn output(&mut self, ui: &mut Ui, rect: Rect, processes: &[View]) {
-        theme::rule(ui, rect, rect.top(), theme::colors().edge);
-        let start = rect.min + vec2(0.0, theme::LINE);
-        let head = Rect::from_min_size(start, vec2(rect.width(), 29.0));
-        let title = ">_  MODEL SERVER / COMMAND OUTPUT";
-        let galley = theme::single_line(
-            ui.painter(),
-            title,
-            16.0,
-            theme::colors().label,
-            head.width(),
-        );
-        let at = head.left_center() - vec2(0.0, galley.size().y / 2.0);
-        ui.painter().galley(at, galley, theme::colors().label);
-        theme::rule(ui, head, head.bottom() - theme::LINE, theme::colors().slate);
-        let mut body = Rect::from_min_max(head.left_bottom() + vec2(0.0, 7.0), rect.max);
+        let mut body = rect;
         let mut shown = None;
         if !processes.is_empty() {
             let row = Rect::from_min_size(body.min, vec2(body.width(), 30.0));
@@ -409,6 +424,11 @@ impl Workspace {
         shown
     }
 }
+
+/// The heights of the CHANGES heading, which stands below the panel's top, and of the
+/// headings below it.
+const CHANGES_HEAD: f32 = 73.0;
+const SECTION_HEAD: f32 = 59.0;
 
 fn heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, open: &mut bool) {
     let rect = rect.translate(vec2(0.0, 1.0));

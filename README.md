@@ -288,7 +288,8 @@ commands in the background), what
 **this conversation** has done (context in use, turns, calls, file reads, map questions against
 the agent's own searches, and the latest result of each test command), and a **log** of what the
 conversation does not show, such as errors, retries and permission decisions, which its CLEAR
-button empties. F11 toggles full screen. While an agent works, the mascot at the end of the
+button empties. **OUTPUT** below it appears while there is output from the model server, a command
+or a background process; stopping the model server clears its part. F11 toggles full screen. While an agent works, the mascot at the end of the
 conversation acts out what it does: it munches files it reads, digs when it searches, fidgets
 through test runs and ponders while it thinks. It dozes while only background commands run, and
 shows for how long and what the agent did last. Every tool call appears in the conversation, and
@@ -326,7 +327,9 @@ is never covered by a saved rule. SIECode's own map never asks, because it only 
 
 Every edit an agent makes is backed up and waits in **CHANGES** for you to approve or revert it.
 For long sessions, **SETTINGS > PERMISSIONS > Auto approve changes** approves them as each turn
-ends; a change that conflicts with your own edits still waits. When SIECode cannot back an edit
+ends. That includes an edited file that changed again afterwards, for example when the agent ran a
+formatter, because approving keeps the file as it is. Only a proposal whose file changed since it
+was made still waits, as applying it would undo that change. When SIECode cannot back an edit
 up, the agent is told why instead of being told that you declined it, and the reason appears in
 **ACTIVITY**. **SETTINGS > DEBUG** shows the SIECode version, to match a problem to its source.
 

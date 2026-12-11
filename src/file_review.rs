@@ -143,6 +143,40 @@ pub fn decide_files(project: &Path, paths: &[String], decision: Decision) -> Vec
         .collect()
 }
 
+/// Approve every change the agents made, for the auto approve setting. Approving an edit
+/// keeps the file as it is and only drops its backup, so an edit that a command, a cut-short
+/// call or the user changed since is approved too. A proposal is written when approved, so
+/// one whose file changed since stays for the user: writing it would undo that change.
+pub fn approve_agent_changes(project: &Path) -> Result<Vec<String>, String> {
+    let pending = pending_files(project)?;
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let proposals: Vec<String> = if project
+        .join(".siecode/local.sqlite")
+        .try_exists()
+        .map_err(error)?
+    {
+        let db = database(project)?;
+        let mut statement = db
+            .prepare("SELECT path FROM proposed_files")
+            .map_err(error)?;
+        statement
+            .query_map([], |row| row.get(0))
+            .map_err(error)?
+            .collect::<Result<_, _>>()
+            .map_err(error)?
+    } else {
+        Vec::new()
+    };
+    let paths: Vec<String> = pending
+        .into_iter()
+        .filter(|file| file.status != "conflict" || !proposals.contains(&file.path))
+        .map(|file| file.path)
+        .collect();
+    Ok(decide_files(project, &paths, Decision::Approve))
+}
+
 pub fn decide(project: &Path, name: &str, decision: Decision) -> Result<String, String> {
     let path = target(project, name)?;
     if project
@@ -1094,6 +1128,55 @@ mod tests {
         assert!(preview(project, "a.txt").unwrap().contains("before"));
         decide(project, "a.txt", Decision::Revert).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"before");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn auto_approval_takes_edits_changed_since_but_not_stale_proposals() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        let edited = project.join("a.txt");
+        fs::write(&edited, b"before").unwrap();
+        let files = capture_agent_files(project, &[edited.to_str().unwrap()]).unwrap();
+        fs::write(&edited, b"agent edit").unwrap();
+        finish_agent_files(project, &files.paths, true).unwrap();
+        // The agent's own formatter changes the file after its edit.
+        fs::write(&edited, b"formatted").unwrap();
+        // An edit whose call was cut short stays unverified.
+        let cut = project.join("c.txt");
+        fs::write(&cut, b"before").unwrap();
+        let files = capture_agent_files(project, &[cut.to_str().unwrap()]).unwrap();
+        fs::write(&cut, b"half").unwrap();
+        finish_agent_files(project, &files.paths, false).unwrap();
+        // A proposal, after which the user edits its file.
+        fs::write(project.join("b.txt"), "one\n").unwrap();
+        let base = snapshot(project, "b.txt").unwrap();
+        propose_batch(project, &[("b.txt", "two\n", Some(base.as_str()))]).unwrap();
+        fs::write(project.join("b.txt"), "mine\n").unwrap();
+        let statuses: Vec<_> = pending_files(project)
+            .unwrap()
+            .into_iter()
+            .map(|file| (file.path, file.status))
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                ("b.txt".to_owned(), "conflict"),
+                ("a.txt".to_owned(), "conflict"),
+                ("c.txt".to_owned(), "conflict"),
+            ]
+        );
+        let results = approve_agent_changes(project).unwrap();
+        assert_eq!(results, ["Approved: a.txt", "Approved: c.txt"]);
+        assert_eq!(fs::read(&edited).unwrap(), b"formatted");
+        assert_eq!(fs::read(&cut).unwrap(), b"half");
+        let left: Vec<_> = pending_files(project)
+            .unwrap()
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        assert_eq!(left, ["b.txt"]);
+        assert_eq!(fs::read_to_string(project.join("b.txt")).unwrap(), "mine\n");
     }
 
     #[test]
