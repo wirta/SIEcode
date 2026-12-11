@@ -11,7 +11,6 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
     vec2,
 };
-use std::collections::HashSet;
 
 pub struct Change {
     pub path: String,
@@ -65,8 +64,6 @@ pub struct Inspector {
     output_open: bool,
     /// The process whose output is shown instead of everything.
     process: Option<u64>,
-    /// Activity rows opened to show their content.
-    expanded: HashSet<u64>,
     /// The file whose difference fills the window.
     review: Option<String>,
 }
@@ -80,10 +77,11 @@ impl Workspace {
         );
         let processes = self.processes.views(&self.chat.session);
         let outputs = processes.len()
-            + [&self.server_output, &self.command_output]
+            + [&self.server_output, self.command_output()]
                 .iter()
                 .filter(|text| !text.is_empty())
                 .count();
+        let now = self.now(ui.ctx());
         let view = &self.inspector;
         // The open sections share the height their headings leave.
         let heads = CHANGES_HEAD
@@ -121,7 +119,8 @@ impl Workspace {
             pos2(inner.left(), split + 1.0),
             vec2(inner.width(), theme::SECTION_HEAD),
         );
-        let count = self.activity.len().to_string();
+        // What is going on besides the agent's own state.
+        let count = (now.len() - 1).to_string();
         theme::collapsible_heading(
             ui,
             head,
@@ -132,7 +131,7 @@ impl Workspace {
         let split = head.bottom() + height(open[1]);
         if open[1] {
             let list = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
-            self.activity_list(ui, list);
+            self.activity_list(ui, list, &now);
         }
         if outputs == 0 {
             return;
@@ -268,33 +267,52 @@ impl Workspace {
         }
     }
 
-    fn activity_list(&mut self, ui: &mut Ui, rect: Rect) {
-        let mut ui = theme::area(ui, rect, "activity", theme::column());
+    /// The command output the OUTPUT section shows: the open conversation's, when the user
+    /// chose to see it there.
+    fn command_output(&self) -> &str {
+        if self.preferences.model.output_panel {
+            &self.chat.output
+        } else {
+            ""
+        }
+    }
+
+    /// The name of the OUTPUT section's view of everything but one process.
+    fn all_output(&self) -> &'static str {
+        if self.preferences.model.output_panel {
+            "Model server and commands"
+        } else {
+            "Model server"
+        }
+    }
+
+    /// What happens now in the open conversation; its first row is the agent's state.
+    fn now(&self, ctx: &egui::Context) -> Vec<Activity> {
         let working = self
             .chat
             .work
             .as_ref()
             .map(|work| (work.started.elapsed(), self.chat.doing.as_str()));
         if working.is_some() || self.chat.overview.ticking() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(1));
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         let asking = self
             .chat
             .approval
             .as_ref()
             .map(|approval| approval.title.as_str());
-        let now = self
-            .chat
-            .overview
-            .now(working, asking, &self.command_output);
+        self.chat.overview.now(working, asking, &self.chat.output)
+    }
+
+    /// What happens now and what the conversation has done. Problems are told in the
+    /// conversation itself, and the rest of the record is in the debug export.
+    fn activity_list(&mut self, ui: &mut Ui, rect: Rect, now: &[Activity]) {
+        let mut ui = theme::area(ui, rect, "activity", theme::column());
         let context = self
             .chat
             .context
             .map(|context| (context.tokens, context.budget, context.compactions));
         let totals = self.chat.overview.totals(context, self.changes.len());
-        let expanded = &mut self.inspector.expanded;
-        let activity = &mut self.activity;
         theme::scroll(
             &mut ui,
             "activity",
@@ -302,33 +320,12 @@ impl Workspace {
             |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 section(ui, "NOW", |_| {});
-                for entry in &now {
-                    ui.push_id(entry.id, |ui| activity_row(ui, entry, false));
+                for entry in now {
+                    ui.push_id(entry.id, |ui| activity_row(ui, entry));
                 }
                 section(ui, "THIS CONVERSATION", |_| {});
                 for entry in &totals {
-                    ui.push_id(entry.id, |ui| activity_row(ui, entry, false));
-                }
-                // Only the log is cleared; the parts above always show the present.
-                section(ui, "LOG", |ui| {
-                    if button("CLEAR")
-                        .icon(Icon::Minus)
-                        .size(DECISION_TEXT)
-                        .height(DECISION_HEIGHT)
-                        .fill(theme::colors().accent)
-                        .enabled(!activity.is_empty())
-                        .clicked(ui)
-                    {
-                        activity.clear();
-                        expanded.clear();
-                    }
-                });
-                for entry in activity.iter().rev().take(70) {
-                    let open = expanded.contains(&entry.id);
-                    let toggled = ui.push_id(entry.id, |ui| activity_row(ui, entry, open));
-                    if toggled.inner && !expanded.remove(&entry.id) {
-                        expanded.insert(entry.id);
-                    }
+                    ui.push_id(entry.id, |ui| activity_row(ui, entry));
                 }
             },
         );
@@ -360,7 +357,7 @@ impl Workspace {
                     chat::output(ui, process.output.trim_end(), color);
                     return;
                 }
-                for text in [&self.server_output, &self.command_output] {
+                for text in [self.server_output.as_str(), self.command_output()] {
                     if !text.is_empty() {
                         chat::output(ui, text.trim_end(), color);
                     }
@@ -400,7 +397,8 @@ impl Workspace {
             theme::colors().accent,
             "Process output",
         );
-        let label = shown.map_or("Model server / all commands", |process| &process.label);
+        let all = self.all_output();
+        let label = shown.map_or(all, |process| &process.label);
         let galley = theme::single_line(row.painter(), label, 16.0, color, select.width() - 34.0);
         let top = select.center().y - galley.size().y / 2.0;
         row.painter()
@@ -417,7 +415,7 @@ impl Workspace {
             egui::PopupCloseBehavior::CloseOnClick,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                if theme::option(ui, "Model server / all commands", shown.is_none()) {
+                if theme::option(ui, all, shown.is_none()) {
                     self.inspector.process = None;
                 }
                 for process in processes {
@@ -458,9 +456,8 @@ fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 /// One activity line. A line with content opens and closes on a click, and returns true then.
-fn activity_row(ui: &mut Ui, entry: &Activity, open: bool) -> bool {
+fn activity_row(ui: &mut Ui, entry: &Activity) {
     let width = ui.available_width();
-    let expandable = !entry.detail.is_empty();
     let color = match entry.level {
         Level::Normal => theme::colors().detail,
         Level::Warning => theme::colors().warning,
@@ -473,29 +470,9 @@ fn activity_row(ui: &mut Ui, entry: &Activity, open: bool) -> bool {
         .painter()
         .layout(entry.text.clone(), font.clone(), color, width - 33.0 - time);
     let size = vec2(width, galley.size().y.max(16.0) + 24.0);
-    let sense = if expandable {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (row, response) = ui.allocate_exact_size(size, sense);
-    let response = if expandable {
-        let hint = if open {
-            "Hide the content"
-        } else {
-            "Show the content"
-        };
-        response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(hint)
-    } else {
-        response
-    };
+    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
     let top = row.top() + 11.0;
     let painter = ui.painter();
-    if response.hovered() && expandable || open {
-        painter.rect_filled(row, 0.0, theme::colors().hover);
-    }
     painter.text(
         pos2(row.left() + 4.0, top),
         egui::Align2::LEFT_TOP,
@@ -511,23 +488,7 @@ fn activity_row(ui: &mut Ui, entry: &Activity, open: bool) -> bool {
         font,
         theme::colors().dim,
     );
-    if open {
-        let format = TextFormat {
-            line_height: Some(22.0),
-            ..TextFormat::simple(theme::font(16.0), theme::colors().detail)
-        };
-        let job = LayoutJob::single_section(entry.detail.clone(), format);
-        let area = egui::ScrollArea::vertical()
-            .max_height(260.0)
-            .auto_shrink([false, true]);
-        block(ui, "detail", area, job, true);
-        ui.add_space(10.0);
-        let (line, _) = ui.allocate_exact_size(vec2(width, theme::LINE), Sense::hover());
-        ui.painter().rect_filled(line, 0.0, theme::colors().rule);
-    } else {
-        theme::rule(ui, row, row.bottom() - theme::LINE, theme::colors().rule);
-    }
-    response.clicked()
+    theme::rule(ui, row, row.bottom() - theme::LINE, theme::colors().rule);
 }
 
 /// The approve and reject buttons, for one file and for all of them.

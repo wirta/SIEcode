@@ -290,10 +290,12 @@ happens **now** (what the agent is doing, for how long, a question waiting for y
 that have not returned with what the agent said they are for and their latest output line, and
 commands in the background), what
 **this conversation** has done (context in use, turns, calls, file reads, map questions against
-the agent's own searches, and the latest result of each test command), and a **log** of what the
-conversation does not show, such as errors, retries and permission decisions, which its CLEAR
-button empties. **OUTPUT** below it appears while there is output from the model server, a command
-or a background process; stopping the model server clears its part. F11 toggles full screen. While an agent works, the mascot at the end of the
+the agent's own searches, and the latest result of each test command). Errors, retries and
+refused edits are told in the conversation as one-line notes. **OUTPUT** below appears while the
+model server or a background process has output; stopping the model server clears its part. A
+command's output goes into its step in the conversation, live while it runs for Codex and the local
+agent. **SETTINGS > CODEX > Show command output in the OUTPUT section** shows the open
+conversation's command output there too. F11 toggles full screen. While an agent works, the mascot at the end of the
 conversation acts out what it does: it munches files it reads, digs when it searches, fidgets
 through test runs and ponders while it thinks. It dozes while only background commands run, and
 shows for how long and what the agent did last. Every tool call appears in the conversation, and

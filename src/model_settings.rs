@@ -36,6 +36,9 @@ pub struct ModelSettings {
     /// empty for the agent's own default.
     pub claude_model: String,
     pub codex_model: String,
+    /// Show the output of the commands Codex and the local agent run in the OUTPUT section
+    /// too, not only in their steps.
+    pub output_panel: bool,
 }
 
 impl Default for ModelSettings {
@@ -60,6 +63,7 @@ impl Default for ModelSettings {
             theme: String::new(),
             claude_model: String::new(),
             codex_model: String::new(),
+            output_panel: false,
         }
     }
 }

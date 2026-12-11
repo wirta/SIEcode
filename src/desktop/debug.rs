@@ -83,7 +83,7 @@ impl Workspace {
             })),
             "settings": self.preferences.model,
             "server_output_tail": tail(&self.server_output, 20_000),
-            "command_output_tail": tail(&self.command_output, 20_000),
+            "command_output_tail": tail(&self.chat.output, 20_000),
         });
         serde_json::to_string_pretty(&info).unwrap_or_default()
     }

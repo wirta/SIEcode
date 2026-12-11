@@ -32,6 +32,17 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const OUTPUT_LIMIT: usize = 64 * 1024;
+/// How much of a call's result a step keeps.
+const STEP_LIMIT: usize = 16_000;
+
+/// Add text to the end of `kept`, dropping its start beyond `limit` bytes.
+fn keep_tail(kept: &mut String, text: &str, limit: usize) {
+    kept.push_str(text);
+    if kept.len() > limit {
+        let extra = kept.ceil_char_boundary(kept.len() - limit);
+        kept.drain(..extra);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Provider {
@@ -110,7 +121,8 @@ enum Event {
     Tasks(Vec<String>),
     /// A glyph, a line, what the line shows when opened, and its level.
     Activity(&'static str, String, String, Level),
-    Output(String),
+    /// Output of a running command: the id of its call, empty for the newest, and the text.
+    Output(String, String),
     Context(Context),
     Compacted(usize),
     Generated(usize, f64),
@@ -221,6 +233,8 @@ struct Conversation {
     agent: Arc<Mutex<Option<agent_bridge::Running>>>,
     /// What the agent is doing now and what the conversation has done.
     overview: overview::Overview,
+    /// The output of the commands its agent ran, newest last, for the OUTPUT section.
+    output: String,
 }
 
 impl Conversation {
@@ -306,7 +320,6 @@ struct Workspace {
     server: Option<local_model::Server>,
     starting: Option<mpsc::Receiver<Result<local_model::Server, String>>>,
     server_output: String,
-    command_output: String,
     processes: Arc<crate::processes::Processes>,
     approval_height: f32,
     toast: Option<(String, Instant)>,
@@ -770,7 +783,6 @@ impl Workspace {
         self.sessions.clear();
         self.changes.clear();
         self.activity.clear();
-        self.command_output.clear();
         self.confirm = None;
         for chat in self.parked.drain(..) {
             chat.stop();
@@ -1045,7 +1057,7 @@ impl Workspace {
                     ))
                 },
                 result: &|id, text| emit(Event::Result(id.into(), text.into())),
-                output: &|text| emit(Event::Output(text.into())),
+                output: &|id, text| emit(Event::Output(id.into(), text.into())),
                 approval: &|request| ask(project, &everything, control, emit, &request).allows(),
                 message: &|text| emit(Event::Message(text.into())),
                 context: &|tokens, budget, compactions| {
@@ -1287,7 +1299,7 @@ impl Workspace {
             }
             Event::Result(id, text) => {
                 self.chat.overview.returned(&id, &text, clock());
-                let shown = &text[..text.floor_char_boundary(16_000)];
+                let shown = &text[..text.floor_char_boundary(STEP_LIMIT)];
                 let said =
                     self.chat.messages.iter_mut().rev().find_map(|message| {
                         match &mut message.body {
@@ -1303,14 +1315,27 @@ impl Workspace {
                 if glyph == "›" {
                     self.chat.doing = text.clone();
                 }
+                // A problem is told in the conversation, where the user looks.
+                if level != Level::Normal {
+                    self.say(Body::Note(text.clone()));
+                }
                 self.record(glyph, text, detail, level);
             }
-            Event::Output(text) => {
-                self.command_output.push_str(&text);
-                if self.command_output.len() > OUTPUT_LIMIT {
-                    let extra = self.command_output.len() - OUTPUT_LIMIT;
-                    let extra = self.command_output.ceil_char_boundary(extra);
-                    self.command_output.drain(..extra);
+            Event::Output(id, text) => {
+                keep_tail(&mut self.chat.output, &text, OUTPUT_LIMIT);
+                // The output also goes into its call's step, which shows it when opened,
+                // until the call returns its result.
+                let step =
+                    self.chat.messages.iter_mut().rev().find_map(|message| {
+                        match &mut message.body {
+                            Body::Step { call, result, .. } if id.is_empty() || *call == id => {
+                                Some(result)
+                            }
+                            _ => None,
+                        }
+                    });
+                if let Some(result) = step {
+                    keep_tail(result, &text, STEP_LIMIT);
                 }
             }
             Event::Tasks(tasks) => self.chat.overview.tasks(tasks),
@@ -1814,7 +1839,7 @@ fn report(project: &Path, emit: &dyn Fn(Event), progress: Progress<'_>) {
         Progress::Failed(text) => Event::Activity("!", text.into(), String::new(), Level::Warning),
         Progress::Activity(text) => Event::Activity("·", text.into(), String::new(), Level::Normal),
         Progress::Result(text) => Event::Result(String::new(), text.into()),
-        Progress::Output(text) => Event::Output(text.into()),
+        Progress::Output(text) => Event::Output(String::new(), text.into()),
         Progress::Context {
             tokens,
             budget,
@@ -1984,6 +2009,58 @@ mod tests {
         assert!(workspace.parked.is_empty());
         assert!(workspace.sessions.iter().all(|session| session.id != first));
         assert!(workspace.toast.is_some());
+    }
+
+    #[test]
+    fn command_output_goes_into_its_step_and_stays_with_its_conversation() {
+        let ctx = egui::Context::default();
+        let mut workspace = Workspace::default();
+        workspace.project = Some(PathBuf::from("."));
+        workspace.chat.provider = Provider::Codex;
+        workspace.say(Body::User("Run the tests".into(), Vec::new()));
+        workspace.list_new_conversation("Run the tests");
+        let events = turn(&mut workspace);
+        for (id, name) in [("a", "run"), ("b", "run")] {
+            let call = Event::Call(id.into(), name.into(), "cargo test".into(), String::new());
+            events.send(call).unwrap();
+        }
+        events
+            .send(Event::Output("a".into(), "first ".into()))
+            .unwrap();
+        events
+            .send(Event::Output("b".into(), "second".into()))
+            .unwrap();
+        events
+            .send(Event::Output("a".into(), "done".into()))
+            .unwrap();
+        // A problem the agent reports is told in the conversation.
+        let warning = Event::Activity(
+            "!",
+            "Codex error · retrying".into(),
+            String::new(),
+            Level::Warning,
+        );
+        events.send(warning).unwrap();
+        workspace.poll(&ctx);
+        let results: Vec<_> = workspace
+            .chat
+            .messages
+            .iter()
+            .filter_map(|message| match &message.body {
+                Body::Step { call, result, .. } => Some((call.as_str(), result.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, [("a", "first done"), ("b", "second")]);
+        assert!(matches!(
+            &workspace.chat.messages.last().unwrap().body,
+            Body::Note(text) if text == "Codex error · retrying"
+        ));
+        assert_eq!(workspace.chat.output, "first seconddone");
+        // Another conversation has none of it.
+        workspace.new_conversation(Provider::Claude);
+        assert!(workspace.chat.output.is_empty());
+        assert_eq!(workspace.parked[0].output, "first seconddone");
     }
 
     #[test]

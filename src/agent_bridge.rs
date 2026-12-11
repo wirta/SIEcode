@@ -22,7 +22,8 @@ pub struct Turn<'a> {
     pub call: &'a dyn Fn(&str, &str, &str, &str),
     /// What the call with this id returned.
     pub result: &'a dyn Fn(&str, &str),
-    pub output: &'a dyn Fn(&str),
+    /// Output of a running command: the id of its call, empty when unknown, and the text.
+    pub output: &'a dyn Fn(&str, &str),
     pub approval: &'a dyn Fn(Request<'_>) -> bool,
     /// A finished text the agent wrote before it went on working.
     pub message: &'a dyn Fn(&str),
@@ -324,7 +325,7 @@ impl Codex {
                 }
                 "item/commandExecution/outputDelta" => {
                     if let Some(text) = params["delta"].as_str() {
-                        (turn.output)(text);
+                        (turn.output)(params["itemId"].as_str().unwrap_or_default(), text);
                     }
                 }
                 "error" => {
@@ -1303,7 +1304,7 @@ mod tests {
             activity: &|_, _| {},
             call: &|_, _, _, _| {},
             result: &|_, _| {},
-            output: &|_| {},
+            output: &|_, _| {},
             approval: &|request| {
                 matches!(request.kind, Kind::Command("git status"))
                     && request.details.contains("git status")
@@ -1360,7 +1361,7 @@ mod tests {
                 activity: &|_, _| {},
                 call: &|_, _, _, _| {},
                 result: &|_, _| {},
-                output: &|text| output.borrow_mut().push_str(text),
+                output: &|_, text| output.borrow_mut().push_str(text),
                 approval: &|_| false,
                 message: &|_| {},
                 context: &|_, _, _| {},
@@ -1405,7 +1406,7 @@ mod tests {
                     activity: &|_, _| {},
                     call: &|_, _, _, _| {},
                     result: &|_, _| {},
-                    output: &|_| {},
+                    output: &|_, _| {},
                     approval: &|_| false,
                     message: &|_| {},
                     context: &|_, _, _| {},
@@ -1458,7 +1459,7 @@ mod tests {
                 activity: &|_, _| {},
                 call: &|_, _, _, _| {},
                 result: &|_, _| {},
-                output: &|_| {},
+                output: &|_, _| {},
                 approval: &|_| false,
                 message: &|_| {},
                 context: &|_, _, _| {},
@@ -1540,7 +1541,7 @@ mod tests {
                         ))
                     },
                     result: &|id, text| results.borrow_mut().push((id.to_owned(), text.to_owned())),
-                    output: &|_| {},
+                    output: &|_, _| {},
                     approval: &|_| false,
                     message: &|_| {},
                     context: &|_, _, _| {},
@@ -1574,7 +1575,7 @@ mod tests {
             activity: &|_, _| {},
             call: &|_, _, _, _| {},
             result: &|_, _| {},
-            output: &|_| {},
+            output: &|_, _| {},
             approval: &|_| false,
             message: &|_| {},
             context: &|_, _, count| compactions.set(count),
@@ -1638,7 +1639,7 @@ mod tests {
             activity: &|_, _| {},
             call: &|_, _, _, _| {},
             result: &|_, _| {},
-            output: &|_| {},
+            output: &|_, _| {},
             approval: &|_| false,
             message: &|_| {},
             context: &|_, _, _| {},
@@ -1673,7 +1674,7 @@ mod tests {
             activity: &|text, _| log("activity", text),
             call: &|_, name, reference, _| log("call", &format!("{name} {reference}")),
             result: &|_, text| log("result", text),
-            output: &|_| {},
+            output: &|_, _| {},
             approval: &|_| true,
             message: &|text| log("message", text),
             context: &|used, window, _| log("context", &format!("{used}/{window}")),
@@ -1721,7 +1722,7 @@ mod tests {
             activity: &|text, _| log("activity", text),
             call: &|_, name, reference, _| log("call", &format!("{name} {reference}")),
             result: &|_, _| {},
-            output: &|_| {},
+            output: &|_, _| {},
             approval: &|_| true,
             message: &|text| log("message", text),
             context: &|used, window, _| log("context", &format!("{used}/{window}")),
@@ -1789,7 +1790,7 @@ mod tests {
             activity: &|_, _| {},
             call: &|_, _, _, _| {},
             result: &|_, _| {},
-            output: &|_| {},
+            output: &|_, _| {},
             approval: &|_| false,
             message: &|text| messages.borrow_mut().push(text.to_owned()),
             context: &|used, window, _| context.set((used, window)),

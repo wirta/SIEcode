@@ -135,7 +135,7 @@ impl Settings {
                             Page::Appearance => appearance(ui),
                             Page::Model => self.model(ui, available),
                             Page::Claude => self.client(ui, Client::Claude),
-                            Page::Codex => self.client(ui, Client::Codex),
+                            Page::Codex => self.codex(ui, available),
                             Page::Memory => self.memory(ui, available),
                             Page::Permissions => self.permissions(ui, available),
                             Page::Debug => self.debug(ui, available),
@@ -229,6 +229,25 @@ impl Settings {
             }
         });
         action
+    }
+
+    /// The Codex client, and where the output of the commands it runs is shown.
+    fn codex(&mut self, ui: &mut Ui, available: &Available) -> Option<Action> {
+        let action = self.client(ui, Client::Codex);
+        ui.add_space(22.0);
+        title(ui, "COMMAND OUTPUT");
+        ui.add_enabled_ui(available.idle, |ui| {
+            check(
+                ui,
+                &mut self.model.output_panel,
+                "Show command output in the OUTPUT section",
+            );
+        });
+        notice(
+            ui,
+            "Codex and the local agent show a command's output while it runs. It always goes into the command's step in the conversation; this also shows the open conversation's output beside it. Claude Code gives a command's output only when it ends, in its step.",
+        );
+        action.or(save(ui, available))
     }
 
     /// Whether the agent's client is installed and signed in, and buttons that set it up.
