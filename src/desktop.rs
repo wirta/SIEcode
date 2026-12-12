@@ -166,6 +166,8 @@ struct Work {
     started: Instant,
     /// Differs between runs, so the mascot does not always start with the same act.
     seed: u64,
+    /// Where this work's messages begin in the conversation, for measuring its turn.
+    first: usize,
 }
 
 #[derive(Default)]
@@ -1210,6 +1212,42 @@ impl Workspace {
         self.mark_turn();
     }
 
+    /// With debug learning on, keep what SIECode itself saw of the turn's waste next to the
+    /// agents' own reports. Nothing is kept for a turn without such signals.
+    fn measure_turn(&mut self, first: usize) {
+        let Some(project) = self.project.clone() else {
+            return;
+        };
+        let calls: Vec<crate::friction::Call<'_>> = self
+            .chat
+            .messages
+            .get(first..)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|message| match &message.body {
+                Body::Step {
+                    name,
+                    arguments,
+                    result,
+                    ..
+                } => Some(crate::friction::Call {
+                    name,
+                    arguments,
+                    result,
+                }),
+                _ => None,
+            })
+            .collect();
+        let context = self.chat.context.as_ref().map(|context| context.tokens);
+        let Some(signals) = crate::friction::measure(&calls, context) else {
+            return;
+        };
+        let agent = self.chat.provider.key();
+        if let Err(error) = memory::record_measured(&project, agent, &signals) {
+            self.note("!", format!("Debug learning: {error}"), Level::Warning);
+        }
+    }
+
     /// The work just started is a turn of the open conversation.
     fn mark_turn(&mut self) {
         if let Some(work) = &mut self.chat.work {
@@ -1273,6 +1311,7 @@ impl Workspace {
             turn: false,
             started: Instant::now(),
             seed,
+            first: self.chat.messages.len(),
         });
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -1450,6 +1489,12 @@ impl Workspace {
         let work = self.chat.work.take();
         let took = work.as_ref().map(|work| work.started.elapsed());
         let turn = matches!(result, Ok(Output::Agent(_) | Output::Answer(_)) | Err(_));
+        if turn
+            && self.preferences.model.debug_learning
+            && let Some(work) = &work
+        {
+            self.measure_turn(work.first);
+        }
         self.chat.overview.ended(took.unwrap_or_default(), turn);
         self.chat.approval = None;
         self.chat.live = Live::default();
@@ -2048,6 +2093,7 @@ mod tests {
             turn: true,
             started: Instant::now(),
             seed: 0,
+            first: workspace.chat.messages.len(),
         });
         sender
     }

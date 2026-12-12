@@ -436,6 +436,20 @@ pub fn record_feedback(
     if report.is_empty() {
         return Err("feedback needs the report in to".into());
     }
+    let about = match about.trim() {
+        "" => String::new(),
+        about => format!(": {about}"),
+    };
+    append_feedback(project, &format!("{source}{about}"), report)?;
+    Ok(format!("Kept in {FEEDBACK}. Thank you."))
+}
+
+/// Keep what SIECode measured of an agent's turn next to the agents' own reports.
+pub fn record_measured(project: &Path, agent: &str, signals: &str) -> Result<(), String> {
+    append_feedback(project, &format!("{agent}, measured by SIECode"), signals)
+}
+
+fn append_feedback(project: &Path, heading: &str, text: &str) -> Result<(), String> {
     let time: String = database(project)?
         .query_row("SELECT datetime('now', 'localtime')", [], |row| row.get(0))
         .map_err(|error| error.to_string())?;
@@ -443,19 +457,14 @@ pub fn record_feedback(
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     }
-    let about = match about.trim() {
-        "" => String::new(),
-        about => format!(": {about}"),
-    };
-    let entry = format!("## {time} {source}{about}\n\n{report}\n\n");
+    let entry = format!("## {time} {heading}\n\n{text}\n\n");
     use std::io::Write as _;
     fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
         .and_then(|mut file| file.write_all(entry.as_bytes()))
-        .map_err(|error| format!("Cannot keep the feedback: {error}"))?;
-    Ok(format!("Kept in {FEEDBACK}. Thank you."))
+        .map_err(|error| format!("Cannot keep the feedback: {error}"))
 }
 
 pub fn record_agent_turn(

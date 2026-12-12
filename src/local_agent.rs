@@ -212,7 +212,10 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
     let server: Option<()> = None;
     // The command line has no approval dialog: only what a rule saved for the project allows
     // runs, and every other request is declined.
-    run(
+    // With debug learning on, the turn's calls are measured as the window measures them.
+    let calls = std::cell::RefCell::new(Vec::<(String, String, String)>::new());
+    let context = std::cell::Cell::new(None);
+    let answer = run(
         project,
         Some(prompt),
         task,
@@ -226,18 +229,34 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
             #[cfg(windows)]
             processes: &Default::default(),
             report: &|progress| match progress {
-                // A call without a path or query, such as history_get, shows its arguments.
                 Progress::Action {
                     name,
-                    reference: "",
+                    reference,
                     arguments,
-                } => eprintln!("{name} {arguments}"),
-                Progress::Action {
-                    name, reference, ..
-                } => eprintln!("{name} {reference}"),
+                } => {
+                    // A call without a path or query, such as history_get, shows its arguments.
+                    let arguments = arguments.to_string();
+                    let shown = if reference.is_empty() {
+                        &arguments
+                    } else {
+                        reference
+                    };
+                    eprintln!("{name} {shown}");
+                    calls
+                        .borrow_mut()
+                        .push((name.into(), arguments, String::new()));
+                }
+                Progress::Result(text) => {
+                    if let Some(call) = calls.borrow_mut().last_mut() {
+                        call.2 = text.into();
+                    }
+                }
                 Progress::Activity(text) | Progress::Failed(text) => eprintln!("{text}"),
                 Progress::Output(text) => eprint!("{text}"),
-                Progress::Context { tokens, .. } => eprintln!("context {tokens} tokens"),
+                Progress::Context { tokens, .. } => {
+                    eprintln!("context {tokens} tokens");
+                    context.set(Some(tokens));
+                }
                 Progress::Generated { tokens, seconds } => {
                     eprintln!("generated {tokens} tokens in {seconds:.1} s");
                 }
@@ -251,7 +270,22 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
                 }
             },
         },
-    )
+    );
+    if settings.debug_learning {
+        let calls = calls.into_inner();
+        let calls: Vec<crate::friction::Call<'_>> = calls
+            .iter()
+            .map(|(name, arguments, result)| crate::friction::Call {
+                name,
+                arguments,
+                result,
+            })
+            .collect();
+        if let Some(signals) = crate::friction::measure(&calls, context.get()) {
+            crate::memory::record_measured(project, "local agent", &signals)?;
+        }
+    }
+    answer
 }
 
 /// The saved prompt and answer of the request being worked on.

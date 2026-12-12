@@ -11,6 +11,7 @@ mod code_parser;
 #[cfg(windows)]
 mod desktop;
 mod file_review;
+mod friction;
 mod journal;
 mod knowledge;
 mod local_agent;
