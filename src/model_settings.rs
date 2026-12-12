@@ -43,6 +43,9 @@ pub struct ModelSettings {
     /// Show the output of the commands Codex and the local agent run in the OUTPUT section
     /// too, not only in their steps.
     pub output_panel: bool,
+    /// Ask every agent to report, at the end of each turn, what in SIECode slowed it down and
+    /// what would help, for improving SIECode.
+    pub debug_learning: bool,
 }
 
 impl Default for ModelSettings {
@@ -70,6 +73,7 @@ impl Default for ModelSettings {
             claude_effort: String::new(),
             codex_effort: String::new(),
             output_panel: false,
+            debug_learning: false,
         }
     }
 }
@@ -102,7 +106,20 @@ impl ModelSettings {
         if let Some(model_file) = std::env::var_os("SIECODE_LLAMA_GGUF") {
             self.model_file = PathBuf::from(model_file);
         }
+        if let Some(on) = std::env::var_os("SIECODE_DEBUG_LEARNING") {
+            self.debug_learning = on != "0";
+        }
         Ok(self)
+    }
+
+    /// Whether debug learning is on: in the saved settings, or SIECODE_DEBUG_LEARNING=1 for a
+    /// script. Agents are told when they start, so it applies to agents started after a change.
+    pub fn debug_learning() -> bool {
+        #[cfg(windows)]
+        let settings = Self::load().and_then(Self::with_environment);
+        #[cfg(not(windows))]
+        let settings = Self::from_environment();
+        settings.is_ok_and(|settings| settings.debug_learning)
     }
 
     /// Whether a model is chosen that SIECode can start itself.

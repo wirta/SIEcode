@@ -33,11 +33,27 @@ gets it from find or explain instead of finding it again.";
 
 /// The instructions with what the map can read in this project.
 pub fn instructions(project: &Path) -> String {
+    let mut text = INSTRUCTIONS.to_owned();
     match code_map::coverage(project) {
-        coverage if coverage.is_empty() => INSTRUCTIONS.to_owned(),
-        coverage => format!("{INSTRUCTIONS} {coverage}"),
+        coverage if coverage.is_empty() => {}
+        coverage => text = format!("{text} {coverage}"),
     }
+    if crate::model_settings::ModelSettings::debug_learning() {
+        text = format!("{text} {DEBUG_LEARNING}");
+    }
+    text
 }
+
+/// What every agent is told while debug learning is on. The report goes through the map, so it
+/// stays out of the conversation; it must name what happened, so it is evidence, not opinion.
+pub const DEBUG_LEARNING: &str = "SIECode's debug learning is on: the user is improving SIECode. \
+    Only when something in SIECode got in your way in this turn (an answer of the map, history or \
+    learn that misled you, said too much or too little, or was missing, or an instruction or tool \
+    that cost you extra calls), call the map once at the end of the turn with operation feedback: \
+    target is that part of SIECode, to says what happened, naming the call and what was wrong, \
+    and what change would have made the work faster or easier. When nothing got in your way, \
+    make no feedback call; a report that all went well is not wanted. Do not mention the report \
+    in your answer.";
 
 /// Answer requests until the input ends.
 pub fn serve(project: &Path, input: impl BufRead, mut output: impl Write) -> Result<(), String> {

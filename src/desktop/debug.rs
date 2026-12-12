@@ -112,6 +112,10 @@ fn save(
         if traffic.is_file() {
             copy(&traffic, &folder.join("agent-traffic.log"))?;
         }
+        let feedback = project.join(crate::memory::FEEDBACK);
+        if feedback.is_file() {
+            copy(&feedback, &folder.join("siecode-feedback.md"))?;
+        }
         for log in agent_logs(provider, session) {
             let file = log.file_name().unwrap_or_default();
             copy(&log, &folder.join(file))?;

@@ -421,6 +421,43 @@ fn listed_threads(project: &Path) -> Result<Vec<DesktopSession>, String> {
 }
 
 #[cfg(windows)]
+/// Where agents' reports about SIECode itself are kept, in the project, for the user to read.
+pub const FEEDBACK: &str = ".siecode/debug/siecode-feedback.md";
+
+/// Keep an agent's report of what in SIECode slowed it down, from debug learning. The file is
+/// plain Markdown, newest last, so the user can read it and give it to whoever improves SIECode.
+pub fn record_feedback(
+    project: &Path,
+    source: &str,
+    about: &str,
+    report: &str,
+) -> Result<String, String> {
+    let report = report.trim();
+    if report.is_empty() {
+        return Err("feedback needs the report in to".into());
+    }
+    let time: String = database(project)?
+        .query_row("SELECT datetime('now', 'localtime')", [], |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    let path = project.join(FEEDBACK);
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    }
+    let about = match about.trim() {
+        "" => String::new(),
+        about => format!(": {about}"),
+    };
+    let entry = format!("## {time} {source}{about}\n\n{report}\n\n");
+    use std::io::Write as _;
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(entry.as_bytes()))
+        .map_err(|error| format!("Cannot keep the feedback: {error}"))?;
+    Ok(format!("Kept in {FEEDBACK}. Thank you."))
+}
+
 pub fn record_agent_turn(
     project: &Path,
     provider: &str,

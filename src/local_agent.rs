@@ -294,6 +294,8 @@ fn setup(project: &Path, settings: &ModelSettings) -> (String, Value, Budget) {
     let mut system = format!("{SYSTEM}\n\nProject context:\n{}", project_context(project));
     if !map_offered() {
         system = system.replace(MAP_GUIDANCE, "");
+    } else if crate::model_settings::ModelSettings::debug_learning() {
+        system = format!("{system}\n\n{}", crate::mcp::DEBUG_LEARNING);
     }
     (system, tools, budget)
 }

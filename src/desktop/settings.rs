@@ -339,6 +339,13 @@ impl Settings {
             ui,
             "Writes everything SIECode and Codex or Claude Code say to each other to .siecode/debug/agent-traffic.log in the project. It holds source code and command output, and stays on this computer.",
         );
+        ui.add_enabled_ui(available.idle, |ui| {
+            check(ui, &mut self.model.debug_learning, "Debug learning");
+        });
+        notice(
+            ui,
+            "Asks Claude Code, Codex and the local agent to report at the end of each turn what in SIECode slowed them down and what would help. The reports go to .siecode/debug/siecode-feedback.md in the project, not into the conversation. Each report costs a little of the agent's usage. Applies to agents started after the change.",
+        );
         let mut action = save(ui, available);
         ui.add_space(18.0);
         title(ui, "SESSION FOR ANALYSIS");
