@@ -169,7 +169,7 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
 }
 
 /// How an agent should use the map. Every agent that is offered the map gets this text.
-pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript, Python and PHP, where WordPress hooks are definitions named after the hook that lead from where it runs to its callbacks. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions and the functions whose source mentions them. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. history: earlier conversations of every agent in this project, this one included from before it was compacted; target is words, or empty for the latest sessions and where each stopped. message: one of them exactly; target is its number, optionally followed by an offset. learn: keep what you established that a later task will need and the code does not say by itself, such as where data lives, how a feature flows through files or systems, a convention, a pitfall or the state of long work; target is what it is about (a name, file or topic), to is the fact, citing its places as file:line or file:first-last. find shows learned facts first, then where earlier tasks about the same words read and edited files, and explain shows the facts about its target; each fact has its state; CHECK means its cited lines changed since, so verify before relying on it. forget: target is a fact's number, to is why; use it for a fact that is wrong or no longer holds, after learning the correct one. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
+pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript, Python and PHP, where WordPress hooks are definitions named after the hook that lead from where it runs to its callbacks. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions and the functions whose source mentions them. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. history: earlier conversations of every agent in this project, this one included from before it was compacted; target is words, or empty for the latest sessions and where each stopped. message: one of them exactly; target is its number, optionally followed by an offset. learn: keep what you established that a later task will need and the code does not say by itself, such as where data lives, how a feature flows through files or systems, a convention, a pitfall or the state of long work; target is what it is about (a name, file or topic), to is the fact, citing its places as file:line or file:first-last. find shows learned facts first, then where earlier tasks about the same words read and edited files, and explain and impact show the facts about their target; each fact has its state; CHECK means its cited lines changed since, so verify before relying on it. forget: target is a fact's number, to is why; use it for a fact that is wrong or no longer holds, after learning the correct one. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
 
 /// What explain, impact and path can read in this project, for the agents' instructions: how
 /// many of its source files are code the map understands, and the most common other kinds.
@@ -255,7 +255,11 @@ pub fn query(
             let learned = map.learned(project, target)?;
             learned + &map.about(target, Map::explain)?
         }
-        "impact" => map.about(target, Map::impact)?,
+        // A change can make what was learned about its target stale, so it is shown first.
+        "impact" => {
+            let learned = map.learned(project, target)?;
+            learned + &map.about(target, Map::impact)?
+        }
         "path" => map.connection(target, to.trim())?,
         "find" if target.is_empty() => return Err("find needs words to look for".into()),
         "find" => {
@@ -2374,6 +2378,7 @@ mod tests {
             answer.contains("CHECK: theme/functions.php:4 changed since"),
             "{answer}"
         );
+        assert!(ask(&root, "impact shop_title").starts_with("Learned (1):"));
         assert_eq!(
             ask(&root, "forget 1 | the option was renamed"),
             "Forgot #1."
