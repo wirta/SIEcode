@@ -823,6 +823,7 @@ fn execute(
                 required("operation"),
                 text("target").unwrap_or_default(),
                 text("to").unwrap_or_default(),
+                "local agent",
                 run.cancelled,
             )?;
             Ok(json!({"lines":answer}))

@@ -27,16 +27,28 @@ message or a setting key, plain search is fine. The map also keeps every earlier
 this one included from before it was compacted. When work continues from before, or a detail \
 from earlier is needed (an error, a decision, what was tried), ask history (no target lists the \
 latest sessions and where each stopped; or give words), then message NUMBER for the exact text, \
-instead of guessing or redoing the work.";
+instead of guessing or redoing the work. When you have established something that took effort to \
+find and that a later task will need, keep it with learn, citing file:line, so the next agent \
+gets it from find or explain instead of finding it again.";
+
+/// The instructions with what the map can read in this project.
+pub fn instructions(project: &Path) -> String {
+    match code_map::coverage(project) {
+        coverage if coverage.is_empty() => INSTRUCTIONS.to_owned(),
+        coverage => format!("{INSTRUCTIONS} {coverage}"),
+    }
+}
 
 /// Answer requests until the input ends.
 pub fn serve(project: &Path, input: impl BufRead, mut output: impl Write) -> Result<(), String> {
+    // The client's name is the source of the facts it teaches.
+    let mut client = String::from("an agent");
     for line in input.lines() {
         let line = line.map_err(|error| format!("MCP input: {error}"))?;
         if line.trim().is_empty() {
             continue;
         }
-        let Some(reply) = answer(project, &line) else {
+        let Some(reply) = answer(project, &line, &mut client) else {
             continue;
         };
         writeln!(output, "{reply}")
@@ -47,7 +59,7 @@ pub fn serve(project: &Path, input: impl BufRead, mut output: impl Write) -> Res
 }
 
 /// The reply to one message, or none for a notification.
-fn answer(project: &Path, line: &str) -> Option<Value> {
+fn answer(project: &Path, line: &str, client: &mut String) -> Option<Value> {
     let Ok(message) = serde_json::from_str::<Value>(line) else {
         return Some(json!({"jsonrpc":"2.0","id":null,
             "error":{"code":-32700,"message":"The message is not JSON"}}));
@@ -57,6 +69,9 @@ fn answer(project: &Path, line: &str) -> Option<Value> {
     let method = message["method"].as_str()?;
     let result = match method {
         "initialize" => {
+            if let Some(name) = message["params"]["clientInfo"]["name"].as_str() {
+                *client = name.chars().take(60).collect();
+            }
             let asked = message["params"]["protocolVersion"].as_str();
             let version = asked
                 .filter(|asked| VERSIONS.contains(asked))
@@ -65,7 +80,7 @@ fn answer(project: &Path, line: &str) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "siecode", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": INSTRUCTIONS,
+                "instructions": instructions(project),
             })
         }
         "ping" => json!({}),
@@ -82,9 +97,11 @@ fn answer(project: &Path, line: &str) -> Option<Value> {
                 "required": ["operation"],
                 "additionalProperties": false,
             },
-            "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false},
+            // learn writes only SIECode's own memory of the project, never the project, so the
+            // map needs no permission (decided with the user, 2026-12-12).
+            "annotations": {"readOnlyHint": true, "idempotentHint": false, "openWorldHint": false},
         }]}),
-        "tools/call" => call(project, &message["params"]),
+        "tools/call" => call(project, &message["params"], client),
         _ => {
             return Some(json!({"jsonrpc":"2.0","id":id,
                 "error":{"code":-32601,"message":format!("Unknown method {method}")}}));
@@ -94,7 +111,7 @@ fn answer(project: &Path, line: &str) -> Option<Value> {
 }
 
 /// A failed question is a tool result, so the agent can read why and ask again.
-fn call(project: &Path, params: &Value) -> Value {
+fn call(project: &Path, params: &Value, client: &str) -> Value {
     let arguments = &params["arguments"];
     let text = |key: &str| arguments[key].as_str().unwrap_or_default();
     // An agent that calls the map before it has read the tool's description guesses the
@@ -116,6 +133,7 @@ fn call(project: &Path, params: &Value) -> Value {
             operation,
             words,
             text("to"),
+            client,
             &AtomicBool::new(false),
         )
     };

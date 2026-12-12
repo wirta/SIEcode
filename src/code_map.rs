@@ -8,7 +8,7 @@
 //! asked, so a changed file never leaves stale ones behind. As in SIE, a connection that cannot
 //! be shown is unknown, not absent: what may be one is reported as possible.
 use crate::code_parser::{self, EXTERNAL, RELATIVE, join, last};
-use crate::{agent_history, project_search};
+use crate::{agent_history, knowledge, project_search};
 use rusqlite::{Connection, Row, params};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -169,26 +169,79 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
 }
 
 /// How an agent should use the map. Every agent that is offered the map gets this text.
-pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript and Python. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions and the functions whose source mentions them. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. history: earlier conversations of every agent in this project, this one included from before it was compacted; target is words, or empty for the latest sessions and where each stopped. message: one of them exactly; target is its number, optionally followed by an offset. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
+pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript, Python and PHP, where WordPress hooks are definitions named after the hook that lead from where it runs to its callbacks. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions and the functions whose source mentions them. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. history: earlier conversations of every agent in this project, this one included from before it was compacted; target is words, or empty for the latest sessions and where each stopped. message: one of them exactly; target is its number, optionally followed by an offset. learn: keep what you established that a later task will need and the code does not say by itself, such as where data lives, how a feature flows through files or systems, a convention, a pitfall or the state of long work; target is what it is about (a name, file or topic), to is the fact, citing its places as file:line or file:first-last. find and explain show learned facts first, each with its state; CHECK means its cited lines changed since, so verify before relying on it. forget: target is a fact's number, to is why; use it for a fact that is wrong or no longer holds, after learning the correct one. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
+
+/// What explain, impact and path can read in this project, for the agents' instructions: how
+/// many of its source files are code the map understands, and the most common other kinds.
+/// Empty when the map reads them all.
+pub fn coverage(project: &Path) -> String {
+    let mut mapped = 0;
+    let mut other: BTreeMap<String, usize> = BTreeMap::new();
+    let _ = project_search::walk(project, &AtomicBool::new(false), &mut |path, _| {
+        if code_parser::supports(&path) {
+            mapped += 1;
+        } else {
+            let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+            *other
+                .entry(format!(".{}", extension.to_lowercase()))
+                .or_default() += 1;
+        }
+        Ok(true)
+    });
+    if other.is_empty() {
+        return String::new();
+    }
+    let total = mapped + other.values().sum::<usize>();
+    let mut common: Vec<_> = other.into_iter().collect();
+    common.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let kinds = common
+        .iter()
+        .take(5)
+        .map(|(extension, count)| format!("{extension} {count}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if mapped == 0 {
+        return format!(
+            "None of this project's {total} source files are code the map understands ({kinds}), \
+             so do not ask it explain, impact or path; find still searches their text."
+        );
+    }
+    format!(
+        "explain, impact and path understand {mapped} of this project's {total} source files. The \
+         others ({kinds}) are reached only by find's text search or plain search, so read them \
+         directly instead of asking the map about their structure."
+    )
+}
 
 /// The questions the map answers, as agents are told them.
 pub const OPERATIONS: &[&str] = &[
-    "find", "explain", "impact", "path", "overview", "history", "message",
+    "find", "explain", "impact", "path", "overview", "history", "message", "learn", "forget",
 ];
 
-/// Answer one question about the project as it is on disk now.
+/// Answer one question about the project as it is on disk now. `source` names who asks, for
+/// the facts it teaches.
 pub fn query(
     project: &Path,
     operation: &str,
     target: &str,
     to: &str,
+    source: &str,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
     let target = target.trim();
-    // What agents said and did is owned by the conversation history, not the code index.
+    // What agents said and did is owned by the conversation history, and what they learned by
+    // the knowledge, not the code index.
     match operation {
         "history" => return agent_history::search(project, target),
         "message" => return agent_history::message(project, target),
+        "learn" => {
+            let db = crate::memory::database(project)?;
+            return knowledge::learn(&db, project, target, to, source);
+        }
+        "forget" => {
+            let db = crate::memory::database(project)?;
+            return knowledge::forget(&db, target, to);
+        }
         _ => {}
     }
     let index = project_search::sync(project, cancel)?;
@@ -198,14 +251,23 @@ pub fn query(
         "explain" | "impact" if target.is_empty() => {
             return Err(format!("{operation} needs a target"));
         }
-        "explain" => map.about(target, Map::explain)?,
+        "explain" => {
+            let learned = map.learned(project, target)?;
+            learned + &map.about(target, Map::explain)?
+        }
         "impact" => map.about(target, Map::impact)?,
         "path" => map.connection(target, to.trim())?,
         "find" if target.is_empty() => return Err("find needs words to look for".into()),
-        "find" => map.words(target)?,
+        "find" => {
+            let learned = knowledge::recall(&index.db, project, target)?;
+            match knowledge::describe(&learned) {
+                learned if learned.is_empty() => map.words(target)?,
+                learned => learned + "\n" + &map.words(target)?,
+            }
+        }
         _ => {
             return Err(format!(
-                "Unknown map operation: {operation}. Use find, overview, explain, impact, path, history or message."
+                "Unknown map operation: {operation}. Use find, overview, explain, impact, path, history, message, learn or forget."
             ));
         }
     };
@@ -274,11 +336,16 @@ pub fn command(project: &Path, text: &str) -> Result<String, String> {
     if operation == "path" {
         let target = words.next().unwrap_or_default();
         let to = words.next().unwrap_or_default();
-        return query(project, operation, target, to, &cancel);
+        return query(project, operation, target, to, "command line", &cancel);
     }
-    // Every other question has one target, which may be several words.
-    let target: Vec<&str> = words.collect();
-    query(project, operation, &target.join(" "), "", &cancel)
+    // Every other question has one target, which may be several words. A fact to learn
+    // follows its subject after ` | `.
+    let target = words.collect::<Vec<&str>>().join(" ");
+    let (target, to) = match operation {
+        "learn" | "forget" => target.split_once(" | ").unwrap_or((&target, "")),
+        _ => (target.as_str(), ""),
+    };
+    query(project, operation, target, to, "command line", &cancel)
 }
 
 #[derive(Clone, Debug)]
@@ -350,7 +417,7 @@ impl Symbol {
 
 /// A path without the part that every path of its language has.
 fn shown(path: &str) -> String {
-    ["crate::", "cs::", "js::", "py::"]
+    ["crate::", "cs::", "js::", "py::", "php::"]
         .iter()
         .find_map(|root| path.strip_prefix(root))
         .unwrap_or(path)
@@ -1278,7 +1345,7 @@ impl<'a> Map<'a> {
         if similar.is_empty() || name.is_empty() {
             return Ok(format!(
                 "Nothing in the map is called {target}. The map covers Rust, C#, JavaScript, \
-                 TypeScript and Python; use search for other files."
+                 TypeScript, Python and PHP; use search for other files."
             ));
         }
         let mut text = format!("Nothing is called {target}. Similar names:\n");
@@ -1545,6 +1612,27 @@ impl<'a> Map<'a> {
         Ok(None)
     }
 
+    /// What agents learned about a target: a file, or a definition by its name and lines.
+    fn learned(&self, project: &Path, target: &str) -> Result<String, String> {
+        let facts = if let Some((_, path)) = self.file(target)? {
+            knowledge::about(self.db, project, &[], &[(&path, 0, 0)])?
+        } else {
+            let found = self.find(target)?;
+            let names: Vec<&str> = std::iter::once(target)
+                .chain(found.iter().map(|symbol| symbol.name.as_str()))
+                .collect();
+            let places: Vec<(&str, usize, usize)> = found
+                .iter()
+                .map(|symbol| (symbol.path.as_str(), symbol.line, symbol.end_line))
+                .collect();
+            knowledge::about(self.db, project, &names, &places)?
+        };
+        Ok(match knowledge::describe(&facts) {
+            text if text.is_empty() => text,
+            text => text + "\n",
+        })
+    }
+
     fn file(&self, path: &str) -> Result<Option<(i64, String)>, String> {
         Ok(self
             .rows(
@@ -1790,6 +1878,7 @@ const KINDS: &[&str] = &[
     "enum",
     "field",
     "fn",
+    "hook",
     "impl",
     "interface",
     "macro",
@@ -2193,6 +2282,111 @@ mod tests {
             answer.contains("Possibly used by (1):\n  app::main::guess"),
             "{answer}"
         );
+    }
+
+    #[test]
+    fn php_namespaces_and_wordpress_hooks_connect_files() {
+        let root = project(&[
+            (
+                "src/Store/Orders.php",
+                "<?php\nnamespace Shop\\Store;\n\nclass Orders\n{\n    public function find(int $id): Order { return new Order(); }\n}\n",
+            ),
+            (
+                "src/Store/Order.php",
+                "<?php\nnamespace Shop\\Store;\n\nclass Order\n{\n    public function close(): void {}\n}\n",
+            ),
+            (
+                "src/Mail/Sender.php",
+                "<?php\nnamespace Shop\\Mail;\n\nuse Shop\\Store\\Orders;\n\nclass Sender\n{\n    private Orders $orders;\n\n    public function register(): void\n    {\n        add_action('save_post', [$this, 'on_save']);\n    }\n\n    public function on_save(int $id): void\n    {\n        $this->orders->find($id)->close();\n    }\n}\n",
+            ),
+            (
+                "theme/functions.php",
+                "<?php\nadd_filter('the_title', 'shop_title');\n\nfunction shop_title($title)\n{\n    return shop_clean($title);\n}\n",
+            ),
+            (
+                "theme/helpers.php",
+                "<?php\nfunction shop_clean($text) { return trim($text); }\n",
+            ),
+            (
+                "wp-includes/post.php",
+                "<?php\nfunction wp_insert_post($post)\n{\n    do_action('save_post', $post);\n}\n",
+            ),
+        ]);
+        let answer = ask(&root, "explain Order.close");
+        assert!(answer.contains("Shop::Mail::Sender::on_save"), "{answer}");
+        let answer = ask(&root, "explain shop_clean");
+        assert!(
+            answer.contains("shop_title  theme/functions.php:6"),
+            "{answer}"
+        );
+        let answer = ask(&root, "explain hook save_post");
+        assert!(answer.contains("on_save"), "{answer}");
+        assert!(answer.contains("wp_insert_post"), "{answer}");
+        let answer = ask(&root, "impact Sender.on_save");
+        assert!(answer.contains("wp_insert_post"), "{answer}");
+        let answer = ask(&root, "explain shop_title");
+        assert!(answer.contains("the_title"), "{answer}");
+    }
+
+    #[test]
+    fn learned_facts_come_back_with_the_code_they_cite() {
+        let root = project(&[(
+            "theme/functions.php",
+            "<?php\nfunction shop_title($title)\n{\n    return get_option('shop_title_suffix') . $title;\n}\n",
+        )]);
+        let cancel = AtomicBool::new(false);
+        let learned = query(
+            root.path(),
+            "learn",
+            "title suffix",
+            "The suffix is the option shop_title_suffix, set in Settings > Shop (theme/functions.php:4).",
+            "codex",
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(learned, "Learned #1, with evidence theme/functions.php:4.");
+        let answer = ask(&root, "explain shop_title");
+        assert!(
+            answer.starts_with("Learned (1):\n  #1 title suffix: The suffix is the option"),
+            "{answer}"
+        );
+        assert!(answer.contains("[current; codex, "), "{answer}");
+        assert!(
+            answer.contains("fn shop_title  theme/functions.php:2-5"),
+            "{answer}"
+        );
+        let answer = ask(&root, "find suffix settings");
+        assert!(answer.starts_with("Learned (1):"), "{answer}");
+        let path = root.path().join("theme/functions.php");
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("shop_title_suffix", "shop_suffix");
+        std::fs::write(&path, text).unwrap();
+        let answer = ask(&root, "explain theme/functions.php");
+        assert!(
+            answer.contains("CHECK: theme/functions.php:4 changed since"),
+            "{answer}"
+        );
+        assert_eq!(
+            ask(&root, "forget 1 | the option was renamed"),
+            "Forgot #1."
+        );
+        assert!(!ask(&root, "explain shop_title").contains("Learned"));
+    }
+
+    #[test]
+    fn agents_are_told_what_the_map_does_not_read() {
+        let root = project(&[("src/main.rs", "fn main() {}\n")]);
+        assert_eq!(coverage(root.path()), "");
+        std::fs::write(root.path().join("site.css"), "body {}").unwrap();
+        std::fs::write(root.path().join("page.css"), "p {}").unwrap();
+        std::fs::write(root.path().join("notes.md"), "# Notes").unwrap();
+        let told = coverage(root.path());
+        assert!(
+            told.contains("understand 1 of this project's 4 source files"),
+            "{told}"
+        );
+        assert!(told.contains("(.css 2, .md 1)"), "{told}");
     }
 
     /// Write every link between functions, for tests/map_accuracy.py.

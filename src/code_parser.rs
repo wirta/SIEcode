@@ -6,6 +6,7 @@
 //! Tokens, brackets, names and expressions are shared. Each language adds a row to
 //! `LANGUAGES` and a module that knows its declarations. Paths use `::` in every language and
 //! are absolute as far as one file can tell; the code map follows them across files.
+mod php;
 mod python;
 mod rust;
 mod script;
@@ -16,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use tokens::{Groups, Kind, Token, tokenize};
 
 /// Raise this when the same source starts to give different facts.
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 /// Starts a path whose meaning depends on namespaces that other files also fill.
 pub const RELATIVE: char = '~';
 /// A value that is certainly not from this project.
@@ -36,6 +37,7 @@ enum Style {
     /// JavaScript and TypeScript.
     Script,
     Python,
+    Php,
 }
 
 struct Language {
@@ -191,6 +193,98 @@ const LANGUAGES: &[Language] = &[
             "bool", "bytes", "dict", "float", "int", "list", "set", "str", "tuple",
         ],
     },
+    Language {
+        extensions: &["php"],
+        style: Style::Php,
+        root: "php",
+        keywords: &[
+            "abstract",
+            "and",
+            "array",
+            "as",
+            "break",
+            "callable",
+            "case",
+            "catch",
+            "class",
+            "clone",
+            "const",
+            "continue",
+            "declare",
+            "default",
+            "die",
+            "do",
+            "echo",
+            "else",
+            "elseif",
+            "empty",
+            "enddeclare",
+            "endfor",
+            "endforeach",
+            "endif",
+            "endswitch",
+            "endwhile",
+            "eval",
+            "exit",
+            "extends",
+            "false",
+            "final",
+            "finally",
+            "fn",
+            "for",
+            "foreach",
+            "function",
+            "global",
+            "goto",
+            "if",
+            "implements",
+            "include",
+            "include_once",
+            "instanceof",
+            "insteadof",
+            "interface",
+            "isset",
+            "list",
+            "match",
+            "namespace",
+            "new",
+            "null",
+            "or",
+            "print",
+            "private",
+            "protected",
+            "public",
+            "readonly",
+            "require",
+            "require_once",
+            "return",
+            "static",
+            "switch",
+            "throw",
+            "trait",
+            "true",
+            "try",
+            "unset",
+            "use",
+            "var",
+            "while",
+            "xor",
+            "yield",
+            "TRUE",
+            "FALSE",
+            "NULL",
+            "__CLASS__",
+            "__DIR__",
+            "__FILE__",
+            "__FUNCTION__",
+            "__LINE__",
+            "__METHOD__",
+            "__NAMESPACE__",
+        ],
+        builtin: &[
+            "bool", "float", "int", "iterable", "mixed", "never", "object", "string", "void",
+        ],
+    },
 ];
 
 pub struct Definition {
@@ -262,6 +356,14 @@ pub fn parse(path: &str, text: &str) -> Parsed {
     };
     let style = language.style;
     let (root, module) = module_path(path, language);
+    // Outside its tags a PHP file is the page it prints.
+    let code;
+    let text = if style == Style::Php {
+        code = php::code(text);
+        code.as_str()
+    } else {
+        text
+    };
     let mut parsed = Parsed {
         test: test_file(path, style),
         ..Parsed::default()
@@ -309,6 +411,7 @@ pub fn parse(path: &str, text: &str) -> Parsed {
                 Style::Typed => parser.typed_members(0, end, &top),
                 Style::Script => parser.scan(0, end, &top, &mut Vec::new()),
                 Style::Python => parser.python_block(0, end, &top, &mut Vec::new()),
+                Style::Php => parser.php_file(0, end, &top),
             }
         }
         for import in &mut parser.out.imports {
@@ -332,6 +435,7 @@ fn test_file(path: &str, style: Style) -> bool {
     }) || match style {
         Style::Python => stem.starts_with("test_") || stem.ends_with("_test"),
         Style::Script => stem.ends_with(".test") || stem.ends_with(".spec"),
+        Style::Php => stem.ends_with("Test"),
         _ => false,
     }
 }
@@ -341,8 +445,8 @@ fn module_path(path: &str, language: &Language) -> (String, String) {
     let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
     let root = language.root.to_owned();
     let (root, rest) = match language.style {
-        // Namespaces name the modules of C#, not files.
-        Style::Typed => return (root.clone(), root),
+        // Namespaces name the modules of C# and PHP, not files.
+        Style::Typed | Style::Php => return (root.clone(), root),
         Style::Python | Style::Script => (root, stem),
         Style::Rust => {
             let source = stem
@@ -502,6 +606,8 @@ impl Names {
             }
         }
         let members = self.style == Style::Typed;
+        // A name this file does not know may come from the namespaces around it.
+        let relative = members || self.style == Style::Php;
         let mut alternatives = Vec::new();
         let mut current = scope;
         loop {
@@ -534,7 +640,7 @@ impl Names {
             }
             current = parent(current);
         }
-        if members {
+        if relative {
             return Some(format!("{RELATIVE}{path}"));
         }
         if alternatives.is_empty() {
@@ -695,7 +801,7 @@ impl<'a> Parser<'a> {
 
     /// The token after a `<...>` of type arguments, or nothing if this is a comparison.
     fn angles(&self, at: usize) -> Option<usize> {
-        if self.style == Style::Python || !self.mark(at, b'<') {
+        if matches!(self.style, Style::Python | Style::Php) || !self.mark(at, b'<') {
             return None;
         }
         let mut depth = 0;
@@ -908,6 +1014,8 @@ impl<'a> Parser<'a> {
                 Style::Rust => self.kind(next) == Some(Kind::Colons),
                 // `global::A.B` in C#.
                 Style::Typed => self.mark(next, b'.') || self.kind(next) == Some(Kind::Colons),
+                // `Name\Space\Type::member`
+                Style::Php => self.mark(next, b'\\') || self.kind(next) == Some(Kind::Colons),
                 _ => self.mark(next, b'.'),
             };
             if !separator {
@@ -954,6 +1062,8 @@ impl<'a> Parser<'a> {
                     });
                 }
                 Kind::Lifetime | Kind::Mark(b'&' | b'*') => {}
+                // A nullable or fully qualified PHP type means the type itself.
+                Kind::Mark(b'?' | b'\\') if self.style == Style::Php => {}
                 Kind::Text if self.style == Style::Python => {
                     // A quoted annotation.
                     let quoted = self.source(at, at + 1).trim_matches(['"', '\'']);
@@ -1036,6 +1146,7 @@ impl<'a> Parser<'a> {
                 Style::Typed => self.typed_statement(at, end, context, variables),
                 Style::Script => self.script_statement(at, end, context, variables),
                 Style::Python => self.python_expression(at, end, context, variables),
+                Style::Php => self.php_statement(at, end, context, variables),
             };
             let next = match special {
                 Some(next) => next,
@@ -1151,13 +1262,16 @@ impl<'a> Parser<'a> {
                 Style::Typed | Style::Script => word == "this",
                 // Python names it as an ordinary parameter.
                 Style::Python => false,
+                Style::Php => word == "$this" || word == "self",
             };
             if own {
                 return self.postfix(at + 1, end, context.own(), context, variables);
             }
             let above = matches!(
                 (self.style, word),
-                (Style::Typed, "base") | (Style::Script | Style::Python, "super")
+                (Style::Typed, "base")
+                    | (Style::Script | Style::Python, "super")
+                    | (Style::Php, "parent")
             );
             if above {
                 let mut next = at + 1;
@@ -1171,6 +1285,10 @@ impl<'a> Parser<'a> {
             if !called && let Some(variable) = self.variable(variables, word, at) {
                 let value = variable.value.clone();
                 return self.postfix(at + 1, end, value, context, variables);
+            }
+            // A PHP variable this reader did not see bound has an unknown value.
+            if self.style == Style::Php && word.starts_with('$') {
+                return self.postfix(at + 1, end, None, context, variables);
             }
         }
         let (path, mut next) = self.path(at, end);
@@ -1263,7 +1381,17 @@ impl<'a> Parser<'a> {
                 {
                     at += 1;
                 }
-                Kind::Mark(b'.') => {
+                // `a?->b` has the same members as `a->b`.
+                Kind::Mark(b'?')
+                    if self.style == Style::Php && self.kind(at + 1) == Some(Kind::Arrow) =>
+                {
+                    at += 1;
+                }
+                // PHP joins text with a dot and reaches members with `->` and `::`.
+                Kind::Mark(b'.') if self.style == Style::Php => break,
+                kind if kind == Kind::Mark(b'.')
+                    || self.style == Style::Php && matches!(kind, Kind::Arrow | Kind::Colons) =>
+                {
                     let Some(name) = self.word(at + 1) else {
                         if self.kind(at + 1) != Some(Kind::Number) {
                             break;
@@ -1277,7 +1405,7 @@ impl<'a> Parser<'a> {
                     if name == "await" {
                         continue;
                     }
-                    if self.kind(at) == Some(Kind::Colons) {
+                    if self.kind(at) == Some(Kind::Colons) && self.style != Style::Php {
                         at = self.skip_angles(at + 1);
                     }
                     at = self.call_angles(at);
@@ -1319,16 +1447,19 @@ impl<'a> Parser<'a> {
         for (from, to) in self.parts(open + 1, close) {
             let equals = self.find_mark(from, to, b'=');
             self.scan(equals + 1, to, context, variables);
-            if self.style == Style::Typed {
+            if matches!(self.style, Style::Typed | Style::Php) {
                 let Some(name) = (from..equals).rev().find(|at| self.word(*at).is_some()) else {
                     continue;
                 };
                 let mut start = from;
                 while self.mark(start, b'[')
+                    || self.mark(start, b'#')
                     || matches!(
                         self.word(start),
                         Some("this" | "ref" | "out" | "in" | "params" | "scoped" | "readonly")
                     )
+                    || self.style == Style::Php
+                        && matches!(self.word(start), Some("public" | "protected" | "private"))
                 {
                     start = if self.mark(start, b'[') {
                         self.after(start)
@@ -1336,9 +1467,16 @@ impl<'a> Parser<'a> {
                         start + 1
                     };
                 }
-                self.types(context, start, name);
-                let value =
-                    (start < name).then(|| format!("={}", self.type_text(context, start, name)));
+                // `&$name` and `...$names` are still of the type before them.
+                let mut type_end = name;
+                while type_end > start
+                    && matches!(self.kind(type_end - 1), Some(Kind::Mark(b'&' | b'.')))
+                {
+                    type_end -= 1;
+                }
+                self.types(context, start, type_end);
+                let value = (start < type_end)
+                    .then(|| format!("={}", self.type_text(context, start, type_end)));
                 let name = self.word(name).unwrap_or_default();
                 self.bind(variables, name, value, visible);
                 continue;

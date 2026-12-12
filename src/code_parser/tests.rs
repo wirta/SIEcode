@@ -372,3 +372,115 @@ export { ids, view as View };
         }
     }
 }
+
+#[test]
+fn php_namespaces_classes_and_hooks_are_followed() {
+    let text = r#"<?php
+/**
+ * Sends the newsletter.
+ */
+
+namespace Shop\Mail;
+
+use Shop\Store\Orders;
+use Shop\Store\{Customer, Archive as Old};
+
+/** Sends mail about orders. */
+final class Sender extends Base implements Notifies
+{
+    use Logs;
+
+    const LIMIT = 10;
+    private ?Orders $orders = null;
+
+    public function __construct(private Customer $customer, Old $old)
+    {
+        $this->orders = new Orders();
+        add_action('save_post', [$this, 'on_save'], 10, 2);
+        add_filter('the_content', 'Shop\Mail\decorate');
+    }
+
+    /** Runs after a post is saved. */
+    public function on_save(int $id): void
+    {
+        // Don't send twice.
+        $tag = '?>';
+        $order = $this->orders->find($id);
+        $order->close();
+        $this->customer->notify("Saved {$id}");
+        self::log('saved' . $id);
+        parent::boot();
+        $mail = Orders::latest();
+        $text = <<<TEXT
+            render() is not code
+            TEXT;
+        $callback = fn(Customer $who) => $who->greet();
+        do_action('mail_sent', $id);
+    }
+
+    public static function log(string $text): void {}
+}
+
+function decorate($content)
+{
+    return helper($content);
+}
+
+if (!function_exists('helper')) {
+    function helper($content) { return $content; }
+}
+?>
+<html><?php echo $title; ?></html>
+"#;
+    let parsed = parse("wp-content/plugins/shop/mail.php", text);
+    assert_eq!(parsed.doc, "Sends the newsletter.");
+    let sender = definition(&parsed, "Sender");
+    assert_eq!(
+        (sender.scope.as_str(), sender.kind),
+        ("php::Shop::Mail", "class")
+    );
+    assert_eq!(sender.doc, "Sends mail about orders.");
+    assert_eq!(
+        definition(&parsed, "on_save").doc,
+        "Runs after a post is saved."
+    );
+    assert_eq!(definition(&parsed, "on_save").kind, "method");
+    assert_eq!(
+        definition(&parsed, "orders").returns,
+        "php::Shop::Store::Orders"
+    );
+    assert_eq!(definition(&parsed, "customer").kind, "field");
+    assert_eq!(definition(&parsed, "LIMIT").kind, "field");
+    assert_eq!(definition(&parsed, "helper").scope, "php::Shop::Mail");
+    let hook = definition(&parsed, "save_post");
+    assert_eq!((hook.scope.as_str(), hook.kind), ("php::hook", "hook"));
+    let links = links("wp-content/plugins/shop/mail.php", text);
+    let class = "php::Shop::Mail::Sender";
+    has(&links, "Sender implements ~Base Base");
+    has(&links, "Sender implements ~Notifies Notifies");
+    has(&links, "Sender implements ~Logs Logs");
+    has(&links, "__construct call php::Shop::Store::Orders Orders");
+    has(&links, &format!("save_post method ={class} on_save"));
+    has(
+        &links,
+        "the_content call php::Shop::Mail::decorate decorate",
+    );
+    has(&links, &format!("on_save method ={class} .orders find"));
+    has(
+        &links,
+        &format!("on_save method ={class} .orders .find() close"),
+    );
+    has(&links, &format!("on_save method ={class} .customer notify"));
+    has(&links, &format!("on_save method ={class} log"));
+    has(&links, &format!("on_save method ={class} base boot"));
+    has(
+        &links,
+        "on_save call php::Shop::Store::Orders::latest latest",
+    );
+    has(&links, "on_save method =php::Shop::Store::Customer greet");
+    has(&links, "on_save call php::hook::mail_sent mail_sent");
+    has(&links, "decorate call php::Shop::Mail::helper helper");
+    has(&links, " call ~function_exists function_exists");
+    assert!(!links.iter().any(|link| link.contains("render")));
+    assert!(!links.iter().any(|link| link.contains("title")));
+}

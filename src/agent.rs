@@ -142,6 +142,7 @@ impl Agent {
     pub(crate) fn prepare(&self, command: &mut Command, project: &Path) -> Result<(), String> {
         let program = std::env::current_exe()
             .map_err(|error| format!("Cannot find SIECode itself: {error}"))?;
+        let instructions = crate::mcp::instructions(project);
         let (program, project) = (program.to_string_lossy(), project.to_string_lossy());
         match self {
             Self::Claude => {
@@ -154,10 +155,7 @@ impl Agent {
                     .arg(format!("--settings={CLAUDE_SETTINGS}"))
                     .arg(format!("--mcp-config={servers}"))
                     .arg("--allowedTools=mcp__siecode__map")
-                    .arg(format!(
-                        "--append-system-prompt={}",
-                        crate::mcp::INSTRUCTIONS
-                    ));
+                    .arg(format!("--append-system-prompt={instructions}"));
             }
             Self::Codex | Self::Local => {
                 // TOML literal strings keep Windows paths as they are, but cannot hold a quote.
@@ -166,8 +164,8 @@ impl Agent {
                 }
                 // Codex does not pass an MCP server's instructions to the model, and without them
                 // it searches with rg and never asks the map. A JSON string is a TOML basic string.
-                let instructions = serde_json::to_string(crate::mcp::INSTRUCTIONS)
-                    .map_err(|error| error.to_string())?;
+                let instructions =
+                    serde_json::to_string(&instructions).map_err(|error| error.to_string())?;
                 command
                     .arg("-c")
                     .arg(format!("mcp_servers.siecode.command='{program}'"))
@@ -506,6 +504,6 @@ mod tests {
             .unwrap();
         // The value is quoted and escaped, so Codex reads it back as the same text.
         let text: String = serde_json::from_str(instructions).unwrap();
-        assert_eq!(text, crate::mcp::INSTRUCTIONS);
+        assert!(text.starts_with(crate::mcp::INSTRUCTIONS), "{text}");
     }
 }

@@ -12,6 +12,7 @@ mod code_parser;
 mod desktop;
 mod file_review;
 mod journal;
+mod knowledge;
 mod local_agent;
 mod local_model;
 mod mcp;

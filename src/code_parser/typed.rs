@@ -554,7 +554,7 @@ impl Parser<'_> {
         Some(fat + 1)
     }
 
-    fn arrow_end(&self, fat: usize) -> usize {
+    pub(super) fn arrow_end(&self, fat: usize) -> usize {
         if self.mark(fat + 1, b'{') {
             self.after(fat + 1)
         } else {

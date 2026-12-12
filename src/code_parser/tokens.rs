@@ -115,8 +115,9 @@ impl Tokenizer<'_> {
                 self.at += 1;
                 return;
             }
-            // A preprocessor line.
+            // A preprocessor line, or a PHP comment that is not an attribute.
             b'#' if python || (self.style == Style::Typed && self.fresh) => return self.comment(),
+            b'#' if self.style == Style::Php && next != b'[' => return self.comment(),
             b'/' if !python && next == b'/' => return self.comment(),
             b'/' if !python && next == b'*' => return self.block_comment(),
             _ => {}
@@ -184,6 +185,7 @@ impl Tokenizer<'_> {
                 b'=',
             ) => Some(Kind::Operator),
             (b'&', b'&') | (b'?', b'?') => Some(Kind::Operator),
+            (b'.', b'=') if self.style == Style::Php => Some(Kind::Operator),
             (b'|', b'|') if self.style != Style::Rust => Some(Kind::Operator),
             _ => None,
         };
@@ -240,7 +242,7 @@ impl Tokenizer<'_> {
         }
         // The text after the last comment byte is always on a character boundary.
         let comment = &self.text[start..self.at];
-        if self.style == Style::Script && comment.starts_with("/**") {
+        if matches!(self.style, Style::Script | Style::Php) && comment.starts_with("/**") {
             let text: Vec<_> = comment
                 .trim_end_matches("*/")
                 .lines()
@@ -446,7 +448,51 @@ impl Tokenizer<'_> {
             // An apostrophe in JSX text does not close on its line.
             Style::Script if letters == 0 => self.line_string(open),
             Style::Script => None,
+            Style::Php if letters > 0 => None,
+            Style::Php if self.rest().starts_with(b"<<<") => self.heredoc(),
+            // PHP strings go on over lines.
+            Style::Php if matches!(quote, b'"' | b'\'') => {
+                let mut at = open + 1;
+                while let Some(byte) = self.bytes.get(at) {
+                    match byte {
+                        b'\\' => at += 2,
+                        _ if *byte == quote => return Some(at + 1),
+                        _ => at += 1,
+                    }
+                }
+                Some(self.bytes.len())
+            }
+            Style::Php => None,
         }
+    }
+
+    /// The end of a PHP heredoc or nowdoc: the line that starts with its label.
+    fn heredoc(&self) -> Option<usize> {
+        let line_end = |at: usize| {
+            self.text[at..]
+                .find('\n')
+                .map_or(self.text.len(), |end| at + end)
+        };
+        let first = line_end(self.at);
+        let label = self.text[self.at + 3..first]
+            .trim()
+            .trim_matches(['"', '\'']);
+        if label.is_empty() || !label.bytes().all(word_byte) {
+            return None;
+        }
+        let mut at = first + 1;
+        while at < self.bytes.len() {
+            let end = line_end(at);
+            let line = &self.text[at..end];
+            let indent = line.len() - line.trim_start().len();
+            if let Some(rest) = line.trim_start().strip_prefix(label)
+                && !rest.bytes().next().is_some_and(word_byte)
+            {
+                return Some(at + indent + label.len());
+            }
+            at = end + 1;
+        }
+        Some(self.bytes.len())
     }
 
     fn closing(&self, mut at: usize, close: &[u8]) -> usize {

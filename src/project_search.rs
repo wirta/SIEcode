@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_FILES: usize = 12_000;
@@ -20,24 +21,42 @@ const VERSION: i64 = code_parser::VERSION * 100 + 1;
 const EXTENSIONS: &[&str] = &[
     "rs", "go", "py", "js", "mjs", "cjs", "jsx", "ts", "tsx", "html", "htm", "css", "scss", "json",
     "mts", "cts", "pyi", "jsonc", "toml", "yaml", "yml", "xml", "md", "txt", "c", "h", "cpp",
-    "hpp", "cs", "java", "sql", "sh", "ps1", "bat",
+    "hpp", "cs", "java", "sql", "sh", "ps1", "bat", "php",
 ];
 
-/// Visit project text files by relative path until `visit` returns false.
+/// Visit project text files by relative path until `visit` returns false. What the project's
+/// `.gitignore` files leave out of Git is left out here too: builds, exports and backups.
 pub fn walk(
     project: &Path,
     cancel: &AtomicBool,
     visit: &mut dyn FnMut(String, &fs::DirEntry) -> Result<bool, String>,
 ) -> Result<(), String> {
-    let mut dirs = vec![project.to_owned()];
+    let mut top = Vec::new();
+    if let Ok(text) = fs::read_to_string(project.join(".git/info/exclude")) {
+        top.extend(ignore_rules(&text, ""));
+    }
+    let mut dirs = vec![(project.to_owned(), String::new(), Rc::new(top))];
     let mut entries = 0;
-    while let Some(dir) = dirs.pop() {
-        let listing = match fs::read_dir(&dir) {
-            Ok(listing) => listing,
+    while let Some((dir, folder, inherited)) = dirs.pop() {
+        let listing: Vec<fs::DirEntry> = match fs::read_dir(&dir) {
+            Ok(listing) => listing.flatten().collect(),
             Err(err) if dir == project => return Err(error(err)),
             Err(_) => continue,
         };
-        for entry in listing.flatten() {
+        // A folder's own rules apply to everything below it, after the ones above.
+        let rules = match fs::read_to_string(dir.join(".gitignore")) {
+            Ok(text)
+                if listing
+                    .iter()
+                    .any(|entry| entry.file_name() == ".gitignore") =>
+            {
+                let mut rules = inherited.as_ref().clone();
+                rules.extend(ignore_rules(&text, &folder));
+                Rc::new(rules)
+            }
+            _ => inherited,
+        };
+        for entry in listing {
             if cancel.load(Ordering::Acquire) {
                 return Err("Project scan cancelled".into());
             }
@@ -54,26 +73,148 @@ pub fn walk(
             if !file_review::allowed_component(name, kind.is_file()) {
                 continue;
             }
+            let relative = format!("{folder}{name}");
+            if ignored(&rules, &relative, kind.is_dir()) {
+                continue;
+            }
             if kind.is_dir() {
                 if memory::ensure_contained(project, &path).is_ok() {
-                    dirs.push(path);
+                    dirs.push((path, format!("{relative}/"), Rc::clone(&rules)));
                 }
                 continue;
             }
             if !kind.is_file() || !is_source(&path) {
                 continue;
             }
-            let relative = path
-                .strip_prefix(project)
-                .map_err(error)?
-                .to_string_lossy()
-                .replace('\\', "/");
             if !visit(relative, &entry)? {
                 return Ok(());
             }
         }
     }
     Ok(())
+}
+
+/// One pattern of a `.gitignore` file.
+#[derive(Clone)]
+struct IgnoreRule {
+    /// The folder of the file that holds it, relative to the project, ending with `/`.
+    folder: String,
+    /// In lowercase: Git on Windows ignores case.
+    pattern: String,
+    /// `!pattern` takes a path back.
+    keep: bool,
+    /// `pattern/` matches only folders.
+    folders_only: bool,
+    /// A pattern with a slash before its end matches from its folder; others match a name
+    /// at any depth.
+    anchored: bool,
+}
+
+fn ignore_rules(text: &str, folder: &str) -> Vec<IgnoreRule> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim_end_matches('\r');
+            // Trailing spaces count only when escaped.
+            let line = if line.ends_with("\\ ") {
+                line
+            } else {
+                line.trim_end()
+            };
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (keep, line) = match line.strip_prefix('!') {
+                Some(rest) => (true, rest),
+                None => (false, line.strip_prefix('\\').unwrap_or(line)),
+            };
+            let folders_only = line.ends_with('/');
+            let line = line.trim_end_matches('/');
+            let anchored = line.contains('/');
+            let pattern = line.trim_start_matches('/').to_lowercase();
+            (!pattern.is_empty()).then(|| IgnoreRule {
+                folder: folder.to_owned(),
+                pattern,
+                keep,
+                folders_only,
+                anchored,
+            })
+        })
+        .collect()
+}
+
+/// Whether the last rule that matches this path leaves it out.
+fn ignored(rules: &[IgnoreRule], relative: &str, folder: bool) -> bool {
+    if rules.is_empty() {
+        return false;
+    }
+    let relative = relative.to_lowercase();
+    let mut ignored = false;
+    for rule in rules {
+        if rule.folders_only && !folder {
+            continue;
+        }
+        let Some(rest) = relative.strip_prefix(&rule.folder) else {
+            continue;
+        };
+        let text = if rule.anchored {
+            rest
+        } else {
+            rest.rsplit('/').next().unwrap_or(rest)
+        };
+        if glob(rule.pattern.as_bytes(), text.as_bytes()) {
+            ignored = !rule.keep;
+        }
+    }
+    ignored
+}
+
+/// Git's wildcards: `*` and `?` within one name, `**` across folders, and `[a-z]` classes.
+fn glob(pattern: &[u8], text: &[u8]) -> bool {
+    match pattern {
+        [] => text.is_empty(),
+        [b'*', b'*', b'/', rest @ ..] => {
+            glob(rest, text)
+                || (0..text.len()).any(|at| text[at] == b'/' && glob(rest, &text[at + 1..]))
+        }
+        [b'*', b'*', rest @ ..] => (0..=text.len()).any(|at| glob(rest, &text[at..])),
+        [b'*', rest @ ..] => {
+            let name = text
+                .iter()
+                .position(|byte| *byte == b'/')
+                .unwrap_or(text.len());
+            (0..=name).any(|at| glob(rest, &text[at..]))
+        }
+        [b'?', rest @ ..] => {
+            text.first().is_some_and(|byte| *byte != b'/') && glob(rest, &text[1..])
+        }
+        [b'[', rest @ ..] => {
+            let Some(close) = rest.iter().skip(1).position(|byte| *byte == b']') else {
+                return text.first() == Some(&b'[') && glob(rest, &text[1..]);
+            };
+            let (class, rest) = (&rest[..close + 1], &rest[close + 2..]);
+            let Some(&byte) = text.first().filter(|byte| **byte != b'/') else {
+                return false;
+            };
+            let (negated, class) = match class {
+                [b'!' | b'^', class @ ..] => (true, class),
+                _ => (false, class),
+            };
+            let mut found = false;
+            let mut at = 0;
+            while at < class.len() {
+                if at + 2 < class.len() && class[at + 1] == b'-' {
+                    found |= (class[at]..=class[at + 2]).contains(&byte);
+                    at += 3;
+                } else {
+                    found |= class[at] == byte;
+                    at += 1;
+                }
+            }
+            found != negated && glob(rest, &text[1..])
+        }
+        [b'\\', escaped, rest @ ..] => text.first() == Some(escaped) && glob(rest, &text[1..]),
+        [byte, rest @ ..] => text.first() == Some(byte) && glob(rest, &text[1..]),
+    }
 }
 
 fn is_source(path: &Path) -> bool {
@@ -324,6 +465,45 @@ mod tests {
         let result = search(root.path(), "unique_feature", &cancel).unwrap();
         assert!(result.contains("main.rs"), "{result}");
         assert!(!result.contains("credentials.json"), "{result}");
+    }
+
+    #[test]
+    fn what_git_ignores_is_left_out() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(
+            ".gitignore",
+            "# exports\n/export/\n*.tmp.php\nsnapshots/**/*.html\n!keep.tmp.php\n",
+        );
+        write("site/.gitignore", "Generated/\n");
+        write("main.php", "<?php function unique_kept() {}");
+        write("keep.tmp.php", "<?php function unique_kept() {}");
+        write("draft.tmp.php", "<?php function unique_left() {}");
+        write("export/page.html", "unique_left");
+        write("site/export/page.html", "unique_kept");
+        write("site/generated/page.html", "unique_left");
+        write("snapshots/a/b/page.html", "unique_left");
+        write("snapshots/a/b/notes.md", "unique_kept");
+        let mut files = Vec::new();
+        walk(root.path(), &AtomicBool::new(false), &mut |path, _| {
+            files.push(path);
+            Ok(true)
+        })
+        .unwrap();
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                "keep.tmp.php",
+                "main.php",
+                "site/export/page.html",
+                "snapshots/a/b/notes.md"
+            ]
+        );
     }
 
     #[test]

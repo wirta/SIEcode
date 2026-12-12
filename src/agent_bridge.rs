@@ -938,7 +938,8 @@ impl Claude {
         } else {
             command.to_owned()
         };
-        // SIECode's own map only reads, so it never needs asking.
+        // SIECode's own map reads the project and writes only SIECode's memory of it, so it
+        // never needs asking.
         let own = tool.starts_with("mcp__siecode__");
         let mut refusal = DECLINED.to_owned();
         let mut accepted = request["subtype"] == "can_use_tool"
