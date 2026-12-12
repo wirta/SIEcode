@@ -43,12 +43,21 @@ enum State {
 }
 
 pub struct Fact {
-    id: i64,
-    subject: String,
-    text: String,
-    source: String,
-    learned: String,
+    pub id: i64,
+    pub subject: String,
+    pub text: String,
+    pub source: String,
+    pub learned: String,
     state: State,
+    /// The files its evidence cites.
+    pub files: Vec<String>,
+}
+
+impl Fact {
+    /// Whether some of its evidence changed since it was learned, so it needs checking.
+    pub fn changed(&self) -> bool {
+        matches!(self.state, State::Changed(_))
+    }
 }
 
 fn schema(db: &Connection) -> Result<(), String> {
@@ -217,6 +226,16 @@ pub fn about(
     facts(db, project, &ids)
 }
 
+/// Every fact that was not forgotten, oldest first, each checked against its evidence.
+pub fn all(db: &Connection, project: &Path) -> Result<Vec<Fact>, String> {
+    schema(db)?;
+    let ids: Vec<i64> = db
+        .prepare("SELECT id FROM learned_facts WHERE forgotten IS NULL ORDER BY id")
+        .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+        .map_err(error)?;
+    facts(db, project, &ids)
+}
+
 /// The facts as a section of an answer, or nothing.
 pub fn describe(facts: &[Fact]) -> String {
     if facts.is_empty() {
@@ -287,6 +306,12 @@ fn facts(db: &Connection, project: &Path, ids: &[i64]) -> Result<Vec<Fact>, Stri
                 Check::Changed => changed.push(show(place)),
             }
         }
+        let mut files: Vec<String> = Vec::new();
+        for (_, place, _) in &evidence {
+            if !files.contains(&place.path) {
+                files.push(place.path.clone());
+            }
+        }
         let state = match (evidence.is_empty(), changed.is_empty()) {
             (true, _) => State::Unchecked,
             (false, true) => State::Current,
@@ -299,6 +324,7 @@ fn facts(db: &Connection, project: &Path, ids: &[i64]) -> Result<Vec<Fact>, Stri
             source,
             learned,
             state,
+            files,
         });
     }
     Ok(facts)

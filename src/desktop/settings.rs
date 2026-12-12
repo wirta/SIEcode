@@ -60,6 +60,8 @@ pub(super) struct Settings {
     pub setup: Arc<Mutex<[Option<Setup>; 2]>>,
     checking: bool,
     query: String,
+    /// The memory map is being read for opening.
+    pub map_loading: bool,
 }
 
 pub(super) enum Action {
@@ -80,6 +82,8 @@ pub(super) enum Action {
     ExportDebug,
     /// Switch to a colour theme and keep it.
     Theme(theme::Theme),
+    /// Show what the map and the project memory know as a network.
+    MemoryMap,
 }
 
 /// What the buttons may do right now.
@@ -438,6 +442,29 @@ impl Settings {
 
     fn memory(&mut self, ui: &mut Ui, available: &Available) -> Option<Action> {
         let mut action = None;
+        title(ui, "MEMORY MAP");
+        notice(
+            ui,
+            "See what SIECode knows about the project: its files and how they use each other, and the facts agents have learned, with the files each one cites.",
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if button("Open memory map")
+                .fill(theme::colors().primary)
+                .enabled(available.idle && available.project)
+                .clicked(ui)
+            {
+                action = Some(Action::MemoryMap);
+            }
+            if self.map_loading {
+                ui.add_space(10.0);
+                ui.label(
+                    pixel("Reading the project map and learned facts…", 19.0)
+                        .color(theme::colors().busy),
+                );
+            }
+        });
+        ui.add_space(18.0);
         title(ui, "PROJECT KNOWLEDGE");
         notice(
             ui,
@@ -620,22 +647,26 @@ fn check(ui: &mut Ui, value: &mut bool, label: &str) {
 
 fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> egui::Response {
     let name = ui.label(pixel(label, 19.0).color(theme::colors().label));
+    let response = search_field(ui, value, hint);
+    ui.add_space(8.0);
+    response.labelled_by(name.id)
+}
+
+/// The one-line input box of the settings, also used where a view takes a search.
+pub(super) fn search_field(ui: &mut Ui, value: &mut String, hint: &str) -> egui::Response {
     ui.scope(|ui| {
         // TextEdit draws its frame with the general edge colours.
         ui.visuals_mut().extreme_bg_color = theme::colors().card;
         ui.visuals_mut().selection.stroke = Stroke::new(theme::LINE, theme::colors().text);
-        let response = ui.add(
+        ui.add(
             egui::TextEdit::singleline(value)
                 .font(theme::font(19.0))
                 .margin(egui::Margin::symmetric(7, 7))
                 .desired_width(f32::INFINITY)
                 .hint_text(pixel(hint, 19.0).color(theme::colors().hint)),
-        );
-        ui.add_space(8.0);
-        response
+        )
     })
     .inner
-    .labelled_by(name.id)
 }
 
 fn text(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {

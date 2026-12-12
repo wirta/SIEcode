@@ -342,6 +342,106 @@ pub fn direct_users(project: &Path, name: &str, cancel: &AtomicBool) -> Option<V
 }
 
 /// The command line's form: the operation followed by its targets.
+/// The most files the memory map shows; a larger project shows its largest files.
+const MAX_GRAPH: usize = 400;
+
+/// What the map and the project memory know, as a network for the user to look at: the files,
+/// which files use which, and the facts agents learned with the files they cite.
+pub struct Graph {
+    pub files: Vec<GraphFile>,
+    /// Pairs of indexes in `files`: the first uses a definition of the second.
+    pub uses: Vec<(usize, usize)>,
+    pub facts: Vec<GraphFact>,
+    /// Files in the map that did not fit in `files`.
+    pub left_out: usize,
+}
+
+pub struct GraphFile {
+    pub path: String,
+    pub lines: usize,
+    pub doc: String,
+    pub test: bool,
+}
+
+pub struct GraphFact {
+    pub id: i64,
+    pub subject: String,
+    pub text: String,
+    pub source: String,
+    pub learned: String,
+    /// Some of its evidence changed since it was learned.
+    pub changed: bool,
+    /// Indexes in `files` of the files it cites that are shown.
+    pub files: Vec<usize>,
+    /// The files it cites, shown or not.
+    pub cited: Vec<String>,
+}
+
+/// The project's map and memory as they are on disk now.
+pub fn graph(project: &Path, cancel: &AtomicBool) -> Result<Graph, String> {
+    let index = project_search::sync(project, cancel)?;
+    let map = Map::new(&index.db, cancel)?;
+    let mut files = map.rows(
+        "SELECT f.id, f.path, c.lines, c.doc, c.test FROM code_files c
+         JOIN source_files f ON f.id = c.file ORDER BY c.lines DESC, f.path",
+        [],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                GraphFile {
+                    path: row.get(1)?,
+                    lines: row.get(2)?,
+                    doc: row.get(3)?,
+                    test: row.get(4)?,
+                },
+            ))
+        },
+    )?;
+    let left_out = files.len().saturating_sub(MAX_GRAPH);
+    files.truncate(MAX_GRAPH);
+    files.sort_by(|a, b| a.1.path.cmp(&b.1.path));
+    let place: HashMap<String, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(index, (_, file))| (file.path.clone(), index))
+        .collect();
+    let mut uses = Vec::new();
+    for (index, (id, _)) in files.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        for used in map.file_uses(*id)? {
+            if let Some(&other) = place.get(&used) {
+                uses.push((index, other));
+            }
+        }
+    }
+    let db = crate::memory::database(project)?;
+    let facts = knowledge::all(&db, project)?
+        .into_iter()
+        .map(|fact| GraphFact {
+            changed: fact.changed(),
+            files: fact
+                .files
+                .iter()
+                .filter_map(|path| place.get(path).copied())
+                .collect(),
+            id: fact.id,
+            subject: fact.subject,
+            text: fact.text,
+            source: fact.source,
+            learned: fact.learned,
+            cited: fact.files,
+        })
+        .collect();
+    Ok(Graph {
+        files: files.into_iter().map(|(_, file)| file).collect(),
+        uses,
+        facts,
+        left_out,
+    })
+}
+
 pub fn command(project: &Path, text: &str) -> Result<String, String> {
     let mut words = text.split_whitespace();
     let operation = words.next().unwrap_or("overview");
@@ -2339,6 +2439,34 @@ mod tests {
         assert!(answer.contains("wp_insert_post"), "{answer}");
         let answer = ask(&root, "explain shop_title");
         assert!(answer.contains("the_title"), "{answer}");
+    }
+
+    #[test]
+    fn the_memory_map_shows_files_their_uses_and_learned_facts() {
+        let root = project(&[
+            (
+                "src/main.rs",
+                "mod store;\nmod shop;\nfn main() { shop::buy(); }\n",
+            ),
+            ("src/store.rs", "/// Keeps orders.\npub fn save() {}\n"),
+            (
+                "src/shop.rs",
+                "use crate::store::save;\npub fn buy() {\n    save();\n}\n",
+            ),
+        ]);
+        ask(
+            &root,
+            "learn orders | Orders are kept by save in src/store.rs:2.",
+        );
+        let graph = graph(root.path(), &AtomicBool::new(false)).unwrap();
+        let paths: Vec<&str> = graph.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["src/main.rs", "src/shop.rs", "src/store.rs"]);
+        assert_eq!(graph.uses, [(0, 1), (1, 2)]);
+        assert_eq!(graph.facts.len(), 1);
+        assert_eq!(graph.facts[0].subject, "orders");
+        assert_eq!(graph.facts[0].files, [2]);
+        assert!(!graph.facts[0].changed);
+        assert_eq!(graph.left_out, 0);
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod composer;
 mod debug;
 mod inspector;
 mod mascot;
+mod memory_map;
 mod overview;
 mod settings;
 mod shell;
@@ -102,6 +103,8 @@ enum Output {
     Saved(PathBuf),
     /// One line for the conversation, such as how far a compaction shrank the context.
     Note(String),
+    /// What the map and the project memory know, to show as a network.
+    Map(crate::code_map::Graph),
 }
 
 enum Event {
@@ -319,6 +322,8 @@ struct Workspace {
     sidebar_width: Option<f32>,
     inspector_width: Option<f32>,
     settings_open: bool,
+    /// The memory map, while it is open.
+    memory_map: Option<memory_map::MemoryMap>,
     preferences: settings::Settings,
     probe: Arc<Probe>,
     server: Option<local_model::Server>,
@@ -501,6 +506,13 @@ impl eframe::App for Workspace {
             });
         if self.settings_open {
             self.settings(ctx, sidebar.max(10.0));
+        }
+        if let Some(map) = &mut self.memory_map {
+            let mut area = screen;
+            area.min.y += titlebar::SPACE;
+            if !map.draw(ctx, area) {
+                self.memory_map = None;
+            }
         }
         self.review(ctx);
         chat::view(ctx, &mut self.picture);
@@ -1486,6 +1498,7 @@ impl Workspace {
     }
 
     fn finish(&mut self, ctx: &egui::Context, result: Result<Output, String>) {
+        self.preferences.map_loading = false;
         let work = self.chat.work.take();
         let took = work.as_ref().map(|work| work.started.elapsed());
         let turn = matches!(result, Ok(Output::Agent(_) | Output::Answer(_)) | Err(_));
@@ -1514,6 +1527,10 @@ impl Workspace {
                 }
             }
             Ok(Output::Search(text)) => self.preferences.archive = text,
+            Ok(Output::Map(graph)) => {
+                self.settings_open = false;
+                self.memory_map = Some(memory_map::MemoryMap::new(graph));
+            }
             Ok(Output::Note(text)) => {
                 self.log(text.clone());
                 self.say(Body::Note(text));
@@ -1772,6 +1789,17 @@ impl Workspace {
                 }
             }
             Some(Action::ExportDebug) => self.export_debug(ctx),
+            Some(Action::MemoryMap) => {
+                self.preferences.map_loading = true;
+                self.start(
+                    ctx,
+                    "Reading the memory map",
+                    false,
+                    |project, control, _| {
+                        crate::code_map::graph(project, &control.cancelled).map(Output::Map)
+                    },
+                );
+            }
             Some(Action::Theme(chosen)) => {
                 theme::apply(ctx, chosen);
                 self.preferences.model.theme = chosen.key().into();
