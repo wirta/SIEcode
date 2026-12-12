@@ -22,6 +22,7 @@ enum Page {
     Codex,
     Memory,
     Permissions,
+    Terminals,
     Debug,
 }
 
@@ -87,12 +88,17 @@ pub(super) enum Action {
     Theme(theme::Theme),
     /// Show what the map and the project memory know as a network.
     MemoryMap,
+    /// Give the project another terminal, or take one away.
+    AddTerminal,
+    RemoveTerminal(String),
 }
 
 /// What the buttons may do right now.
 pub(super) struct Available {
     pub idle: bool,
     pub project: bool,
+    /// The open project's terminals, by name.
+    pub terminals: Vec<String>,
     pub start: bool,
     pub stop: bool,
 }
@@ -145,6 +151,7 @@ impl Settings {
                             Page::Codex => self.codex(ui, available),
                             Page::Memory => self.memory(ui, available),
                             Page::Permissions => self.permissions(ui, available),
+                            Page::Terminals => terminals(ui, available),
                             Page::Debug => self.debug(ui, available),
                         };
                         ui.add_space(20.0);
@@ -177,6 +184,7 @@ impl Settings {
             (Page::Codex, "CODEX"),
             (Page::Memory, "MEMORY"),
             (Page::Permissions, "PERMISSIONS"),
+            (Page::Terminals, "TERMINALS"),
             (Page::Debug, "DEBUG"),
         ] {
             let active = self.page == page;
@@ -602,6 +610,42 @@ impl Settings {
     }
 }
 
+/// The project's terminals. Each is a section of the right panel; the first is always there.
+fn terminals(ui: &mut Ui, available: &Available) -> Option<Action> {
+    title(ui, "TERMINALS");
+    notice(
+        ui,
+        "Each terminal is a section of the right panel with its own shell in the project: PowerShell, in the project folder. A folder you change to stays for the next command, and a line typed while a command runs goes to that command. Agents can read what the terminals show, so you can ask them about an error you see there.",
+    );
+    notice(
+        ui,
+        "Programs write into the terminal as into a file: full-screen programs and single key presses do not work yet. The stop button beside the line ends the running command and everything it started.",
+    );
+    if !available.project {
+        notice(ui, "Open a project to give it terminals.");
+        return None;
+    }
+    let mut action = None;
+    ui.add_space(6.0);
+    for name in &available.terminals {
+        ui.horizontal(|ui| {
+            let removable = name != crate::terminal::FIRST;
+            if button("Remove").enabled(removable).clicked(ui) {
+                action = Some(Action::RemoveTerminal(name.clone()));
+            }
+            ui.add(egui::Label::new(pixel(name, 19.0)).truncate());
+        });
+    }
+    ui.add_space(6.0);
+    if button("Add terminal")
+        .fill(theme::colors().primary)
+        .clicked(ui)
+    {
+        action = Some(Action::AddTerminal);
+    }
+    action
+}
+
 /// The themes, each with its own colours beside its name. Choosing one applies it at once.
 fn appearance(ui: &mut Ui) -> Option<Action> {
     title(ui, "THEME");
@@ -760,6 +804,9 @@ pub(super) fn search_field(ui: &mut Ui, value: &mut String, hint: &str) -> egui:
                 .font(theme::font(19.0))
                 .margin(egui::Margin::symmetric(7, 7))
                 .desired_width(f32::INFINITY)
+                // As high as a button, so the two line up in a row.
+                .min_size(egui::vec2(0.0, theme::BUTTON_HEIGHT))
+                .vertical_align(egui::Align::Center)
                 .hint_text(pixel(hint, 19.0).color(theme::colors().hint)),
         )
     })

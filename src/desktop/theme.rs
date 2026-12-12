@@ -453,6 +453,30 @@ pub fn follow<R>(
     output.inner
 }
 
+/// A vertical [`scroll`] that stays at its end while it is there, also in the frame its height
+/// changes: egui moves a stuck area to its end only after placing the content, which would show
+/// the old place for a frame. Scrolling up leaves the end, and scrolling back returns to it.
+pub fn stick_to_end<R>(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let key = ui.id().with(("scroll end", &salt));
+    // The content's height in the last frame, while the view was at its end.
+    let content: Option<f32> = ui.data(|data| data.get_temp(key)).flatten();
+    let mut area = egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .stick_to_bottom(true);
+    if let Some(content) = content {
+        area = area.vertical_scroll_offset((content - ui.available_height()).max(0.0));
+    }
+    let output = scroll_output(ui, salt, area, add);
+    let end = (output.content_size.y - output.inner_rect.height()).max(0.0);
+    let at_end = output.state.offset.y >= end - 1.0;
+    ui.data_mut(|data| data.insert_temp(key, at_end.then_some(output.content_size.y)));
+    output.inner
+}
+
 /// Scroll the area while text selected in it is dragged past its top or bottom, faster the
 /// further the pointer goes, so a selection can grow beyond what the view shows.
 fn scroll_while_selecting(ui: &mut Ui) {
@@ -834,13 +858,16 @@ pub struct Button<'a> {
     enabled: bool,
 }
 
+/// The height of a button and of a field in a row with buttons.
+pub const BUTTON_HEIGHT: f32 = 34.0;
+
 pub fn button(text: &str) -> Button<'_> {
     Button {
         text,
         icon: None,
         compact: false,
         size: 19.0,
-        height: 34.0,
+        height: BUTTON_HEIGHT,
         fill: Color32::TRANSPARENT,
         enabled: true,
     }
@@ -879,28 +906,39 @@ impl Button<'_> {
         self
     }
 
-    pub fn show(self, ui: &mut Ui) -> Response {
-        const PAD: f32 = 11.0;
-        let sign = sign_length(14.0, self.size);
-        let before = if self.icon.is_some() { sign + 6.0 } else { 0.0 };
-        let width = if self.compact {
+    /// How wide the button is drawn, so a row can share its room before drawing it.
+    pub fn width(&self, painter: &Painter) -> f32 {
+        if self.compact {
             self.height
         } else {
-            before + text_width(ui.painter(), self.text, self.size) + 2.0 * PAD
-        };
-        let size = vec2(width, self.height);
+            self.before() + text_width(painter, self.text, self.size) + 2.0 * BUTTON_PAD
+        }
+    }
+
+    /// The room the icon takes before the text.
+    fn before(&self) -> f32 {
+        match self.icon {
+            Some(_) => sign_length(14.0, self.size) + 6.0,
+            None => 0.0,
+        }
+    }
+
+    pub fn show(self, ui: &mut Ui) -> Response {
+        let sign = sign_length(14.0, self.size);
+        let before = self.before();
+        let size = vec2(self.width(ui.painter()), self.height);
         let (rect, response, color) = framed(ui, size, self.enabled, self.fill, self.text);
         if let Some(kind) = self.icon {
             let x = if self.compact {
                 rect.center().x
             } else {
-                rect.left() + PAD + sign / 2.0
+                rect.left() + BUTTON_PAD + sign / 2.0
             };
             let center = pos2(x, rect.center().y);
             draw_icon(ui.painter(), kind, center, color, self.size);
         }
         if !self.compact {
-            let at = pos2(rect.left() + PAD + before, rect.center().y);
+            let at = pos2(rect.left() + BUTTON_PAD + before, rect.center().y);
             text_at(ui.painter(), at, self.text, self.size, color);
         }
         response
@@ -908,6 +946,49 @@ impl Button<'_> {
 
     pub fn clicked(self, ui: &mut Ui) -> bool {
         self.show(ui).clicked()
+    }
+}
+
+/// The room between a button's frame and its content.
+const BUTTON_PAD: f32 = 11.0;
+
+/// What a chooser's frame adds to its text: the margin before it and its chevron.
+pub const SELECT_FRAME: f32 = 43.0;
+/// The widest text a chooser shows.
+pub const SELECT_TEXT: f32 = 160.0;
+/// Less room than this shows no text: the chooser is a square with its chevron.
+const SELECT_MIN_TEXT: f32 = 24.0;
+
+/// A framed button that opens a choice, such as the model, showing the current value in at
+/// most `text` of width. Without room for its text it is a square with only its chevron, and
+/// tells its value when pointed at.
+pub fn select(ui: &mut Ui, label: &str, text: f32, enabled: bool, hint: &str) -> Response {
+    let height = BUTTON_HEIGHT;
+    let shown = (text >= SELECT_MIN_TEXT).then(|| {
+        single_line(
+            ui.painter(),
+            label,
+            20.0,
+            colors().text,
+            text.min(SELECT_TEXT),
+        )
+    });
+    let width = shown
+        .as_ref()
+        .map_or(height, |galley| galley.size().x + SELECT_FRAME);
+    let (rect, response, color) = framed(ui, vec2(width, height), enabled, colors().accent, hint);
+    if let Some(galley) = shown {
+        let at = pos2(
+            rect.left() + BUTTON_PAD,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter()
+            .galley_with_override_text_color(at, galley, color);
+        chevron(ui, rect, color);
+        response
+    } else {
+        chevron_at(ui, rect.center().x, rect.center().y, color);
+        response.on_hover_text(label)
     }
 }
 
@@ -947,11 +1028,23 @@ pub fn rule(ui: &Ui, rect: Rect, top: f32, color: Color32) {
 /// The height of a side panel section's heading below the first: ACTIVITY, OUTPUT, ARCHIVE.
 pub const SECTION_HEAD: f32 = 59.0;
 
-/// A side panel section's heading with its count and the sign that opens and closes it.
-pub fn collapsible_heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, open: &mut bool) {
+/// The height of the row of buttons below the message field.
+pub const FOOTER: f32 = 82.0;
+
+/// Where a side panel's sections end. A closed last section's rule then lines up with the
+/// message field's lower border, and its open content ends with the buttons below that field.
+pub fn sections_bottom(panel: Rect) -> f32 {
+    panel.bottom() - FOOTER - LINE + 1.0 + SECTION_HEAD
+}
+
+/// A side panel section's heading with its count and the sign that opens and closes it. True
+/// when the sign was clicked. The caller opens or closes the section after drawing the whole
+/// panel, which was laid out for the state before the click, so a frame is never shown half
+/// moved; the next frame shows the new state.
+pub fn collapsible_heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, open: bool) -> bool {
     let rect = rect.translate(vec2(0.0, 1.0));
     heading(ui, rect, title);
-    let (icon, hint) = if *open {
+    let (icon, hint) = if open {
         (Icon::Minus, "Collapse")
     } else {
         (Icon::Plus, "Expand")
@@ -970,8 +1063,9 @@ pub fn collapsible_heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, op
         bare_icon_button(ui, icon, center, true, hint).clicked()
     });
     if toggle.inner {
-        *open = !*open;
+        ui.ctx().request_repaint();
     }
+    toggle.inner
 }
 
 /// One choice in an open list.
@@ -996,7 +1090,12 @@ pub fn option(ui: &mut Ui, text: &str, active: bool) -> bool {
 
 /// The mark of a control that opens a list.
 pub fn chevron(ui: &Ui, rect: Rect, color: Color32) {
-    let tip = pos2(rect.right() - 18.0, rect.center().y + 3.0);
+    chevron_at(ui, rect.right() - 18.0, rect.center().y, color);
+}
+
+/// A chevron whose middle is at `x` and centred on `y`.
+fn chevron_at(ui: &Ui, x: f32, y: f32, color: Color32) {
+    let tip = pos2(x, y + 3.0);
     for side in [-6.0, 6.0] {
         let stroke = Stroke::new(LINE, color);
         ui.painter()

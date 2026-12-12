@@ -47,18 +47,23 @@ impl Stream {
         self.data.drain(..extra);
     }
 
-    fn read(&self, offset: Option<usize>, limit: usize) -> Value {
+    /// Up to `limit` bytes from `start`, moved into what is still kept, and where they start.
+    fn bytes(&self, start: usize, limit: usize) -> (usize, Vec<u8>) {
         let earliest = self.total - self.data.len();
-        let start = offset
-            .unwrap_or(self.total.saturating_sub(limit))
-            .clamp(earliest, self.total);
-        let bytes: Vec<u8> = self
+        let start = start.clamp(earliest, self.total);
+        let bytes = self
             .data
             .iter()
             .skip(start - earliest)
             .take(limit)
             .copied()
             .collect();
+        (start, bytes)
+    }
+
+    fn read(&self, offset: Option<usize>, limit: usize) -> Value {
+        let earliest = self.total - self.data.len();
+        let (start, bytes) = self.bytes(offset.unwrap_or(self.total.saturating_sub(limit)), limit);
         json!({
             "text":String::from_utf8_lossy(&bytes), "offset":start,
             "next_offset":start + bytes.len(), "total_bytes":self.total,
@@ -87,7 +92,15 @@ struct Process {
 }
 
 impl Process {
-    fn start(id: u64, task: &str, launch: Launch, folder: PathBuf) -> Result<Self, String> {
+    /// Start the program. `merged` gives its stdout and stderr one stream in the order they
+    /// were written, as a terminal shows them.
+    fn start(
+        id: u64,
+        task: &str,
+        launch: Launch,
+        folder: PathBuf,
+        merged: bool,
+    ) -> Result<Self, String> {
         use std::os::windows::process::CommandExt;
         let mut command = match &launch {
             Launch::Shell(command) => shell(command),
@@ -97,13 +110,24 @@ impl Process {
                 command
             }
         };
-        let mut child = command
-            .current_dir(&folder)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("Could not start the process: {error}"))?;
+        let streams: [Arc<Mutex<Stream>>; 2] = Default::default();
+        command.current_dir(&folder).stdin(Stdio::piped());
+        let output = if merged {
+            let (reader, writer) =
+                std::io::pipe().map_err(|error| format!("Could not open a pipe: {error}"))?;
+            let copy = writer
+                .try_clone()
+                .map_err(|error| format!("Could not open a pipe: {error}"))?;
+            command.stdout(copy).stderr(writer);
+            Some(reader)
+        } else {
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            None
+        };
+        let spawned = command.spawn();
+        // The parent's ends of a merged pipe close here, so the reader ends with the program.
+        drop(command);
+        let mut child = spawned.map_err(|error| format!("Could not start the process: {error}"))?;
         let job = match Job::attach(&child) {
             Ok(job) => job,
             Err(error) => {
@@ -112,9 +136,13 @@ impl Process {
                 return Err(format!("Could not scope the process: {error}"));
             }
         };
-        let streams: [Arc<Mutex<Stream>>; 2] = Default::default();
-        collect(child.stdout.take().expect("piped stdout"), &streams[0]);
-        collect(child.stderr.take().expect("piped stderr"), &streams[1]);
+        match output {
+            Some(reader) => collect(reader, &streams[0]),
+            None => {
+                collect(child.stdout.take().expect("piped stdout"), &streams[0]);
+                collect(child.stderr.take().expect("piped stderr"), &streams[1]);
+            }
+        }
         let mut stdin = child.stdin.take().expect("piped stdin");
         let (input, queued) = mpsc::sync_channel::<Vec<u8>>(8);
         std::thread::spawn(move || {
@@ -235,7 +263,7 @@ impl Processes {
             processes.remove(oldest);
         }
         *next += 1;
-        let process = Arc::new(Process::start(*next, task, launch, folder)?);
+        let process = Arc::new(Process::start(*next, task, launch, folder, false)?);
         processes.push(Arc::clone(&process));
         drop(items);
         // Let an immediate failure show up in the first result.
@@ -303,6 +331,16 @@ impl Processes {
         Ok(process.output([None; 2], 4000))
     }
 
+    /// How many programs are running, in all conversations.
+    pub fn running(&self) -> usize {
+        let items = self.items.lock().expect("process list lock");
+        items
+            .1
+            .iter()
+            .filter(|process| process.exit().is_none())
+            .count()
+    }
+
     pub fn stop_all(&self) {
         let items = self.items.lock().expect("process list lock");
         items.1.iter().for_each(|process| process.stop());
@@ -343,6 +381,44 @@ impl Processes {
 impl Drop for Processes {
     fn drop(&mut self) {
         self.stop_all();
+    }
+}
+
+/// A program the user talks to, such as a terminal's shell: one stream of output in the order
+/// it was written, input sent as it is typed. It ends with SIECode, and with everything it
+/// started.
+pub struct Session(Process);
+
+impl Session {
+    pub fn start(arguments: Vec<String>, folder: PathBuf) -> Result<Self, String> {
+        Process::start(0, "", Launch::Direct(arguments), folder, true).map(Self)
+    }
+
+    /// Send text to the program's input.
+    pub fn send(&self, text: &str) -> Result<(), String> {
+        self.0
+            .input
+            .try_send(text.as_bytes().to_vec())
+            .map_err(|_| "The program is not reading its input".into())
+    }
+
+    /// The output after `offset`, as bytes, since a character may be split between reads, and
+    /// the offset after it. Output older than what is kept is skipped.
+    pub fn read(&self, offset: usize) -> (Vec<u8>, usize) {
+        let stream = self.0.streams[0].lock().expect("process output lock");
+        let (_, bytes) = stream.bytes(offset, usize::MAX);
+        (bytes, stream.total)
+    }
+
+    pub fn running(&self) -> bool {
+        self.0.exit().is_none()
+    }
+}
+
+/// Dropping a session ends the program and everything it started.
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.0.stop();
     }
 }
 

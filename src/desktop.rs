@@ -291,6 +291,9 @@ enum Offered {
 /// Codex and Claude Code name a conversation only when its first turn ends. Until then it is
 /// listed under a name that starts with this.
 const UNNAMED: &str = "new:";
+/// The work that reads a conversation's messages, while which it shows nothing.
+const OPENING: &str = "Opening project";
+const LOADING: &str = "Loading conversation";
 
 #[derive(Default)]
 struct Workspace {
@@ -309,8 +312,14 @@ struct Workspace {
     changes: Vec<Change>,
     /// Files waiting for the user to confirm a revert.
     confirm: Option<Vec<String>>,
+    /// What closing would end, while the user is asked whether to close.
+    closing: Option<Vec<String>>,
+    /// The user chose to close: the next request is not asked about.
+    leaving: bool,
     activity: Vec<Activity>,
     inspector: inspector::Inspector,
+    /// The open project's terminals, in the order the panel shows them.
+    terminals: Vec<inspector::Pane>,
     sidebar_hidden: bool,
     /// The ARCHIVE section of the conversation list is open.
     archive_open: bool,
@@ -333,6 +342,54 @@ struct Workspace {
     approval_height: f32,
     toast: Option<(String, Instant)>,
     requested_scale: Option<f32>,
+}
+
+/// Ask the user to confirm an action, listing what it concerns. True to act, false to cancel,
+/// None while the question stays open.
+fn confirm(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    lines: &[String],
+    act: &str,
+) -> Option<bool> {
+    let mut choice = None;
+    let modal = egui::Modal::new(egui::Id::new(id))
+        .frame(
+            egui::Frame::new()
+                .fill(theme::colors().card)
+                .stroke(egui::Stroke::new(theme::LINE, theme::colors().text))
+                .inner_margin(18),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(theme::pixel(title, 24.0));
+            theme::scroll(
+                ui,
+                id,
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .auto_shrink([false, true]),
+                |ui| {
+                    for line in lines {
+                        ui.label(theme::pixel(line, 19.0).color(theme::colors().notice));
+                    }
+                },
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if theme::button(act).fill(theme::colors().accent).clicked(ui) {
+                    choice = Some(true);
+                }
+                if theme::button("Cancel").clicked(ui) {
+                    choice = Some(false);
+                }
+            });
+        });
+    if modal.should_close() {
+        choice = choice.or(Some(false));
+    }
+    choice
 }
 
 pub fn run(project: Option<PathBuf>) -> Result<(), String> {
@@ -533,6 +590,7 @@ impl eframe::App for Workspace {
         self.review(ctx);
         chat::view(ctx, &mut self.picture);
         self.confirmation(ctx);
+        self.closing(ctx);
         self.show_toast(ctx, inspector);
         // A paste the composer did not take in this frame is not kept for a later one.
         PASTE.store(false, Ordering::Relaxed);
@@ -865,6 +923,11 @@ impl Workspace {
     }
 
     fn set_project(&mut self, ctx: &egui::Context, project: PathBuf) {
+        // The terminals belong to the project: the previous one's end with their commands.
+        self.terminals = crate::terminal::names(&project)
+            .iter()
+            .map(|name| inspector::Pane::new(crate::terminal::Terminal::new(&project, name)))
+            .collect();
         self.project = Some(project);
         self.sessions.clear();
         self.changes.clear();
@@ -875,7 +938,7 @@ impl Workspace {
         }
         self.chat = Conversation::default();
         self.images.clear();
-        self.start(ctx, "Opening project", false, |project, _, emit| {
+        self.start(ctx, OPENING, false, |project, _, emit| {
             let sessions = memory::desktop_threads(project)?;
             let transcript = match sessions.first() {
                 Some(session) => read_transcript(project, session)?,
@@ -935,9 +998,15 @@ impl Workspace {
             provider: provider.key().into(),
             archived: false,
         };
-        self.start(ctx, "Loading conversation", false, move |project, _, _| {
+        self.start(ctx, LOADING, false, move |project, _, _| {
             read_transcript(project, &session).map(Output::Transcript)
         });
+    }
+
+    /// Whether the open conversation's messages are still being read.
+    fn loading(&self) -> bool {
+        self.chat.work.as_ref().is_some_and(|work| !work.turn)
+            && [OPENING, LOADING].contains(&self.chat.doing.as_str())
     }
 
     /// Whether any conversation, open or not, is working, so project-wide settings wait.
@@ -1706,52 +1775,60 @@ impl Workspace {
         let Some(paths) = self.confirm.clone() else {
             return;
         };
-        let mut choice = None;
-        let modal = egui::Modal::new(egui::Id::new("confirm-revert"))
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::colors().card)
-                    .stroke(egui::Stroke::new(theme::LINE, theme::colors().text))
-                    .inner_margin(18),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(420.0);
-                ui.label(theme::pixel(
-                    format!("Revert {} file(s)?", paths.len()),
-                    24.0,
-                ));
-                theme::scroll(
-                    ui,
-                    "revert",
-                    egui::ScrollArea::vertical()
-                        .max_height(180.0)
-                        .auto_shrink([false, true]),
-                    |ui| {
-                        for path in &paths {
-                            ui.label(theme::pixel(path, 19.0).color(theme::colors().notice));
-                        }
-                    },
-                );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if theme::button("Revert")
-                        .fill(theme::colors().accent)
-                        .clicked(ui)
-                    {
-                        choice = Some(true);
-                    }
-                    if theme::button("Cancel").clicked(ui) {
-                        choice = Some(false);
-                    }
-                });
-            });
-        if modal.should_close() {
-            choice = choice.or(Some(false));
-        }
-        if let Some(revert) = choice {
+        let title = format!("Revert {} file(s)?", paths.len());
+        if let Some(revert) = confirm(ctx, "confirm-revert", &title, &paths, "Revert") {
             self.confirm = None;
             if revert {
                 self.decide(ctx, paths, file_review::Decision::Revert);
+            }
+        }
+    }
+
+    /// What closing SIECode would end.
+    fn jobs(&self) -> Vec<String> {
+        let mut jobs = Vec::new();
+        let working = std::iter::once(&self.chat)
+            .chain(&self.parked)
+            .filter(|chat| chat.going())
+            .count();
+        if working > 0 {
+            jobs.push(format!("{working} conversation(s) with an agent at work"));
+        }
+        for pane in &self.terminals {
+            if let Some(command) = &pane.terminal.command {
+                jobs.push(format!("{}: {command}", pane.terminal.name));
+            }
+        }
+        let processes = self.processes.running();
+        if processes > 0 {
+            jobs.push(format!("{processes} program(s) an agent started"));
+        }
+        if self.starting.is_some() {
+            jobs.push("The local model server, still starting".into());
+        }
+        jobs
+    }
+
+    /// Ask before closing ends work that is going on.
+    fn closing(&mut self, ctx: &egui::Context) {
+        if self.leaving {
+            return;
+        }
+        if ctx.input(|input| input.viewport().close_requested()) && self.closing.is_none() {
+            let jobs = self.jobs();
+            if !jobs.is_empty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.closing = Some(jobs);
+            }
+        }
+        let Some(jobs) = &self.closing else {
+            return;
+        };
+        if let Some(close) = confirm(ctx, "confirm-close", "Close SIECode?", jobs, "Close") {
+            self.closing = None;
+            if close {
+                self.leaving = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
     }
@@ -1763,6 +1840,7 @@ impl Workspace {
         let available = settings::Available {
             idle,
             project: self.project.is_some(),
+            terminals: self.terminal_names(),
             start: idle && !managed && !self.connected(),
             stop: idle && self.server.is_some(),
         };
@@ -1802,6 +1880,8 @@ impl Workspace {
                 }
             }
             Some(Action::ExportDebug) => self.export_debug(ctx),
+            Some(Action::AddTerminal) => self.add_terminal(),
+            Some(Action::RemoveTerminal(name)) => self.remove_terminal(&name),
             Some(Action::MemoryMap) => {
                 self.preferences.map_loading = true;
                 self.start(
@@ -1911,6 +1991,41 @@ impl Workspace {
     }
 
     /// Read the open project's saved permission rules for the settings.
+    /// Give the project another terminal section, and keep it for the next time.
+    fn add_terminal(&mut self) {
+        let Some(project) = self.project.clone() else {
+            return;
+        };
+        let mut names = self.terminal_names();
+        let name = crate::terminal::next_name(&names);
+        names.push(name.clone());
+        match crate::terminal::save_names(&project, &names) {
+            Ok(()) => {
+                let terminal = crate::terminal::Terminal::new(&project, &name);
+                self.terminals.push(inspector::Pane::new(terminal));
+            }
+            Err(error) => self.fail(error),
+        }
+    }
+
+    /// Take a terminal away; its running command ends with it.
+    fn remove_terminal(&mut self, name: &str) {
+        let Some(project) = self.project.clone() else {
+            return;
+        };
+        self.terminals.retain(|pane| pane.terminal.name != name);
+        if let Err(error) = crate::terminal::save_names(&project, &self.terminal_names()) {
+            self.fail(error);
+        }
+    }
+
+    fn terminal_names(&self) -> Vec<String> {
+        self.terminals
+            .iter()
+            .map(|pane| pane.terminal.name.clone())
+            .collect()
+    }
+
     fn load_rules(&mut self) {
         self.preferences.rules = match &self.project {
             Some(project) => permissions::rules(project).unwrap_or_default(),

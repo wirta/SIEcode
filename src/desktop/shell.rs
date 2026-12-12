@@ -14,7 +14,6 @@ use eframe::egui::{
 };
 
 const HEADER: f32 = 75.0;
-const FOOTER: f32 = 82.0;
 
 impl Workspace {
     pub(super) fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -44,8 +43,8 @@ impl Workspace {
             self.new_conversation(self.chat.provider);
         }
         // ARCHIVE sits at the bottom while closed; open, it takes half of the panel.
-        let bottom = rect.bottom() - 20.0;
-        let free = bottom - head.bottom() - theme::SECTION_HEAD;
+        let bottom = theme::sections_bottom(rect);
+        let free = bottom - head.bottom() - theme::SECTION_HEAD - 1.0;
         let split = head.bottom() + if self.archive_open { free / 2.0 } else { free };
         // The rows' archive buttons stand under the plus.
         let right = plus.x + theme::BOX / 2.0;
@@ -63,11 +62,12 @@ impl Workspace {
             vec2(inner.width(), theme::SECTION_HEAD),
         );
         let count = self.sessions.iter().filter(shown(true)).count().to_string();
-        theme::collapsible_heading(ui, head, "ARCHIVE", &count, &mut self.archive_open);
+        let toggled = theme::collapsible_heading(ui, head, "ARCHIVE", &count, self.archive_open);
         if self.archive_open {
             let list = Rect::from_min_max(head.left_bottom(), pos2(right, bottom));
             chosen = chosen.or(self.thread_list(ui, list, "archive", idle, shown(true)));
         }
+        self.archive_open ^= toggled;
         match chosen {
             Some((index, Row::Open)) => {
                 let session = &self.sessions[index];
@@ -143,7 +143,7 @@ impl Workspace {
             ui,
             Rect::from_min_size(rect.min, vec2(rect.width(), HEADER)),
         );
-        let footer = Rect::from_min_max(pos2(rect.left(), rect.bottom() - FOOTER), rect.max);
+        let footer = Rect::from_min_max(pos2(rect.left(), rect.bottom() - theme::FOOTER), rect.max);
         self.footer(ui, footer);
         let composer = Rect::from_min_max(
             pos2(
@@ -297,6 +297,10 @@ impl Workspace {
     }
 
     fn chat(&mut self, ui: &mut Ui, rect: Rect) {
+        if self.loading() {
+            // A conversation on its way does not flash the empty one's welcome.
+            return;
+        }
         if self.chat.messages.is_empty() && self.chat.live.text.is_empty() {
             let mut ui = theme::area(ui, rect, "chat", theme::column());
             self.hero(&mut ui, rect);
@@ -504,40 +508,69 @@ impl Workspace {
             1 => " · 1 BACKGROUND TASK".into(),
             count => format!(" · {count} BACKGROUND TASKS"),
         };
-        let status = ui.painter().text(
+        // The row never wraps. The choosers share the room the buttons and the status leave,
+        // and give up their text, the widest first, down to a square with only their chevron.
+        // The status shortens first so the choosers keep their squares.
+        let ctx = ui.ctx().clone();
+        let mut labels = vec![self.model_label()];
+        if self.chat.provider != Provider::Local {
+            labels.push(self.agent_model_label(&ctx));
+            labels.extend(self.agent_effort_label());
+        }
+        let settings = button("SETTINGS").size(20.0).fill(theme::colors().primary);
+        let compact = button("COMPACT").size(20.0);
+        let painter = ui.painter();
+        let buttons = settings.width(painter) + compact.width(painter);
+        // Between the two buttons and the choosers.
+        let gaps = theme::GAP * (labels.len() + 1) as f32;
+        let smallest = buttons + gaps + labels.len() as f32 * theme::BOX;
+        let statuses = [
+            format!("{place} · {state}{background}"),
+            format!("{place} · {state}"),
+            state.to_owned(),
+        ];
+        let status = statuses
+            .iter()
+            .find(|text| {
+                theme::text_width(painter, text, 16.0) + theme::GAP + smallest <= inner.width()
+            })
+            .unwrap_or(&statuses[2]);
+        let status = painter.text(
             inner.right_center(),
             Align2::RIGHT_CENTER,
-            format!("{place} · {state}{background}"),
+            status,
             theme::font(16.0),
             theme::colors().muted,
         );
+        let natural: Vec<f32> = labels
+            .iter()
+            .map(|label| theme::text_width(painter, label, 20.0).min(theme::SELECT_TEXT))
+            .collect();
+        let room = status.left()
+            - theme::GAP
+            - inner.left()
+            - buttons
+            - gaps
+            - labels.len() as f32 * theme::SELECT_FRAME;
+        let widths = shares(&natural, room);
         let mut left = theme::area(ui, inner, "footer", theme::row());
         left.spacing_mut().item_spacing.x = theme::GAP;
-        if button("SETTINGS")
-            .size(20.0)
-            .fill(theme::colors().primary)
-            .clicked(&mut left)
-        {
+        if settings.clicked(&mut left) {
             self.settings_open = !self.settings_open;
             if self.settings_open {
                 self.load_rules();
             }
         }
-        let room = status.left() - left.min_rect().right() - 2.0 * theme::GAP;
-        self.model_select(&mut left, room);
+        self.model_select(&mut left, &labels[0], widths[0]);
         if self.chat.provider != Provider::Local {
-            let room = status.left() - left.min_rect().right() - 2.0 * theme::GAP;
-            self.agent_model_select(&mut left, room);
-            let room = status.left() - left.min_rect().right() - 2.0 * theme::GAP;
-            self.agent_effort_select(&mut left, room);
+            self.agent_model_select(&mut left, &labels[1], widths[1]);
+            if let (Some(label), Some(width)) = (labels.get(2), widths.get(2)) {
+                self.agent_effort_select(&mut left, label, *width);
+            }
         }
         // Between turns, a conversation that has begun can have its context compacted now.
         let compactable = self.chat.work.is_none() && !self.chat.messages.is_empty();
-        if button("COMPACT")
-            .size(20.0)
-            .enabled(compactable)
-            .clicked(&mut left)
-        {
+        if compact.enabled(compactable).clicked(&mut left) {
             self.compact(ui.ctx());
         }
         let start = left.min_rect().right() + theme::GAP;
@@ -571,28 +604,19 @@ impl Workspace {
         text
     }
 
-    fn model_select(&mut self, ui: &mut Ui, room: f32) {
+    /// The name the model chooser shows: the local model's alias, or the agent.
+    fn model_label(&self) -> String {
+        let alias = self.preferences.model.alias.trim();
+        match self.chat.provider {
+            Provider::Local if !alias.is_empty() => alias.to_owned(),
+            provider => provider.label().to_owned(),
+        }
+    }
+
+    fn model_select(&mut self, ui: &mut Ui, label: &str, text: f32) {
         let alias = self.preferences.model.alias.trim().to_owned();
-        let label = match self.chat.provider {
-            Provider::Local if !alias.is_empty() => &alias,
-            provider => provider.label(),
-        };
         let idle = self.chat.work.is_none();
-        let galley = theme::single_line(
-            ui.painter(),
-            label,
-            20.0,
-            theme::colors().text,
-            (room - 43.0).min(160.0),
-        );
-        let size = vec2(galley.size().x + 43.0, 34.0);
-        let (rect, response, color) =
-            theme::framed(ui, size, idle, theme::colors().accent, "Active model");
-        let top = rect.center().y - galley.size().y / 2.0;
-        let at = pos2(rect.left() + 11.0, top);
-        ui.painter()
-            .galley_with_override_text_color(at, galley, color);
-        theme::chevron(ui, rect, color);
+        let response = theme::select(ui, label, text, idle, "Active model");
         let popup = ui.make_persistent_id("model-popup");
         if response.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(popup));
@@ -644,27 +668,44 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// The model Codex or Claude Code uses, beside the agent's own choice. The agent lists
-    /// its models itself, so the list follows its updates.
-    fn agent_model_select(&mut self, ui: &mut Ui, room: f32) {
-        let provider = self.chat.provider;
-        let chosen = self.chosen_model(provider).to_owned();
-        let ctx = ui.ctx().clone();
-        let popup = ui.make_persistent_id("agent-model-popup");
-        let (models, problem) = match self.offered(&ctx, provider, false) {
+    /// The models the agent lists, or why there are none yet.
+    fn agent_models(
+        &mut self,
+        ctx: &egui::Context,
+        provider: Provider,
+    ) -> (Vec<crate::agent_bridge::Model>, Option<String>) {
+        match self.offered(ctx, provider, false) {
             Some(super::Offered::Known(models)) => (models.clone(), None),
             Some(super::Offered::Failed(error)) => (Vec::new(), Some(error.clone())),
             Some(super::Offered::Asking(_)) | None => {
                 (Vec::new(), Some("Asking the agent…".into()))
             }
-        };
+        }
+    }
+
+    /// The name the agent's model chooser shows: the chosen model, or the agent's default.
+    fn agent_model_label(&mut self, ctx: &egui::Context) -> String {
+        let provider = self.chat.provider;
+        let chosen = self.chosen_model(provider).to_owned();
+        let (models, _) = self.agent_models(ctx, provider);
         let default = models.iter().find(|model| model.default);
-        let label = match models.iter().find(|model| model.id == chosen) {
+        match models.iter().find(|model| model.id == chosen) {
             Some(model) => model.name.clone(),
-            None if !chosen.is_empty() => chosen.clone(),
+            None if !chosen.is_empty() => chosen,
             None => default.map_or("Default model".into(), |model| model.name.clone()),
-        };
-        let response = agent_select(ui, &label, room, "Model");
+        }
+    }
+
+    /// The model Codex or Claude Code uses, beside the agent's own choice. The agent lists
+    /// its models itself, so the list follows its updates.
+    fn agent_model_select(&mut self, ui: &mut Ui, label: &str, text: f32) {
+        let provider = self.chat.provider;
+        let chosen = self.chosen_model(provider).to_owned();
+        let ctx = ui.ctx().clone();
+        let popup = ui.make_persistent_id("agent-model-popup");
+        let (models, problem) = self.agent_models(&ctx, provider);
+        let default = models.iter().find(|model| model.default);
+        let response = theme::select(ui, label, text, true, "Model");
         if response.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(popup));
             // A list the agent could not give is asked for again when the user looks.
@@ -707,27 +748,38 @@ impl Workspace {
         }
     }
 
-    /// How hard the agent's model thinks. The levels are the ones the model itself lists;
-    /// the default names the level the agent uses when it says which.
-    fn agent_effort_select(&mut self, ui: &mut Ui, room: f32) {
+    /// The name the effort chooser shows, or None when the model offers no efforts.
+    fn agent_effort_label(&self) -> Option<String> {
         let provider = self.chat.provider;
-        let Some(model) = self.active_model(provider) else {
-            return;
-        };
+        let (_, default) = self.efforts(provider)?;
+        Some(match self.effective_effort(provider) {
+            "" => default,
+            effort => format!("Effort · {effort}"),
+        })
+    }
+
+    /// The efforts the agent's active model offers, and the name of its default.
+    fn efforts(&self, provider: Provider) -> Option<(Vec<String>, String)> {
+        let model = self.active_model(provider)?;
         if model.efforts.is_empty() {
-            return;
+            return None;
         }
-        let (efforts, fallback) = (model.efforts.clone(), model.default_effort.clone());
-        let chosen = self.effective_effort(provider).to_owned();
-        let default = match fallback.as_str() {
+        let default = match model.default_effort.as_str() {
             "" => "Default effort".to_owned(),
             effort => format!("Default · {effort}"),
         };
-        let label = match chosen.as_str() {
-            "" => default.clone(),
-            effort => format!("Effort · {effort}"),
+        Some((model.efforts.clone(), default))
+    }
+
+    /// How hard the agent's model thinks. The levels are the ones the model itself lists;
+    /// the default names the level the agent uses when it says which.
+    fn agent_effort_select(&mut self, ui: &mut Ui, label: &str, text: f32) {
+        let provider = self.chat.provider;
+        let Some((efforts, default)) = self.efforts(provider) else {
+            return;
         };
-        let response = agent_select(ui, &label, room, "Reasoning effort");
+        let chosen = self.effective_effort(provider).to_owned();
+        let response = theme::select(ui, label, text, true, "Reasoning effort");
         let popup = ui.make_persistent_id("agent-effort-popup");
         if response.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(popup));
@@ -758,22 +810,26 @@ impl Workspace {
     }
 }
 
-/// The framed button that opens one of the agent's choices, such as its model.
-fn agent_select(ui: &mut Ui, label: &str, room: f32, hint: &str) -> egui::Response {
-    let galley = theme::single_line(
-        ui.painter(),
-        label,
-        20.0,
-        theme::colors().text,
-        (room - 43.0).clamp(40.0, 150.0),
-    );
-    let size = vec2(galley.size().x + 43.0, 34.0);
-    let (rect, response, color) = theme::framed(ui, size, true, theme::colors().accent, hint);
-    let top = rect.center().y - galley.size().y / 2.0;
-    ui.painter()
-        .galley_with_override_text_color(pos2(rect.left() + 11.0, top), galley, color);
-    theme::chevron(ui, rect, color);
-    response
+/// Widths for texts that want `natural` and share `room`: the widest give way first, so the
+/// narrow ones keep their whole text the longest.
+fn shares(natural: &[f32], room: f32) -> Vec<f32> {
+    if natural.iter().sum::<f32>() <= room {
+        return natural.to_vec();
+    }
+    let mut wants = natural.to_vec();
+    wants.sort_by(f32::total_cmp);
+    let (mut left, mut count) = (room.max(0.0), wants.len());
+    let mut cap = 0.0;
+    for want in wants {
+        let even = left / count as f32;
+        if want > even {
+            cap = even;
+            break;
+        }
+        left -= want;
+        count -= 1;
+    }
+    natural.iter().map(|want| want.min(cap)).collect()
 }
 
 /// What the user did with a listed conversation.
@@ -865,4 +921,21 @@ fn grouped(number: usize) -> String {
         text.push(digit);
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shares;
+
+    #[test]
+    fn the_widest_choosers_give_way_first() {
+        // Room for everything: each keeps its text.
+        assert_eq!(shares(&[100.0, 40.0], 200.0), [100.0, 40.0]);
+        // The wider ones give way evenly; the narrow one keeps its whole text.
+        assert_eq!(shares(&[100.0, 40.0, 60.0], 150.0), [55.0, 40.0, 55.0]);
+        assert_eq!(shares(&[100.0, 40.0, 60.0], 180.0), [80.0, 40.0, 60.0]);
+        // Too little room: they share it evenly, and with none they are squares.
+        assert_eq!(shares(&[100.0, 120.0], 60.0), [30.0, 30.0]);
+        assert_eq!(shares(&[100.0, 120.0], -20.0), [0.0, 0.0]);
+    }
 }

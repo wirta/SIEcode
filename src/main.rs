@@ -25,6 +25,8 @@ mod processes;
 mod project_search;
 mod review;
 mod source_tools;
+#[cfg(windows)]
+mod terminal;
 mod usage_limits;
 
 use agent::{Agent, Session};

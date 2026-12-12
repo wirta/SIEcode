@@ -1,11 +1,12 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The right-hand side: pending changes, activity and raw output.
+//! The right-hand side: pending changes, activity, raw output and the user's terminals.
 use super::theme::{self, Icon, button, pixel};
 use super::{Workspace, chat};
 use crate::file_review::{self, Decision};
 use crate::processes::View;
+use crate::terminal::Terminal;
 use eframe::egui::{
     self, Rect, Sense, Stroke, Ui, pos2,
     text::{LayoutJob, TextFormat},
@@ -55,6 +56,27 @@ pub struct Activity {
     pub level: Level,
 }
 
+/// One of the project's terminals as the panel shows it.
+pub struct Pane {
+    pub terminal: Terminal,
+    pub open: bool,
+    /// The line being typed.
+    input: String,
+    /// The earlier command the arrow keys brought back, counted from the newest.
+    recalled: Option<usize>,
+}
+
+impl Pane {
+    pub fn new(terminal: Terminal) -> Self {
+        Self {
+            terminal,
+            open: false,
+            input: String::new(),
+            recalled: None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Inspector {
     /// The sections start minimized. Their counters tell when something arrives.
@@ -73,7 +95,7 @@ impl Workspace {
         theme::short_rule(ui, rect.left(), rect.top());
         let inner = Rect::from_min_max(
             pos2(rect.left() + theme::INSET, rect.top()),
-            pos2(rect.right() - theme::SECTION, rect.bottom()),
+            pos2(rect.right() - theme::SECTION, theme::sections_bottom(rect)),
         );
         let processes = self.processes.views(&self.chat.session);
         let outputs = processes.len()
@@ -82,71 +104,94 @@ impl Workspace {
                 .filter(|text| !text.is_empty())
                 .count();
         let now = self.now(ui.ctx());
+        for pane in &mut self.terminals {
+            pane.terminal.poll();
+        }
+        if self.terminals.iter().any(|pane| pane.terminal.running()) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        // The open sections share the height their headings leave. With none open, the
+        // terminals sit at the bottom, as ARCHIVE does in the conversation list.
         let view = &self.inspector;
-        // The open sections share the height their headings leave.
+        let shown_output = outputs > 0;
         let heads = CHANGES_HEAD
-            + theme::SECTION_HEAD
-            + if outputs > 0 {
-                theme::SECTION_HEAD
-            } else {
-                0.0
-            };
+            + (theme::SECTION_HEAD + 1.0)
+                * (1 + usize::from(shown_output) + self.terminals.len()) as f32;
         let open = [
             view.changes_open,
             view.activity_open,
-            view.output_open && outputs > 0,
+            view.output_open && shown_output,
         ];
-        let share =
-            (inner.height() - heads) / open.iter().filter(|open| **open).count().max(1) as f32;
+        let opened = open.iter().filter(|open| **open).count()
+            + self.terminals.iter().filter(|pane| pane.open).count();
+        let share = (inner.height() - heads) / opened.max(1) as f32;
         let height = |open: bool| if open { share } else { 0.0 };
 
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), CHANGES_HEAD));
         let count = self.changes.len().to_string();
-        theme::collapsible_heading(
-            ui,
-            head,
-            "CHANGES",
-            &count,
-            &mut self.inspector.changes_open,
-        );
-        let split = head.bottom() + height(open[0]);
+        // Clicked signs take effect after the panel is drawn as it was laid out.
+        let mut toggled = [false; 3];
+        let mut toggled_terminal = None;
+        toggled[0] = theme::collapsible_heading(ui, head, "CHANGES", &count, open[0]);
+        let mut split = head.bottom() + height(open[0]);
         if open[0] {
             let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
             self.change_list(ui, rect);
         }
-        theme::rule(ui, inner, split, theme::colors().edge);
-        let head = Rect::from_min_size(
-            pos2(inner.left(), split + 1.0),
-            vec2(inner.width(), theme::SECTION_HEAD),
-        );
+        let head = next_head(ui, inner, split);
         // What is going on: the agent's own work counts, its idle state does not.
         let idle = usize::from(self.chat.work.is_none());
         let count = (now.len() - idle).to_string();
-        theme::collapsible_heading(
-            ui,
-            head,
-            "ACTIVITY",
-            &count,
-            &mut self.inspector.activity_open,
-        );
-        let split = head.bottom() + height(open[1]);
+        toggled[1] = theme::collapsible_heading(ui, head, "ACTIVITY", &count, open[1]);
+        split = head.bottom() + height(open[1]);
         if open[1] {
             let list = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
             self.activity_list(ui, list, &now);
         }
-        if outputs == 0 {
-            return;
+        if shown_output {
+            let head = next_head(ui, inner, split);
+            let count = outputs.to_string();
+            toggled[2] =
+                theme::collapsible_heading(ui, head, "OUTPUT", &count, self.inspector.output_open);
+            split = head.bottom() + height(open[2]);
+            if open[2] {
+                let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
+                self.output(ui, rect, &processes);
+            }
         }
-        theme::rule(ui, inner, split, theme::colors().edge);
-        let head = Rect::from_min_size(
-            pos2(inner.left(), split + 1.0),
-            vec2(inner.width(), theme::SECTION_HEAD),
-        );
-        let count = outputs.to_string();
-        theme::collapsible_heading(ui, head, "OUTPUT", &count, &mut self.inspector.output_open);
-        if open[2] {
-            let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), inner.bottom()));
-            self.output(ui, rect, &processes);
+        if opened == 0 {
+            split = inner.bottom() - (theme::SECTION_HEAD + 1.0) * self.terminals.len() as f32;
+        }
+        for index in 0..self.terminals.len() {
+            let head = next_head(ui, inner, split);
+            let pane = &mut self.terminals[index];
+            let count = if pane.terminal.running() { "1" } else { "" };
+            let toggled = ui.push_id(("terminal", index), |ui| {
+                theme::collapsible_heading(ui, head, &pane.terminal.name, count, pane.open)
+            });
+            if toggled.inner {
+                toggled_terminal = Some(index);
+            }
+            split = head.bottom() + height(pane.open);
+            if pane.open {
+                let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
+                terminal_pane(ui, rect, pane, index);
+            }
+        }
+        let view = &mut self.inspector;
+        for (open, toggled) in [
+            &mut view.changes_open,
+            &mut view.activity_open,
+            &mut view.output_open,
+        ]
+        .into_iter()
+        .zip(toggled)
+        {
+            *open ^= toggled;
+        }
+        if let Some(index) = toggled_terminal {
+            self.terminals[index].open ^= true;
         }
     }
 
@@ -320,11 +365,11 @@ impl Workspace {
             egui::ScrollArea::vertical().auto_shrink([false, false]),
             |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                section(ui, "NOW", |_| {});
+                section(ui, "NOW");
                 for entry in now {
                     ui.push_id(entry.id, |ui| activity_row(ui, entry));
                 }
-                section(ui, "THIS CONVERSATION", |_| {});
+                section(ui, "THIS CONVERSATION");
                 for entry in &totals {
                     ui.push_id(entry.id, |ui| activity_row(ui, entry));
                 }
@@ -346,25 +391,18 @@ impl Workspace {
             }
         }
         let mut ui = theme::area(ui, body, "output", theme::column());
-        theme::scroll(
-            &mut ui,
-            "output",
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .stick_to_bottom(true),
-            |ui| {
-                let color = theme::colors().detail;
-                if let Some(process) = shown {
-                    chat::output(ui, process.output.trim_end(), color);
-                    return;
+        theme::stick_to_end(&mut ui, "output", |ui| {
+            let color = theme::colors().detail;
+            if let Some(process) = shown {
+                chat::output(ui, process.output.trim_end(), color);
+                return;
+            }
+            for text in [self.server_output.as_str(), self.command_output()] {
+                if !text.is_empty() {
+                    chat::output(ui, text.trim_end(), color);
                 }
-                for text in [self.server_output.as_str(), self.command_output()] {
-                    if !text.is_empty() {
-                        chat::output(ui, text.trim_end(), color);
-                    }
-                }
-            },
-        );
+            }
+        });
     }
 }
 
@@ -430,30 +468,125 @@ impl Workspace {
     }
 }
 
+/// The rule below a section and the heading of the next one.
+fn next_head(ui: &Ui, inner: Rect, split: f32) -> Rect {
+    theme::rule(ui, inner, split, theme::colors().edge);
+    Rect::from_min_size(
+        pos2(inner.left(), split + 1.0),
+        vec2(inner.width(), theme::SECTION_HEAD),
+    )
+}
+
+/// A terminal's output, and below it the line to type in, with a button that stops the
+/// running command. Keys go to the terminal only while its line has the focus. The arrow keys
+/// bring back earlier commands.
+fn terminal_pane(ui: &mut Ui, rect: Rect, pane: &mut Pane, index: usize) {
+    const ROW: f32 = theme::BUTTON_HEIGHT;
+    let row = Rect::from_min_max(
+        pos2(rect.left(), rect.bottom() - ROW - theme::GAP),
+        pos2(rect.right(), rect.bottom() - theme::GAP),
+    );
+    let body = Rect::from_min_max(rect.min, pos2(rect.right(), row.top() - theme::GAP));
+    let mut text = theme::area(ui, body, &format!("terminal-text-{index}"), theme::column());
+    theme::stick_to_end(&mut text, ("terminal", index), |ui| {
+        chat::output(ui, pane.terminal.text.trim_end(), theme::colors().detail)
+    });
+    let mut line = theme::area(
+        ui,
+        row,
+        &format!("terminal-line-{index}"),
+        theme::row_right(),
+    );
+    line.spacing_mut().item_spacing.x = theme::GAP;
+    let running = pane.terminal.running();
+    if theme::icon_button(
+        &mut line,
+        Icon::Stop,
+        ROW,
+        running,
+        "Stop the running command",
+    )
+    .clicked()
+    {
+        pane.terminal.stop();
+    }
+    let hint = if running {
+        "Input for the running command".to_owned()
+    } else {
+        short_prompt(&pane.terminal.prompt())
+    };
+    let field = super::settings::search_field(&mut line, &mut pane.input, &hint);
+    if field.has_focus() {
+        let (up, down) = line.input(|input| {
+            (
+                input.key_pressed(egui::Key::ArrowUp),
+                input.key_pressed(egui::Key::ArrowDown),
+            )
+        });
+        if up || down {
+            recall(pane, up);
+        }
+    }
+    let entered = field.lost_focus() && line.input(|input| input.key_pressed(egui::Key::Enter));
+    if entered {
+        let typed = std::mem::take(&mut pane.input);
+        pane.recalled = None;
+        if let Err(error) = pane.terminal.enter(&typed) {
+            pane.input = typed;
+            pane.terminal.note(&error);
+        }
+        // The line keeps the focus, as in a terminal.
+        field.request_focus();
+    }
+}
+
+/// Bring back an earlier command, or a later one, into the line.
+fn recall(pane: &mut Pane, earlier: bool) {
+    let history = &pane.terminal.history;
+    if history.is_empty() {
+        return;
+    }
+    pane.recalled = match (pane.recalled, earlier) {
+        (None, true) => Some(0),
+        (None, false) => None,
+        (Some(back), true) => Some((back + 1).min(history.len() - 1)),
+        (Some(0), false) => None,
+        (Some(back), false) => Some(back - 1),
+    };
+    pane.input = match pane.recalled {
+        Some(back) => history[history.len() - 1 - back].clone(),
+        None => String::new(),
+    };
+}
+
+/// The prompt with only the end of a long folder, which tells folders apart.
+fn short_prompt(prompt: &str) -> String {
+    const LONGEST: usize = 40;
+    let count = prompt.chars().count();
+    if count <= LONGEST {
+        return prompt.to_owned();
+    }
+    let tail: String = prompt.chars().skip(count - LONGEST).collect();
+    format!("…{tail}")
+}
+
 /// The height of the CHANGES heading, which stands below the panel's top.
 const CHANGES_HEAD: f32 = 73.0;
 
-/// The title of a part of the activity list, as tall as a button, which `add` may put at
-/// its right end. The rows below bring their own rules.
-fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+/// An activity row's text starts this far below the row's top, and the row ends this far
+/// below the text.
+const ROW_ABOVE: f32 = 11.0;
+const ROW_BELOW: f32 = 13.0;
+
+/// The title of a part of the activity list. It ends as far below its text as a row does, so
+/// the first row is as far from the title as the rows are from each other.
+fn section(ui: &mut Ui, title: &str) {
     ui.add_space(theme::GAP);
-    let (head, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), DECISION_HEIGHT), Sense::hover());
-    let galley = theme::single_line(
-        ui.painter(),
-        title,
-        16.0,
-        theme::colors().label,
-        head.width(),
-    );
-    let at = head.left_center() - vec2(0.0, galley.size().y / 2.0);
-    ui.painter().galley(at, galley, theme::colors().label);
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(head)
-            .layout(theme::row_right()),
-        add,
-    );
+    let color = theme::colors().label;
+    let galley = theme::single_line(ui.painter(), title, 16.0, color, ui.available_width());
+    let size = vec2(ui.available_width(), galley.size().y + ROW_BELOW);
+    let (head, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().galley(head.left_top(), galley, color);
 }
 
 /// One activity line. A line with content opens and closes on a click, and returns true then.
@@ -470,9 +603,9 @@ fn activity_row(ui: &mut Ui, entry: &Activity) {
     let galley = ui
         .painter()
         .layout(entry.text.clone(), font.clone(), color, width - 33.0 - time);
-    let size = vec2(width, galley.size().y.max(16.0) + 24.0);
+    let size = vec2(width, galley.size().y.max(16.0) + ROW_ABOVE + ROW_BELOW);
     let (row, _) = ui.allocate_exact_size(size, Sense::hover());
-    let top = row.top() + 11.0;
+    let top = row.top() + ROW_ABOVE;
     let painter = ui.painter();
     painter.text(
         pos2(row.left() + 4.0, top),
