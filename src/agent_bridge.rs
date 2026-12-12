@@ -779,6 +779,9 @@ impl Claude {
             }
             match message["type"].as_str() {
                 Some("control_request") => self.permission(&message, turn)?,
+                Some("rate_limit_event") => {
+                    crate::usage_limits::record_claude(&message["rate_limit_info"]);
+                }
                 Some("stream_event") => {
                     if let Some(delta) =
                         message.pointer("/event/delta/text").and_then(Value::as_str)

@@ -479,17 +479,21 @@ enum Format {
 /// A session file of another project, marked so it is not opened again.
 const ELSEWHERE: i64 = -1;
 
-/// This project's Codex sessions. Codex keeps every project's sessions by date and names the
-/// working folder on each file's first line, so each new file is opened once to see whose it is.
-fn codex_sessions(tx: &Transaction, project: &Path) -> Result<Vec<PathBuf>, String> {
-    let home = std::env::var_os("CODEX_HOME")
+/// Codex's own folder: CODEX_HOME, or .codex in the user's home.
+pub(crate) fn codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("USERPROFILE")
                 .or_else(|| std::env::var_os("HOME"))
                 .map(|home| PathBuf::from(home).join(".codex"))
-        });
-    let Some(home) = home else {
+        })
+}
+
+/// This project's Codex sessions. Codex keeps every project's sessions by date and names the
+/// working folder on each file's first line, so each new file is opened once to see whose it is.
+fn codex_sessions(tx: &Transaction, project: &Path) -> Result<Vec<PathBuf>, String> {
+    let Some(home) = codex_home() else {
         return Ok(Vec::new());
     };
     let mut ours = vec![same_folder(&project.to_string_lossy())];

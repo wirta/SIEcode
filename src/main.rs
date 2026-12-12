@@ -25,6 +25,7 @@ mod processes;
 mod project_search;
 mod review;
 mod source_tools;
+mod usage_limits;
 
 use agent::{Agent, Session};
 use std::env;

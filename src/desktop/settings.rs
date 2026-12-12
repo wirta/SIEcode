@@ -62,6 +62,9 @@ pub(super) struct Settings {
     query: String,
     /// The memory map is being read for opening.
     pub map_loading: bool,
+    /// Claude Code's and Codex's usage limits, in that order, and when they were read.
+    limits: [Option<crate::usage_limits::Limits>; 2],
+    limits_read: Option<std::time::Instant>,
 }
 
 pub(super) enum Action {
@@ -303,6 +306,9 @@ impl Settings {
         }
         if !problem.is_empty() && program.is_some() {
             notice(ui, &problem);
+        }
+        if program.is_some() {
+            self.limits(ui, client);
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -602,6 +608,92 @@ fn save(ui: &mut Ui, available: &Available) -> Option<Action> {
         .enabled(available.idle)
         .clicked(ui)
         .then_some(Action::Save)
+}
+
+impl Settings {
+    /// The five-hour and weekly limits of the agent's account, as the agent last reported them.
+    fn limits(&mut self, ui: &mut Ui, client: Client) {
+        // Read again now and then while the page is open, so a turn that ends shows up.
+        if self
+            .limits_read
+            .is_none_or(|read| read.elapsed() > std::time::Duration::from_secs(5))
+        {
+            self.limits = [crate::usage_limits::claude(), crate::usage_limits::codex()];
+            self.limits_read = Some(std::time::Instant::now());
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(5));
+        ui.add_space(18.0);
+        title(ui, "USAGE LIMITS");
+        let Some(limits) = &self.limits[client as usize] else {
+            notice(
+                ui,
+                &match client {
+                    Client::Claude => "Claude Code reports its limits with every turn. They show here after its first turn in SIECode.".to_owned(),
+                    Client::Codex => "Codex writes its limits into its sessions. They show here after its first turn.".to_owned(),
+                },
+            );
+            return;
+        };
+        let now = crate::usage_limits::now();
+        for (name, window) in [("5 HOURS", &limits.five_hours), ("WEEK", &limits.week)] {
+            let Some(window) = window else {
+                continue;
+            };
+            limit_bar(ui, name, window, now);
+        }
+        let seen = crate::usage_limits::local_time(limits.seen_at);
+        let about = match client {
+            Client::Claude => format!(
+                "As Claude Code reported at {seen}. It updates with every Claude Code turn in SIECode; use elsewhere counts but shows after the next turn here."
+            ),
+            Client::Codex => format!(
+                "As Codex wrote at {seen}, in its newest session on this computer, also from outside SIECode."
+            ),
+        };
+        notice(ui, &about);
+    }
+}
+
+/// One limit window as a bar: how much is used and when it starts again.
+fn limit_bar(ui: &mut Ui, name: &str, window: &crate::usage_limits::Window, now: i64) {
+    let colors = theme::colors();
+    let reset = window.resets_at <= now;
+    let used = if reset {
+        0.0
+    } else {
+        window.used.clamp(0.0, 100.0)
+    };
+    let when = crate::usage_limits::local_time(window.resets_at);
+    let text = if reset {
+        format!("reset at {when}, unused since then")
+    } else {
+        format!("{used:.0}% used · resets {when}")
+    };
+    // The name and numbers first, wrapping in a narrow window, and the bar under them.
+    ui.horizontal_wrapped(|ui| {
+        ui.label(pixel(name, 19.0).color(colors.label));
+        ui.add_space(8.0);
+        ui.label(pixel(text, 19.0).color(colors.notice));
+    });
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
+    ui.painter().rect(
+        bar,
+        0.0,
+        colors.card,
+        Stroke::new(theme::LINE, colors.edge),
+        StrokeKind::Inside,
+    );
+    let fill = if used >= 90.0 {
+        colors.bad
+    } else if used >= 70.0 {
+        colors.busy
+    } else {
+        colors.good
+    };
+    let filled = Rect::from_min_size(bar.min, vec2(bar.width() * used / 100.0, bar.height()));
+    ui.painter().rect_filled(filled.shrink(2.0), 0.0, fill);
+    ui.add_space(10.0);
 }
 
 fn title(ui: &mut Ui, text: &str) {
