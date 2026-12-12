@@ -336,6 +336,7 @@ struct Workspace {
 }
 
 pub fn run(project: Option<PathBuf>) -> Result<(), String> {
+    leave_own_console();
     nwg::init().map_err(|error| error.to_string())?;
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/siecode-icon.png"))
         .map_err(|error| error.to_string())?;
@@ -368,6 +369,21 @@ pub fn run(project: Option<PathBuf>) -> Result<(), String> {
 /// Set when Ctrl+V or Shift+Insert is pressed. egui hears of a paste only when the clipboard
 /// holds text, so the composer checks this for a copied image.
 static PASTE: AtomicBool = AtomicBool::new(false);
+
+/// SIECode is a console program, so that its commands print in a terminal. Started from
+/// Explorer or a shortcut, it gets a console of its own, which the window leaves empty; it is let
+/// go, and closes. A console shared with the terminal SIECode was started from stays. Programs
+/// SIECode starts are started without a console window of their own.
+fn leave_own_console() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    let mut processes = [0u32; 2];
+    // SAFETY: the list has room for the two entries the call is told about.
+    let sharing = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), 2) };
+    if sharing == 1 {
+        // SAFETY: SIECode is the console's only process, and nothing of SIECode uses it.
+        unsafe { FreeConsole() };
+    }
+}
 
 /// Sees each window message before winit does, and lets winit handle all of them.
 fn paste_hook(message: *const std::ffi::c_void) -> bool {

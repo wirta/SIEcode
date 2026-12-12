@@ -214,7 +214,7 @@ impl Codex {
                 continue;
             }
             if let Some(error) = message["error"]["message"].as_str() {
-                return Err(format!("Codex: {error}"));
+                return Err(failure("Codex", error));
             }
             return Ok(message["result"].clone());
         }
@@ -310,7 +310,7 @@ impl Codex {
                 let error = message["error"]["message"].as_str();
                 if id == Some(started) {
                     if let Some(error) = error {
-                        return Err(format!("Codex: {error}"));
+                        return Err(failure("Codex", error));
                     }
                     current = message["result"]["turn"]["id"].as_str().map(str::to_owned);
                 } else if let Some(text) = id.and_then(|id| steering.remove(&id))
@@ -870,7 +870,7 @@ impl Claude {
                     };
                     if ours && waiting == 0 {
                         if let Some(error) = error {
-                            return Err(format!("Claude Code: {error}"));
+                            return Err(failure("Claude Code", &error));
                         }
                         return Ok(Inspection {
                             answer,
@@ -1080,6 +1080,27 @@ fn codex_models(answer: &Value) -> Vec<Model> {
 }
 
 /// The name a Codex item is shown under, or None for messages and reasoning.
+/// An agent's error as the user is told it. An agent's status says it is signed in as long as it
+/// keeps credentials, even ones that expired, so a failed sign-in says where to sign in again.
+fn failure(agent: &str, error: &str) -> String {
+    let lower = error.to_lowercase();
+    let signed_out = [
+        "authenticat",
+        "oauth",
+        "unauthorized",
+        "log in again",
+        "login again",
+    ]
+    .iter()
+    .any(|sign| lower.contains(sign));
+    if signed_out {
+        let page = agent.to_uppercase();
+        format!("{agent}: {error} Sign in again in SETTINGS → {page} → Sign in again.")
+    } else {
+        format!("{agent}: {error}")
+    }
+}
+
 fn codex_step(kind: &str, item: &Value) -> Option<String> {
     Some(match kind {
         "agentMessage" | "userMessage" | "reasoning" => return None,
@@ -1314,6 +1335,18 @@ impl Drop for Wire {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expired_sign_in_says_where_to_sign_in_again() {
+        let error = "Failed to authenticate. OAuth session expired and could not be refreshed.";
+        assert_eq!(
+            failure("Claude Code", error),
+            format!(
+                "Claude Code: {error} Sign in again in SETTINGS → CLAUDE CODE → Sign in again."
+            )
+        );
+        assert_eq!(failure("Codex", "stream closed"), "Codex: stream closed");
+    }
 
     #[test]
     fn images_go_to_claude_as_base64_and_to_codex_as_paths() {

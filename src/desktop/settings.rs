@@ -319,10 +319,13 @@ impl Settings {
             {
                 action = Some(Action::Install(client));
             }
-            if program.is_some()
-                && !signed_in
-                && button("Sign in").fill(theme::colors().primary).clicked(ui)
-            {
+            // A sign-in that expired still counts as signed in, so signing in again stays offered.
+            let sign_in = match (program.is_some(), signed_in) {
+                (false, _) => None,
+                (true, false) => Some(button("Sign in").fill(theme::colors().primary)),
+                (true, true) => Some(button("Sign in again")),
+            };
+            if sign_in.is_some_and(|button| button.clicked(ui)) {
                 action = Some(Action::SignIn(client));
             }
             if button("Check again").clicked(ui) {

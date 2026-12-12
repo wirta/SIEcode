@@ -266,7 +266,9 @@ and the licenses of the libraries built into it.
 
 Git is used to show changes. Install and sign in to Codex or Claude Code with their own
 command-line tools; **SETTINGS → CLAUDE CODE** and **SETTINGS → CODEX** show whether each is
-installed and signed in, and open their official installer or sign-in when it is not. On Windows SIECode finds their `.exe` on PATH; you can instead set an
+installed and signed in, and open their official installer or sign-in when it is not. A sign-in can
+expire while the agent still reports itself signed in; when an agent then fails to authenticate,
+choose **Sign in again** there. On Windows SIECode finds their `.exe` on PATH; you can instead set an
 absolute path in `SIECODE_CODEX` or `SIECODE_CLAUDE`. In the commands below, `siecode` means the
 downloaded `siecode.exe`, or `target/release/siecode.exe` when you build it yourself.
 
