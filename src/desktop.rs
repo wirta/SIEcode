@@ -130,6 +130,8 @@ enum Event {
     /// The pending approval expired or was overtaken by a new instruction.
     Withdrawn,
     Changes(Vec<Change>),
+    /// The agent's id for the conversation, told when a turn fails after the agent named it.
+    Session(String),
     Done(Result<Output, String>),
 }
 
@@ -580,19 +582,73 @@ impl Workspace {
         }
     }
 
+    /// The reasoning effort chosen for Codex or Claude Code; empty for the agent's default.
+    fn chosen_effort(&self, provider: Provider) -> &str {
+        match provider {
+            Provider::Claude => &self.preferences.model.claude_effort,
+            Provider::Codex => &self.preferences.model.codex_effort,
+            Provider::Local => "",
+        }
+    }
+
+    /// The model the agent will use, as it lists it: the chosen one or its default. None
+    /// until the agent has listed its models.
+    fn active_model(&self, provider: Provider) -> Option<&agent_bridge::Model> {
+        let Some(Offered::Known(models)) = self.offered.get(provider.key()) else {
+            return None;
+        };
+        let chosen = self.chosen_model(provider);
+        models.iter().find(|model| match chosen {
+            "" => model.default,
+            chosen => model.id == chosen,
+        })
+    }
+
+    /// The effort chosen for the model the agent will use; empty for its default, also when
+    /// the model is known not to take the chosen one.
+    fn effective_effort(&self, provider: Provider) -> &str {
+        let effort = self.chosen_effort(provider);
+        match self.active_model(provider) {
+            Some(model) if !model.efforts.iter().any(|offered| offered == effort) => "",
+            _ => effort,
+        }
+    }
+
+    /// The effort a turn asks for. Codex keeps an effort for the thread's later turns, so the
+    /// default is named when the agent said what it is.
+    fn turn_effort(&self, provider: Provider) -> &str {
+        match self.effective_effort(provider) {
+            "" => self
+                .active_model(provider)
+                .map_or("", |model| model.default_effort.as_str()),
+            effort => effort,
+        }
+    }
+
     /// Choose the model for Codex or Claude Code. The open conversation takes it with its
     /// next message, as does every later one.
     fn choose_model(&mut self, provider: Provider, model: String) {
+        self.choose_setting(provider, model, false);
+    }
+
+    /// Choose the reasoning effort for Codex or Claude Code, taken like a model.
+    fn choose_effort(&mut self, provider: Provider, effort: String) {
+        self.choose_setting(provider, effort, true);
+    }
+
+    fn choose_setting(&mut self, provider: Provider, value: String, effort: bool) {
         let model_settings = &mut self.preferences.model;
-        let slot = match provider {
-            Provider::Claude => &mut model_settings.claude_model,
-            Provider::Codex => &mut model_settings.codex_model,
-            Provider::Local => return,
+        let slot = match (provider, effort) {
+            (Provider::Claude, false) => &mut model_settings.claude_model,
+            (Provider::Codex, false) => &mut model_settings.codex_model,
+            (Provider::Claude, true) => &mut model_settings.claude_effort,
+            (Provider::Codex, true) => &mut model_settings.codex_effort,
+            (Provider::Local, _) => return,
         };
-        if *slot == model {
+        if *slot == value {
             return;
         }
-        *slot = model;
+        *slot = value;
         if let Err(error) = model_settings.save() {
             self.fail(error);
         }
@@ -1031,12 +1087,15 @@ impl Workspace {
         let trace = self.trace();
         let repaint = ctx.clone();
         let model = self.chosen_model(provider).to_owned();
+        let effort = self.turn_effort(provider).to_owned();
         let status = if prompt.is_some() {
             "Request sent"
         } else {
             "Claude Code continues by itself"
         };
         self.start(ctx, status, false, move |project, control, emit| {
+            // What the agent said, kept for the record when the turn fails.
+            let said = std::cell::RefCell::new(String::new());
             let turn = agent_bridge::Turn {
                 cancelled: &control.cancelled,
                 delta: &|text| emit(Event::Delta(text.into())),
@@ -1059,7 +1118,12 @@ impl Workspace {
                 result: &|id, text| emit(Event::Result(id.into(), text.into())),
                 output: &|id, text| emit(Event::Output(id.into(), text.into())),
                 approval: &|request| ask(project, &everything, control, emit, &request).allows(),
-                message: &|text| emit(Event::Message(text.into())),
+                message: &|text| {
+                    let mut said = said.borrow_mut();
+                    said.push_str(text);
+                    said.push_str("\n\n");
+                    emit(Event::Message(text.into()));
+                },
                 context: &|tokens, budget, compactions| {
                     emit(Event::Context(Context {
                         tokens,
@@ -1078,6 +1142,7 @@ impl Workspace {
                 },
                 images: &images,
                 model: &model,
+                effort: &effort,
                 steer: &|| {
                     let steering = std::mem::take(&mut *control.steering.lock().expect("steering"));
                     for text in &steering {
@@ -1115,9 +1180,22 @@ impl Workspace {
                 let text = "The agent's process ended; the next message starts it again".into();
                 emit(Event::Activity("!", text, String::new(), Level::Warning));
             }
+            let session = running.as_ref().and_then(agent_bridge::Running::session);
             drop(running);
             emit_changes(project, emit);
-            let result = result?;
+            // A turn that failed, such as one stopped by a usage limit, still belongs to the
+            // conversation: it is recorded with what the agent said, so it is there after a
+            // restart, and the next message continues the same session.
+            let result = match (result, session) {
+                (Err(error), Some(id)) if prompt.as_deref() != Some(agent_bridge::COMPACT) => {
+                    let answer = format!("{}Stopped: {error}", said.borrow());
+                    let asked = prompt.as_deref().unwrap_or_default();
+                    memory::record_agent_turn(project, provider.key(), &id, asked, &answer)?;
+                    emit(Event::Session(id));
+                    return Err(error);
+                }
+                (result, _) => result?,
+            };
             // A compaction is not part of what was said; the agent reports its new size with
             // the next turn.
             if prompt.as_deref() == Some(agent_bridge::COMPACT) {
@@ -1363,6 +1441,7 @@ impl Workspace {
                 self.settle_approval("CANCELLED");
             }
             Event::Changes(changes) => self.changes = changes,
+            Event::Session(id) => self.remember_session(id),
             Event::Done(_) => unreachable!("handled by poll"),
         }
     }

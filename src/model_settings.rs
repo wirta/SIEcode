@@ -36,6 +36,10 @@ pub struct ModelSettings {
     /// empty for the agent's own default.
     pub claude_model: String,
     pub codex_model: String,
+    /// The reasoning efforts chosen for Claude Code and Codex; empty for the agent's own
+    /// default.
+    pub claude_effort: String,
+    pub codex_effort: String,
     /// Show the output of the commands Codex and the local agent run in the OUTPUT section
     /// too, not only in their steps.
     pub output_panel: bool,
@@ -63,6 +67,8 @@ impl Default for ModelSettings {
             theme: String::new(),
             claude_model: String::new(),
             codex_model: String::new(),
+            claude_effort: String::new(),
+            codex_effort: String::new(),
             output_panel: false,
         }
     }

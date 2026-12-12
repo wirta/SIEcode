@@ -40,6 +40,9 @@ pub struct Turn<'a> {
     /// The model the user chose for the agent by its [`Model::id`]; empty for the agent's own
     /// default.
     pub model: &'a str,
+    /// How hard the model thinks, one of the chosen model's [`Model::efforts`]; empty for
+    /// the agent's own default.
+    pub effort: &'a str,
 }
 
 /// A model an agent offers, as the agent itself lists it.
@@ -51,6 +54,10 @@ pub struct Model {
     pub name: String,
     /// The one the agent uses when none is chosen.
     pub default: bool,
+    /// The reasoning efforts the model takes, from the lowest.
+    pub efforts: Vec<String>,
+    /// The effort the agent uses when none is chosen; empty when it does not say.
+    pub default_effort: String,
 }
 
 /// The models Codex or Claude Code offers, from a short-lived process of its own.
@@ -105,7 +112,7 @@ impl Running {
     /// The models the agent offers.
     pub fn models(&mut self) -> Result<Vec<Model>, String> {
         match self {
-            Self::Claude(claude) => Ok(claude.models.clone()),
+            Self::Claude(claude) => claude.models(),
             Self::Codex(codex) => codex.models(),
         }
     }
@@ -115,6 +122,14 @@ impl Running {
         match self {
             Self::Claude(claude) => claude.stirring(),
             Self::Codex(_) => false,
+        }
+    }
+
+    /// The agent's id for the conversation, once it has named one.
+    pub fn session(&self) -> Option<String> {
+        match self {
+            Self::Claude(claude) => claude.session.clone(),
+            Self::Codex(codex) => (!codex.thread.is_empty()).then(|| codex.thread.clone()),
         }
     }
 
@@ -235,6 +250,9 @@ impl Codex {
         // The model stays with the thread's later turns, too.
         if !turn.model.is_empty() {
             params["model"] = json!(turn.model);
+        }
+        if !turn.effort.is_empty() {
+            params["effort"] = json!(turn.effort);
         }
         let started = self.request("turn/start", params)?;
         self.follow(started, turn)
@@ -541,6 +559,8 @@ pub struct Claude {
     models: Vec<Model>,
     /// The model last set in this process; empty until one is.
     model: String,
+    /// The effort last set in this process; empty until one is.
+    effort: String,
 }
 
 impl Claude {
@@ -617,7 +637,35 @@ impl Claude {
             compactions: 0,
             models,
             model: String::new(),
+            effort: String::new(),
         })
+    }
+
+    /// The models Claude Code offers. Its answer to `initialize` does not name the effort it
+    /// uses, so its settings are asked for that; the default model gets it.
+    fn models(&mut self) -> Result<Vec<Model>, String> {
+        let mut models = self.models.clone();
+        let request = json!({"type":"control_request","request_id":"siecode-settings",
+            "request":{"subtype":"get_settings"}});
+        self.wire.send(&request)?;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            let Some(message) = self.wire.next(Duration::from_millis(100))? else {
+                continue;
+            };
+            let response = &message["response"];
+            if message["type"] != "control_response" || response["request_id"] != "siecode-settings"
+            {
+                continue;
+            }
+            if let Some(effort) = response["response"]["applied"]["effort"].as_str() {
+                for model in models.iter_mut().filter(|model| model.default) {
+                    model.default_effort = effort.to_owned();
+                }
+            }
+            break;
+        }
+        Ok(models)
     }
 
     /// True when Claude Code has spoken while no turn runs, because it continues by itself,
@@ -685,6 +733,15 @@ impl Claude {
                 "request":{"subtype":"set_model","model":model}});
             self.wire.send(&request)?;
             self.model = turn.model.to_owned();
+        }
+        // The effort is a setting of the session, changed the same way; empty goes back to
+        // Claude Code's own default.
+        if turn.effort != self.effort {
+            let effort = (!turn.effort.is_empty()).then_some(turn.effort);
+            let request = json!({"type":"control_request","request_id":"siecode-effort",
+                "request":{"subtype":"apply_flag_settings","settings":{"effortLevel":effort}}});
+            self.wire.send(&request)?;
+            self.effort = turn.effort.to_owned();
         }
         if let Some(prompt) = prompt {
             self.say(prompt, turn.images)?;
@@ -980,6 +1037,13 @@ fn claude_models(answer: &Value) -> Vec<Model> {
                 id: model["value"].as_str()?.to_owned(),
                 name: model["displayName"].as_str()?.to_owned(),
                 default: default.is_some() && model["resolvedModel"].as_str() == default,
+                efforts: model["supportedEffortLevels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|effort| Some(effort.as_str()?.to_owned()))
+                    .collect(),
+                default_effort: String::new(),
             })
         })
         .collect()
@@ -996,6 +1060,16 @@ fn codex_models(answer: &Value) -> Vec<Model> {
                 id: id.to_owned(),
                 name: model["displayName"].as_str().unwrap_or(id).to_owned(),
                 default: model["isDefault"] == true,
+                efforts: model["supportedReasoningEfforts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|effort| Some(effort["reasoningEffort"].as_str()?.to_owned()))
+                    .collect(),
+                default_effort: model["defaultReasoningEffort"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
             })
         })
         .collect()
@@ -1316,6 +1390,7 @@ mod tests {
             warning: &|_| {},
             images: &[],
             model: "",
+            effort: "",
         };
         let mut codex = Codex::over(wire, root.path(), "existing").unwrap();
         let result = codex.turn("status", &turn).unwrap();
@@ -1370,6 +1445,7 @@ mod tests {
                 warning: &|_| {},
                 images: &[],
                 model: "",
+                effort: "",
             },
         ) else {
             panic!("the request outlived the silence");
@@ -1415,6 +1491,7 @@ mod tests {
                     warning: &|_| {},
                     images: &[],
                     model: "",
+                    effort: "",
                 },
             )
             .unwrap();
@@ -1468,6 +1545,7 @@ mod tests {
                 warning: &|_| {},
                 images: &[],
                 model: "sonnet",
+                effort: "",
             };
             assert_eq!(claude.turn(Some("hi"), &turn).unwrap().answer, answer);
         }
@@ -1488,7 +1566,9 @@ mod tests {
     #[test]
     fn codex_models_are_read_from_its_list() {
         let listed = json!({"data":[
-            {"id":"gpt-6.2-sol","model":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","isDefault":true},
+            {"id":"gpt-6.2-sol","model":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","isDefault":true,
+             "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}],
+             "defaultReasoningEffort":"high"},
             {"id":"gpt-6-luna","model":"gpt-6-luna","displayName":"GPT-6-Luna","isDefault":false}
         ],"nextCursor":null});
         assert_eq!(
@@ -1497,12 +1577,16 @@ mod tests {
                 Model {
                     id: "gpt-6.2-sol".into(),
                     name: "GPT-6.2-Sol".into(),
-                    default: true
+                    default: true,
+                    efforts: vec!["low".into(), "high".into()],
+                    default_effort: "high".into(),
                 },
                 Model {
                     id: "gpt-6-luna".into(),
                     name: "GPT-6-Luna".into(),
-                    default: false
+                    default: false,
+                    efforts: Vec::new(),
+                    default_effort: String::new(),
                 },
             ]
         );
@@ -1550,6 +1634,7 @@ mod tests {
                     warning: &|_| {},
                     images: &[],
                     model: "",
+                    effort: "",
                 },
             )
             .unwrap();
@@ -1584,6 +1669,7 @@ mod tests {
             warning: &|text| eprintln!("warning: {text}"),
             images: &[],
             model: "",
+            effort: "",
         };
         let ask = "Remember the word PELICAN. Reply only with OK.";
         let mut claude =
@@ -1648,6 +1734,7 @@ mod tests {
             warning: &|_| {},
             images: &images,
             model: "",
+            effort: "",
         };
         let ask = "Which colour fills the attached image? Reply with one lowercase word.";
         let mut claude = Claude::start(root.path(), "", None, Box::new(|| {})).unwrap();
@@ -1683,6 +1770,7 @@ mod tests {
             warning: &|_| {},
             images: &[],
             model: "",
+            effort: "",
         };
         let mut claude = Claude::start(root.path(), "", None, Box::new(|| {})).unwrap();
         let first = claude
@@ -1731,6 +1819,7 @@ mod tests {
             warning: &|_| {},
             images: &[],
             model: "",
+            effort: "",
         };
         let mut codex = Codex::start(root.path(), "", None, Box::new(|| {})).unwrap();
         let first = codex
@@ -1799,6 +1888,7 @@ mod tests {
             warning: &|_| {},
             images: &[],
             model: "",
+            effort: "",
         };
         let mut claude = Claude::over(wire, root.path(), "").unwrap();
         let answer = claude.turn(Some("status"), &turn).unwrap();

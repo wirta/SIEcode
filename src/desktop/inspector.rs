@@ -119,8 +119,9 @@ impl Workspace {
             pos2(inner.left(), split + 1.0),
             vec2(inner.width(), theme::SECTION_HEAD),
         );
-        // What is going on besides the agent's own state.
-        let count = (now.len() - 1).to_string();
+        // What is going on: the agent's own work counts, its idle state does not.
+        let idle = usize::from(self.chat.work.is_none());
+        let count = (now.len() - idle).to_string();
         theme::collapsible_heading(
             ui,
             head,

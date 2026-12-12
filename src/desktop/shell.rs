@@ -528,6 +528,8 @@ impl Workspace {
         if self.chat.provider != Provider::Local {
             let room = status.left() - left.min_rect().right() - 2.0 * theme::GAP;
             self.agent_model_select(&mut left, room);
+            let room = status.left() - left.min_rect().right() - 2.0 * theme::GAP;
+            self.agent_effort_select(&mut left, room);
         }
         // Between turns, a conversation that has begun can have its context compacted now.
         let compactable = self.chat.work.is_none() && !self.chat.messages.is_empty();
@@ -662,20 +664,7 @@ impl Workspace {
             None if !chosen.is_empty() => chosen.clone(),
             None => default.map_or("Default model".into(), |model| model.name.clone()),
         };
-        let galley = theme::single_line(
-            ui.painter(),
-            &label,
-            20.0,
-            theme::colors().text,
-            (room - 43.0).clamp(40.0, 150.0),
-        );
-        let size = vec2(galley.size().x + 43.0, 34.0);
-        let (rect, response, color) =
-            theme::framed(ui, size, true, theme::colors().accent, "Model");
-        let top = rect.center().y - galley.size().y / 2.0;
-        ui.painter()
-            .galley_with_override_text_color(pos2(rect.left() + 11.0, top), galley, color);
-        theme::chevron(ui, rect, color);
+        let response = agent_select(ui, &label, room, "Model");
         if response.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(popup));
             // A list the agent could not give is asked for again when the user looks.
@@ -717,6 +706,74 @@ impl Workspace {
             self.choose_model(provider, model);
         }
     }
+
+    /// How hard the agent's model thinks. The levels are the ones the model itself lists;
+    /// the default names the level the agent uses when it says which.
+    fn agent_effort_select(&mut self, ui: &mut Ui, room: f32) {
+        let provider = self.chat.provider;
+        let Some(model) = self.active_model(provider) else {
+            return;
+        };
+        if model.efforts.is_empty() {
+            return;
+        }
+        let (efforts, fallback) = (model.efforts.clone(), model.default_effort.clone());
+        let chosen = self.effective_effort(provider).to_owned();
+        let default = match fallback.as_str() {
+            "" => "Default effort".to_owned(),
+            effort => format!("Default · {effort}"),
+        };
+        let label = match chosen.as_str() {
+            "" => default.clone(),
+            effort => format!("Effort · {effort}"),
+        };
+        let response = agent_select(ui, &label, room, "Reasoning effort");
+        let popup = ui.make_persistent_id("agent-effort-popup");
+        if response.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(popup));
+        }
+        let mut choice = None;
+        egui::popup_above_or_below_widget(
+            ui,
+            popup,
+            &response,
+            egui::AboveOrBelow::Above,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.set_min_width(210.0);
+                if theme::option(ui, &default, chosen.is_empty()) {
+                    choice = Some(String::new());
+                }
+                for effort in &efforts {
+                    if theme::option(ui, effort, *effort == chosen) {
+                        choice = Some(effort.clone());
+                    }
+                }
+            },
+        );
+        if let Some(effort) = choice {
+            self.choose_effort(provider, effort);
+        }
+    }
+}
+
+/// The framed button that opens one of the agent's choices, such as its model.
+fn agent_select(ui: &mut Ui, label: &str, room: f32, hint: &str) -> egui::Response {
+    let galley = theme::single_line(
+        ui.painter(),
+        label,
+        20.0,
+        theme::colors().text,
+        (room - 43.0).clamp(40.0, 150.0),
+    );
+    let size = vec2(galley.size().x + 43.0, 34.0);
+    let (rect, response, color) = theme::framed(ui, size, true, theme::colors().accent, hint);
+    let top = rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .galley_with_override_text_color(pos2(rect.left() + 11.0, top), galley, color);
+    theme::chevron(ui, rect, color);
+    response
 }
 
 /// What the user did with a listed conversation.
