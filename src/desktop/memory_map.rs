@@ -267,15 +267,15 @@ impl MemoryMap {
             colors.primary.gamma_multiply(0.12),
         );
         let focus = self.focus(hovered);
-        let lit = |node: usize| focus.as_ref().is_none_or(|focus| focus.contains(&node));
+        // Focused nodes are shown brightly with their names; with no focus, all are bright.
+        let focused = |node: usize| focus.as_ref().is_some_and(|focus| focus.contains(&node));
+        let lit = |node: usize| focus.is_none() || focused(node);
         for &(from, to, link) in &self.links {
             let (a, b) = (
                 self.screen(self.nodes[from].at, centre),
                 self.screen(self.nodes[to].at, centre),
             );
-            let both = focus
-                .as_ref()
-                .is_some_and(|focus| focus.contains(&from) && focus.contains(&to));
+            let both = focused(from) && focused(to);
             let base = if link == Link::Cites {
                 colors.keyword
             } else {
@@ -312,15 +312,11 @@ impl MemoryMap {
         // Every visible node is named, as far as the names fit: what is pointed at or chosen and
         // its links first, then facts, then larger files. A name that would cover one already
         // placed waits until zooming in makes room for it.
-        let focused = |index: usize| focus.as_ref().is_some_and(|focus| focus.contains(&index));
-        labels.sort_by(|a, b| {
-            let rank = |(index, _, radius): &(usize, Pos2, f32)| {
-                let fact = matches!(self.nodes[*index].kind, Kind::Fact(_));
-                (!focused(*index), !fact, -radius)
-            };
-            let (a, b) = (rank(a), rank(b));
-            a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2))
-        });
+        let rank = |index: usize| {
+            let fact = matches!(self.nodes[index].kind, Kind::Fact(_));
+            (!focused(index), !fact)
+        };
+        labels.sort_by(|a, b| rank(a.0).cmp(&rank(b.0)).then(b.2.total_cmp(&a.2)));
         let mut placed: Vec<Rect> = Vec::new();
         for (index, at, radius) in labels {
             let color = if lit(index) {
@@ -328,7 +324,7 @@ impl MemoryMap {
             } else {
                 colors.dim
             };
-            let galley = painter.layout_no_wrap(self.name(index), theme::font(15.0), color);
+            let galley = painter.layout_no_wrap(self.name(index).into(), theme::font(15.0), color);
             let rect = Rect::from_min_size(
                 at + vec2(radius + 5.0, -galley.size().y / 2.0),
                 galley.size(),
@@ -387,33 +383,28 @@ impl MemoryMap {
     }
 
     fn color(&self, node: &Node) -> Color32 {
-        let colors = theme::colors();
         match node.kind {
-            Kind::Fact(fact) if self.graph.facts[fact].changed => colors.warning,
-            Kind::Fact(_) => colors.keyword,
-            Kind::File(_) => {
-                let shades = [
-                    colors.label,
-                    colors.good,
-                    colors.busy,
-                    colors.detail,
-                    colors.error,
-                    colors.notice,
-                    colors.body,
-                    colors.muted,
-                ];
-                shades[node.folder % shades.len()]
-            }
+            Kind::Fact(fact) => fact_color(self.graph.facts[fact].changed),
+            Kind::File(_) => folder_color(node.folder),
         }
     }
 
-    fn name(&self, index: usize) -> String {
+    /// A node's name in the network: a file's name, or a fact's subject.
+    fn name(&self, index: usize) -> &str {
         match self.nodes[index].kind {
-            Kind::File(file) => {
-                let path = &self.graph.files[file].path;
-                path.rsplit('/').next().unwrap_or(path).to_owned()
+            Kind::File(_) => {
+                let path = self.full_name(index);
+                path.rsplit('/').next().unwrap_or(path)
             }
-            Kind::Fact(fact) => self.graph.facts[fact].subject.clone(),
+            Kind::Fact(_) => self.full_name(index),
+        }
+    }
+
+    /// A node's name on the card: a file's whole path, or a fact's subject.
+    fn full_name(&self, index: usize) -> &str {
+        match self.nodes[index].kind {
+            Kind::File(file) => &self.graph.files[file].path,
+            Kind::Fact(fact) => &self.graph.facts[fact].subject,
         }
     }
 
@@ -560,50 +551,39 @@ impl MemoryMap {
                         wrap(ui, state, 17.0, color);
                     }
                 }
-                let linked = |kind: fn(&Kind, Link, bool) -> bool| {
-                    let mut found: Vec<usize> = self
-                        .links
-                        .iter()
-                        .filter_map(|&(from, to, link)| {
-                            if from == selected && kind(&self.nodes[to].kind, link, true) {
-                                Some(to)
-                            } else if to == selected && kind(&self.nodes[from].kind, link, false) {
-                                Some(from)
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-                    found.sort_by_key(|&index| self.name(index).to_lowercase());
-                    found.dedup();
-                    found
-                };
+                // What the chosen node is linked to, by how.
+                let (mut uses, mut used_by, mut facts, mut cites) =
+                    (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                for &(from, to, link) in &self.links {
+                    let (other, outgoing) = match (from == selected, to == selected) {
+                        (true, _) => (to, true),
+                        (_, true) => (from, false),
+                        _ => continue,
+                    };
+                    let group = match (link, outgoing) {
+                        (Link::Uses, true) => &mut uses,
+                        (Link::Uses, false) => &mut used_by,
+                        (Link::Cites, false) => &mut facts,
+                        (Link::Cites, true) => &mut cites,
+                    };
+                    group.push(other);
+                }
                 let groups = [
-                    ("USES", linked(|_, link, out| link == Link::Uses && out)),
-                    ("USED BY", linked(|_, link, out| link == Link::Uses && !out)),
-                    (
-                        "LEARNED ABOUT IT",
-                        linked(|kind, link, _| {
-                            link == Link::Cites && matches!(kind, Kind::Fact(_))
-                        }),
-                    ),
-                    (
-                        "CITES",
-                        linked(|kind, link, _| {
-                            link == Link::Cites && matches!(kind, Kind::File(_))
-                        }),
-                    ),
+                    ("USES", uses),
+                    ("USED BY", used_by),
+                    ("LEARNED ABOUT IT", facts),
+                    ("CITES", cites),
                 ];
                 for (title, nodes) in groups {
                     if nodes.is_empty() {
                         continue;
                     }
                     heading(ui, title);
+                    let mut nodes = nodes;
+                    nodes.sort_by_key(|&node| self.full_name(node).to_lowercase());
+                    nodes.dedup();
                     for node in nodes {
-                        let text = match self.nodes[node].kind {
-                            Kind::File(file) => self.graph.files[file].path.clone(),
-                            Kind::Fact(fact) => self.graph.facts[fact].subject.clone(),
-                        };
+                        let text = self.full_name(node);
                         let label = egui::Label::new(pixel(text, 17.0).color(colors.detail))
                             .wrap()
                             .sense(Sense::click());
@@ -618,10 +598,16 @@ impl MemoryMap {
                 }
                 if let Kind::Fact(fact) = self.nodes[selected].kind {
                     let fact = &self.graph.facts[fact];
+                    // The files it cites that the network leaves out.
+                    let shown: Vec<&str> = fact
+                        .files
+                        .iter()
+                        .map(|&file| self.graph.files[file].path.as_str())
+                        .collect();
                     let hidden: Vec<&String> = fact
                         .cited
                         .iter()
-                        .filter(|path| !self.graph.files.iter().any(|file| &file.path == *path))
+                        .filter(|path| !shown.contains(&path.as_str()))
                         .collect();
                     if !hidden.is_empty() {
                         heading(ui, "ALSO CITES");
@@ -666,22 +652,43 @@ impl MemoryMap {
             );
             at.y -= 22.0;
         };
-        row("learned fact to check", colors.warning, true, &mut at);
-        row("learned fact", colors.keyword, true, &mut at);
-        for (index, folder) in self.folders.iter().enumerate().take(8).rev() {
-            let node = Node {
-                at: Vec2::ZERO,
-                kind: Kind::File(0),
-                radius: 0.0,
-                folder: index,
-            };
+        row("learned fact to check", fact_color(true), true, &mut at);
+        row("learned fact", fact_color(false), true, &mut at);
+        for (index, folder) in self.folders.iter().enumerate().take(FOLDER_COLORS).rev() {
             let name = if folder.is_empty() {
                 "project root"
             } else {
                 folder
             };
-            row(name, self.color(&node), false, &mut at);
+            row(name, folder_color(index), false, &mut at);
         }
+    }
+}
+
+/// How many folders have a colour of their own; more folders repeat them.
+const FOLDER_COLORS: usize = 8;
+
+fn folder_color(folder: usize) -> Color32 {
+    let colors = theme::colors();
+    let shades: [Color32; FOLDER_COLORS] = [
+        colors.label,
+        colors.good,
+        colors.busy,
+        colors.detail,
+        colors.error,
+        colors.notice,
+        colors.body,
+        colors.muted,
+    ];
+    shades[folder % FOLDER_COLORS]
+}
+
+/// A fact needing checking stands out from the rest.
+fn fact_color(changed: bool) -> Color32 {
+    if changed {
+        theme::colors().warning
+    } else {
+        theme::colors().keyword
     }
 }
 

@@ -136,7 +136,9 @@ What an agent establishes with effort, and the code does not say by itself, can 
 and lines, and is marked for checking when those lines change. `find`, `explain` and `impact` show
 the facts first, so the next agent starts where the last one stopped, in any language. `find` also
 lists the files that earlier tasks about the same words edited and read, learned from the agents'
-sessions without anyone writing anything.
+sessions without anyone writing anything. **SETTINGS → MEMORY → Open memory map** shows it all as a
+network: the files and how they use each other, and the learned facts with the files they cite.
+Search it, and click a file or fact to see what it is linked to.
 
 ### Evidence, not guesses
 
@@ -296,7 +298,8 @@ siecode map --project C:\Projects\MyApp -- "history"
 **CHANGE** at the top, pick a model or agent at the bottom, and send with Enter or the arrow;
 Shift+Enter starts a new line. With Claude Code or Codex a second button beside the agent shows the
 model it uses and lets you choose another; the list comes from the agent itself, and the open
-conversation switches with your next message. Claude Code never credits itself in commits or pull
+conversation switches with your next message. **SETTINGS → CLAUDE CODE** and **CODEX** show how
+much of the account's five-hour and weekly usage limits is used and when each resets. Claude Code never credits itself in commits or pull
 requests that it writes in SIECode. Conversations are on the left; the box at the end of each row
 moves it to **ARCHIVE** below them, which opens like the sections on the right and brings a
 conversation back the same way. File changes and activity are on the right: click a changed file to see its difference over the whole window. **ACTIVITY** shows what
@@ -338,6 +341,12 @@ earlier ones did.
 If something goes wrong, turn on **SETTINGS → DEBUG → Record agent traffic**, repeat it, and
 choose **Save session for analysis**: a zip on the Desktop holds the conversation, the events, the
 recorded traffic and the agent's own session log. It contains your source code and command output.
+
+To improve SIECode itself, turn on **SETTINGS → DEBUG → Debug learning**. Agents then report what
+in SIECode slowed them down in a turn and what would have helped, and SIECode notes waste it
+measures itself, such as repeated or failed calls or searching again after the map answered. Both
+go to `.siecode/debug/siecode-feedback.md` in the project. `SIECODE_DEBUG_LEARNING=1` does the same
+for `siecode ask`.
 
 When an agent asks for permission, you can allow the request once, **always** in this project
 (for example every `cargo test …` command, or all file edits), or **allow all in conversation**.

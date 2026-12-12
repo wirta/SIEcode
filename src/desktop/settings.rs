@@ -337,6 +337,53 @@ impl Settings {
         action
     }
 
+    /// The five-hour and weekly limits of the agent's account, as the agent last reported them.
+    fn limits(&mut self, ui: &mut Ui, client: Client) {
+        // Read again now and then while the page is open, so a turn that ends shows up.
+        if self
+            .limits_read
+            .is_none_or(|read| read.elapsed() > std::time::Duration::from_secs(5))
+        {
+            self.limits = [crate::usage_limits::claude(), crate::usage_limits::codex()];
+            self.limits_read = Some(std::time::Instant::now());
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(5));
+        ui.add_space(18.0);
+        title(ui, "USAGE LIMITS");
+        let Some(limits) = &self.limits[client as usize] else {
+            notice(
+                ui,
+                match client {
+                    Client::Claude => {
+                        "Claude Code reports its limits with every turn. They show here after its first turn in SIECode."
+                    }
+                    Client::Codex => {
+                        "Codex writes its limits into its sessions. They show here after its first turn."
+                    }
+                },
+            );
+            return;
+        };
+        let now = crate::usage_limits::now();
+        for (name, window) in [("5 HOURS", &limits.five_hours), ("WEEK", &limits.week)] {
+            let Some(window) = window else {
+                continue;
+            };
+            limit_bar(ui, name, window, now);
+        }
+        let seen = crate::usage_limits::local_time(limits.seen_at);
+        let about = match client {
+            Client::Claude => format!(
+                "As Claude Code reported at {seen}. It updates with every Claude Code turn in SIECode; use elsewhere counts but shows after the next turn here."
+            ),
+            Client::Codex => format!(
+                "As Codex wrote at {seen}, in its newest session on this computer, also from outside SIECode."
+            ),
+        };
+        notice(ui, &about);
+    }
+
     fn debug(&mut self, ui: &mut Ui, available: &Available) -> Option<Action> {
         title(ui, "DEBUG");
         // A problem report names the version, so it can be matched to its source.
@@ -610,51 +657,6 @@ fn save(ui: &mut Ui, available: &Available) -> Option<Action> {
         .then_some(Action::Save)
 }
 
-impl Settings {
-    /// The five-hour and weekly limits of the agent's account, as the agent last reported them.
-    fn limits(&mut self, ui: &mut Ui, client: Client) {
-        // Read again now and then while the page is open, so a turn that ends shows up.
-        if self
-            .limits_read
-            .is_none_or(|read| read.elapsed() > std::time::Duration::from_secs(5))
-        {
-            self.limits = [crate::usage_limits::claude(), crate::usage_limits::codex()];
-            self.limits_read = Some(std::time::Instant::now());
-        }
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs(5));
-        ui.add_space(18.0);
-        title(ui, "USAGE LIMITS");
-        let Some(limits) = &self.limits[client as usize] else {
-            notice(
-                ui,
-                &match client {
-                    Client::Claude => "Claude Code reports its limits with every turn. They show here after its first turn in SIECode.".to_owned(),
-                    Client::Codex => "Codex writes its limits into its sessions. They show here after its first turn.".to_owned(),
-                },
-            );
-            return;
-        };
-        let now = crate::usage_limits::now();
-        for (name, window) in [("5 HOURS", &limits.five_hours), ("WEEK", &limits.week)] {
-            let Some(window) = window else {
-                continue;
-            };
-            limit_bar(ui, name, window, now);
-        }
-        let seen = crate::usage_limits::local_time(limits.seen_at);
-        let about = match client {
-            Client::Claude => format!(
-                "As Claude Code reported at {seen}. It updates with every Claude Code turn in SIECode; use elsewhere counts but shows after the next turn here."
-            ),
-            Client::Codex => format!(
-                "As Codex wrote at {seen}, in its newest session on this computer, also from outside SIECode."
-            ),
-        };
-        notice(ui, &about);
-    }
-}
-
 /// One limit window as a bar: how much is used and when it starts again.
 fn limit_bar(ui: &mut Ui, name: &str, window: &crate::usage_limits::Window, now: i64) {
     let colors = theme::colors();
@@ -666,7 +668,7 @@ fn limit_bar(ui: &mut Ui, name: &str, window: &crate::usage_limits::Window, now:
     };
     let when = crate::usage_limits::local_time(window.resets_at);
     let text = if reset {
-        format!("reset at {when}, unused since then")
+        format!("reset at {when}; no use reported since")
     } else {
         format!("{used:.0}% used · resets {when}")
     };

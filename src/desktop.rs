@@ -1230,7 +1230,7 @@ impl Workspace {
         let Some(project) = self.project.clone() else {
             return;
         };
-        let calls: Vec<crate::friction::Call<'_>> = self
+        let calls: Vec<crate::friction::Call> = self
             .chat
             .messages
             .get(first..)
@@ -1243,19 +1243,16 @@ impl Workspace {
                     result,
                     ..
                 } => Some(crate::friction::Call {
-                    name,
-                    arguments,
-                    result,
+                    name: name.clone(),
+                    arguments: arguments.clone(),
+                    result: result.clone(),
                 }),
                 _ => None,
             })
             .collect();
         let context = self.chat.context.as_ref().map(|context| context.tokens);
-        let Some(signals) = crate::friction::measure(&calls, context) else {
-            return;
-        };
         let agent = self.chat.provider.key();
-        if let Err(error) = memory::record_measured(&project, agent, &signals) {
+        if let Err(error) = crate::friction::record(&project, agent, &calls, context) {
             self.note("!", format!("Debug learning: {error}"), Level::Warning);
         }
     }

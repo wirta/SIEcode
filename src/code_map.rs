@@ -341,7 +341,6 @@ pub fn direct_users(project: &Path, name: &str, cancel: &AtomicBool) -> Option<V
     }))
 }
 
-/// The command line's form: the operation followed by its targets.
 /// The most files the memory map shows; a larger project shows its largest files.
 const MAX_GRAPH: usize = 400;
 
@@ -442,6 +441,7 @@ pub fn graph(project: &Path, cancel: &AtomicBool) -> Result<Graph, String> {
     })
 }
 
+/// The command line's form: the operation followed by its targets.
 pub fn command(project: &Path, text: &str) -> Result<String, String> {
     let mut words = text.split_whitespace();
     let operation = words.next().unwrap_or("overview");

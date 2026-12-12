@@ -5,18 +5,33 @@
 //! friction it notices; these signals catch the waste it does not, such as reading the history
 //! one message at a time, or searching again for what the map was just asked.
 
+use std::path::Path;
+
 /// One tool call of a turn, as the conversation shows it.
-pub struct Call<'a> {
-    pub name: &'a str,
-    pub arguments: &'a str,
-    pub result: &'a str,
+pub struct Call {
+    pub name: String,
+    pub arguments: String,
+    pub result: String,
 }
 
 /// History reads in a row that count as reading it one message at a time.
 const CHAIN: usize = 3;
 
+/// Keep the turn's signals next to the agents' own reports. A turn without waste keeps nothing.
+pub fn record(
+    project: &Path,
+    agent: &str,
+    calls: &[Call],
+    context: Option<usize>,
+) -> Result<(), String> {
+    match measure(calls, context) {
+        Some(signals) => crate::memory::record_measured(project, agent, &signals),
+        None => Ok(()),
+    }
+}
+
 /// The turn's signals in a few lines, or None when none of them shows waste.
-pub fn measure(calls: &[Call<'_>], context: Option<usize>) -> Option<String> {
+fn measure(calls: &[Call], context: Option<usize>) -> Option<String> {
     let mut lines = Vec::new();
     // The same call made again with the same input.
     let mut seen: Vec<(&str, &str, usize)> = Vec::new();
@@ -26,7 +41,7 @@ pub fn measure(calls: &[Call<'_>], context: Option<usize>) -> Option<String> {
             .find(|(name, arguments, _)| *name == call.name && *arguments == call.arguments)
         {
             Some(entry) => entry.2 += 1,
-            None => seen.push((call.name, call.arguments, 1)),
+            None => seen.push((&call.name, &call.arguments, 1)),
         }
     }
     for (name, arguments, times) in seen.iter().filter(|(_, _, times)| *times > 1).take(3) {
@@ -35,14 +50,14 @@ pub fn measure(calls: &[Call<'_>], context: Option<usize>) -> Option<String> {
             short(arguments, 100)
         ));
     }
-    let failed: Vec<&Call<'_>> = calls.iter().filter(|call| failed(call.result)).collect();
+    let failed: Vec<&Call> = calls.iter().filter(|call| failed(&call.result)).collect();
     if let Some(first) = failed.first() {
         lines.push(format!(
             "failed {} calls; first: {} {}: {}",
             failed.len(),
             first.name,
-            short(first.arguments, 80),
-            short(first.result, 160)
+            short(&first.arguments, 80),
+            short(&first.result, 160)
         ));
     }
     let mut chain = 0;
@@ -105,7 +120,7 @@ fn failed(result: &str) -> bool {
 }
 
 /// The map's operation of a call to it, if it is one.
-fn map_operation(call: &Call<'_>) -> Option<String> {
+fn map_operation(call: &Call) -> Option<String> {
     if !is_map(call) {
         return None;
     }
@@ -114,24 +129,24 @@ fn map_operation(call: &Call<'_>) -> Option<String> {
 
 /// One field of a map call's input: Claude Code and SIECode's agent give the input itself,
 /// Codex the whole call with the input under arguments.
-fn field(call: &Call<'_>, key: &str) -> Option<String> {
-    let value = serde_json::from_str::<serde_json::Value>(call.arguments).ok()?;
+fn field(call: &Call, key: &str) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(&call.arguments).ok()?;
     [&value[key], &value["arguments"][key]]
         .into_iter()
         .find_map(|field| field.as_str().map(str::to_owned))
 }
 
-fn is_map(call: &Call<'_>) -> bool {
+fn is_map(call: &Call) -> bool {
     call.name == "map" || call.name.ends_with("__map") || call.name.contains("siecode")
 }
 
-fn reads_history(call: &Call<'_>) -> bool {
+fn reads_history(call: &Call) -> bool {
     call.name == "history_get" || map_operation(call).as_deref() == Some("message")
 }
 
 /// Words a find was asked for that a later text search looked for again: the map's answer did
 /// not give what the agent needed.
-fn searched_after_find(calls: &[Call<'_>]) -> Vec<String> {
+fn searched_after_find(calls: &[Call]) -> Vec<String> {
     let mut asked: Vec<String> = Vec::new();
     let mut again: Vec<String> = Vec::new();
     for call in calls {
@@ -156,7 +171,7 @@ fn searched_after_find(calls: &[Call<'_>]) -> Vec<String> {
 }
 
 /// Whether a call searches the text: a search tool, or a command that runs a search program.
-fn searches(call: &Call<'_>) -> bool {
+fn searches(call: &Call) -> bool {
     let name = call.name.to_lowercase();
     if name.contains("grep") || name.contains("search") || name == "glob" {
         return !name.starts_with("history");
@@ -179,11 +194,11 @@ fn short(text: &str, max: usize) -> String {
 mod tests {
     use super::*;
 
-    fn call<'a>(name: &'a str, arguments: &'a str, result: &'a str) -> Call<'a> {
+    fn call(name: &str, arguments: &str, result: &str) -> Call {
         Call {
-            name,
-            arguments,
-            result,
+            name: name.into(),
+            arguments: arguments.into(),
+            result: result.into(),
         }
     }
 

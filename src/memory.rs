@@ -420,7 +420,6 @@ fn listed_threads(project: &Path) -> Result<Vec<DesktopSession>, String> {
     Ok(threads)
 }
 
-#[cfg(windows)]
 /// Where agents' reports about SIECode itself are kept, in the project, for the user to read.
 pub const FEEDBACK: &str = ".siecode/debug/siecode-feedback.md";
 
@@ -467,6 +466,7 @@ fn append_feedback(project: &Path, heading: &str, text: &str) -> Result<(), Stri
         .map_err(|error| format!("Cannot keep the feedback: {error}"))
 }
 
+#[cfg(windows)]
 pub fn record_agent_turn(
     project: &Path,
     provider: &str,

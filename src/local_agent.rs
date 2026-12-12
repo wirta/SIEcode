@@ -210,10 +210,8 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
     };
     #[cfg(not(windows))]
     let server: Option<()> = None;
-    // The command line has no approval dialog: only what a rule saved for the project allows
-    // runs, and every other request is declined.
     // With debug learning on, the turn's calls are measured as the window measures them.
-    let calls = std::cell::RefCell::new(Vec::<(String, String, String)>::new());
+    let calls = std::cell::RefCell::new(Vec::<crate::friction::Call>::new());
     let context = std::cell::Cell::new(None);
     let answer = run(
         project,
@@ -242,13 +240,15 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
                         reference
                     };
                     eprintln!("{name} {shown}");
-                    calls
-                        .borrow_mut()
-                        .push((name.into(), arguments, String::new()));
+                    calls.borrow_mut().push(crate::friction::Call {
+                        name: name.into(),
+                        arguments,
+                        result: String::new(),
+                    });
                 }
                 Progress::Result(text) => {
                     if let Some(call) = calls.borrow_mut().last_mut() {
-                        call.2 = text.into();
+                        call.result = text.into();
                     }
                 }
                 Progress::Activity(text) | Progress::Failed(text) => eprintln!("{text}"),
@@ -262,6 +262,8 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
                 }
                 _ => {}
             },
+            // The command line has no approval dialog: only what a rule saved for the project
+            // allows runs, and every other request is declined.
             approval: &|request| {
                 if crate::permissions::allowed(project, &request.kind) {
                     Permission::Once
@@ -272,18 +274,7 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
         },
     );
     if settings.debug_learning {
-        let calls = calls.into_inner();
-        let calls: Vec<crate::friction::Call<'_>> = calls
-            .iter()
-            .map(|(name, arguments, result)| crate::friction::Call {
-                name,
-                arguments,
-                result,
-            })
-            .collect();
-        if let Some(signals) = crate::friction::measure(&calls, context.get()) {
-            crate::memory::record_measured(project, "local agent", &signals)?;
-        }
+        crate::friction::record(project, "local agent", &calls.into_inner(), context.get())?;
     }
     answer
 }

@@ -167,13 +167,15 @@ fn claude_file() -> Option<PathBuf> {
     }
 }
 
+/// The time now, in seconds since 1970, to compare with when a window resets.
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_secs() as i64)
 }
 
-/// Seconds since 1970 from an ISO 8601 time such as 2026-12-12T19:38:03.857Z.
+/// Seconds since 1970 from an ISO 8601 time such as 2026-12-12T19:38:03.857Z. SQLite, which
+/// SIECode already has, converts times and knows the local time zone, so no time library is needed.
 fn unix_time(text: &str) -> Option<i64> {
     rusqlite::Connection::open_in_memory()
         .ok()?

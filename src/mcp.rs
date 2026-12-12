@@ -34,12 +34,14 @@ gets it from find or explain instead of finding it again.";
 /// The instructions with what the map can read in this project.
 pub fn instructions(project: &Path) -> String {
     let mut text = INSTRUCTIONS.to_owned();
-    match code_map::coverage(project) {
-        coverage if coverage.is_empty() => {}
-        coverage => text = format!("{text} {coverage}"),
+    let coverage = code_map::coverage(project);
+    if !coverage.is_empty() {
+        text.push(' ');
+        text.push_str(&coverage);
     }
     if crate::model_settings::ModelSettings::debug_learning() {
-        text = format!("{text} {DEBUG_LEARNING}");
+        text.push(' ');
+        text.push_str(DEBUG_LEARNING);
     }
     text
 }
