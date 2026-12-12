@@ -213,21 +213,7 @@ fn open(project: &Path) -> Result<Connection, String> {
     let mut db = memory::database(project)?;
     db.busy_timeout(std::time::Duration::from_secs(10))
         .map_err(error)?;
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS history_sources(
-            source TEXT PRIMARY KEY, read INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS history_entries(
-            id INTEGER PRIMARY KEY, source TEXT NOT NULL, agent TEXT NOT NULL,
-            session TEXT NOT NULL, time TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS history_session_idx ON history_entries(session, id);
-        CREATE INDEX IF NOT EXISTS history_source_idx ON history_entries(source);
-        CREATE VIRTUAL TABLE IF NOT EXISTS history_text
-            USING fts5(text, content='history_entries', content_rowid='id');
-        CREATE TRIGGER IF NOT EXISTS history_entries_ad AFTER DELETE ON history_entries BEGIN
-            INSERT INTO history_text(history_text, rowid, text) VALUES('delete', old.id, old.text);
-        END;",
-    )
-    .map_err(error)?;
+    schema(&db)?;
     let tx = db.transaction().map_err(error)?;
     for folder in transcript_folders(project) {
         let Ok(entries) = std::fs::read_dir(&folder) else {
@@ -246,6 +232,203 @@ fn open(project: &Path) -> Result<Connection, String> {
     read_own_archive(&tx)?;
     tx.commit().map_err(error)?;
     Ok(db)
+}
+
+/// The history's tables, which hold only what the session files say.
+fn schema(db: &Connection) -> Result<(), String> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS history_sources(
+            source TEXT PRIMARY KEY, read INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS history_entries(
+            id INTEGER PRIMARY KEY, source TEXT NOT NULL, agent TEXT NOT NULL,
+            session TEXT NOT NULL, time TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS history_session_idx ON history_entries(session, id);
+        CREATE INDEX IF NOT EXISTS history_source_idx ON history_entries(source);
+        CREATE VIRTUAL TABLE IF NOT EXISTS history_text
+            USING fts5(text, content='history_entries', content_rowid='id');
+        CREATE TRIGGER IF NOT EXISTS history_entries_ad AFTER DELETE ON history_entries BEGIN
+            INSERT INTO history_text(history_text, rowid, text) VALUES('delete', old.id, old.text);
+        END;",
+    )
+    .map_err(error)?;
+    Ok(())
+}
+
+/// Earlier tasks that matched these words in the work.
+const MAX_TASKS: usize = 12;
+/// Tool calls read after one task's request.
+const MAX_CALLS: usize = 400;
+/// Files named in one answer.
+const MAX_PLACES: usize = 8;
+
+/// Where earlier tasks about these words worked: the project files the agents' tool calls read
+/// and edited after a request that matches them. This is learned from use, so it covers every
+/// kind of file and grows with every session. Empty when no task matches or none named a file.
+pub fn worked_in(project: &Path, words: &str) -> Result<String, String> {
+    let db = open(project)?;
+    places(&db, project, words)
+}
+
+fn places(db: &Connection, project: &Path, words: &str) -> Result<String, String> {
+    let Ok(query) = project_search::match_any(words) else {
+        return Ok(String::new());
+    };
+    // A task is a request and the work that followed it until the next request. It is found by
+    // what was said in it, the agent's words included: "yes, start that" says nothing by itself.
+    // Agents also record their own notes as user messages; those start with a tag.
+    let tasks: Vec<(i64, String)> = db
+        .prepare(
+            "SELECT task, session FROM (
+                SELECT e.session AS session, -bm25(history_text) AS score,
+                    (SELECT MAX(u.id) FROM history_entries u
+                     WHERE u.session = e.session AND u.id <= e.id AND u.role = 'user'
+                     AND substr(ltrim(u.text), 1, 1) <> '<') AS task
+                FROM history_text t JOIN history_entries e ON e.id = t.rowid
+                WHERE history_text MATCH ?1 AND e.role IN ('user', 'assistant')
+                ORDER BY bm25(history_text) LIMIT 300)
+             WHERE task IS NOT NULL GROUP BY task ORDER BY SUM(score) DESC LIMIT ?2",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![query, MAX_TASKS], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect()
+        })
+        .map_err(error)?;
+    if tasks.is_empty() {
+        return Ok(String::new());
+    }
+    // Only files that are still the project's source count.
+    let known: std::collections::HashSet<String> = db
+        .prepare("SELECT path FROM source_files")
+        .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+        .unwrap_or_default();
+    let root = project.to_string_lossy().replace('\\', "/").to_lowercase();
+    // Per file: the tasks that edited it, the tasks that only read it, and its weight. A task
+    // that touched few files says more about each of them than one that touched many.
+    let mut found: std::collections::HashMap<String, (usize, usize, f64)> = Default::default();
+    let mut working = 0;
+    for (id, session) in &tasks {
+        let calls: Vec<String> = db
+            .prepare(
+                "SELECT text FROM history_entries WHERE session = ?1 AND id > ?2 AND role = 'call'
+                 AND id < COALESCE((SELECT MIN(id) FROM history_entries
+                                    WHERE session = ?1 AND id > ?2 AND role = 'user'), 9e18)
+                 ORDER BY id LIMIT ?3",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_map(params![session, id, MAX_CALLS], |row| row.get(0))?
+                    .collect()
+            })
+            .map_err(error)?;
+        let mut task: std::collections::HashMap<String, bool> = Default::default();
+        for call in &calls {
+            let edit = edits(call);
+            for path in named_files(call, &root, &known) {
+                *task.entry(path).or_default() |= edit;
+            }
+        }
+        working += usize::from(!task.is_empty());
+        let share = 1.0 / task.len().max(1) as f64;
+        for (path, edited) in task {
+            let counts = found.entry(path).or_default();
+            if edited {
+                counts.0 += 1;
+                counts.2 += 3.0 * share;
+            } else {
+                counts.1 += 1;
+                counts.2 += share;
+            }
+        }
+    }
+    if found.is_empty() {
+        return Ok(String::new());
+    }
+    // A file named after what is asked about is likely the place itself.
+    let asked: Vec<String> = words
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.len() >= 3)
+        .map(str::to_lowercase)
+        .collect();
+    for (path, (_, _, weight)) in &mut found {
+        let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+        if asked.iter().any(|word| name.contains(word.as_str())) {
+            *weight += 1.0;
+        }
+    }
+    let mut ranked: Vec<_> = found.into_iter().collect();
+    ranked.sort_by(|(a, (_, _, aw)), (b, (_, _, bw))| bw.total_cmp(aw).then_with(|| a.cmp(b)));
+    let mut text = format!("Earlier tasks about this worked in ({working} tasks):\n");
+    for (path, (edited, read, _)) in ranked.iter().take(MAX_PLACES) {
+        let what = match (edited, read) {
+            (0, read) => format!("read in {read}"),
+            (edited, 0) => format!("edited in {edited}"),
+            (edited, read) => format!("edited in {edited}, read in {read}"),
+        };
+        let _ = writeln!(text, "  {path}  {what}");
+    }
+    Ok(text)
+}
+
+/// Whether a recorded tool call changes files: Claude Code's editing tools, or a patch.
+fn edits(call: &str) -> bool {
+    let name = call.split_whitespace().next().unwrap_or_default();
+    matches!(
+        name,
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch"
+    ) || call.contains("*** Update File:")
+        || call.contains("*** Add File:")
+}
+
+/// The project files a recorded tool call names, relative to the project.
+fn named_files(call: &str, root: &str, known: &std::collections::HashSet<String>) -> Vec<String> {
+    let text = call.replace("\\\\", "/").replace('\\', "/");
+    let mut files = Vec::new();
+    let separators = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\''
+                    | '`'
+                    | ','
+                    | ';'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '='
+                    | '<'
+                    | '>'
+                    | '|'
+            )
+    };
+    for word in text.split(separators) {
+        let word = word.trim_end_matches(['.', ':']);
+        // `file:12` and `file:12:3` name the file.
+        let word = word.split(':').fold(String::new(), |path, part| {
+            if !path.is_empty() && part.chars().all(|c| c.is_ascii_digit()) {
+                path
+            } else if path.is_empty() {
+                part.to_owned()
+            } else {
+                format!("{path}:{part}")
+            }
+        });
+        let lower = word.to_lowercase();
+        let relative = match lower.strip_prefix(root) {
+            Some(rest) => &word[word.len() - rest.len()..],
+            None => word.as_str(),
+        };
+        let relative = relative.trim_start_matches('/').trim_start_matches("./");
+        if known.contains(relative) && !files.iter().any(|file| file == relative) {
+            files.push(relative.to_owned());
+        }
+    }
+    files
 }
 
 /// Where Claude Code keeps this project's sessions: its folder is the project path with every
@@ -725,6 +908,98 @@ mod tests {
     fn folders_follow_claude_code_naming() {
         assert_eq!(folder_name(r"C:\Projects\SIEcode"), "C--Projects-SIEcode");
         assert_eq!(folder_name("/home/me/my_app.v2/"), "-home-me-my-app-v2");
+    }
+
+    #[test]
+    fn earlier_tasks_show_where_their_work_was_done() {
+        let project = tempfile::tempdir().unwrap();
+        let db = memory::database(project.path()).unwrap();
+        db.execute_batch(
+            "CREATE TABLE source_files(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE,
+                size INTEGER NOT NULL, modified INTEGER NOT NULL);
+             INSERT INTO source_files(path, size, modified) VALUES
+                ('wp-content/plugins/site/articles.php', 1, 1),
+                ('wp-content/plugins/site/site.css', 1, 1),
+                ('wp-content/plugins/site/vaula-site.php', 1, 1);",
+        )
+        .unwrap();
+        schema(&db).unwrap();
+        let mut db = db;
+        let root = project.path().display().to_string();
+        let tx = db.transaction().unwrap();
+        let say = |session: &str, role: &str, text: String| {
+            insert(
+                &tx,
+                "test",
+                "claude",
+                session,
+                "2026-12-12 10:00",
+                role,
+                &text,
+            )
+            .unwrap();
+        };
+        say(
+            "a",
+            "user",
+            "Translate the article listing into Swedish".into(),
+        );
+        say(
+            "a",
+            "call",
+            format!(
+                r#"Read {{"file_path":"{}"}}"#,
+                format!("{root}\\wp-content\\plugins\\site\\articles.php").replace('\\', "\\\\")
+            ),
+        );
+        say(
+            "a",
+            "call",
+            r#"Edit {"file_path":"wp-content/plugins/site/articles.php","old_string":"a"}"#.into(),
+        );
+        say("a", "call", r#"Bash {"command":"grep -n lang wp-content/plugins/site/vaula-site.php:12 missing.php"}"#.into());
+        say("a", "user", "Now make the hero red".into());
+        say(
+            "a",
+            "call",
+            r#"Edit {"file_path":"wp-content/plugins/site/site.css"}"#.into(),
+        );
+        say(
+            "b",
+            "user",
+            "<command-name>/compact</command-name> article".into(),
+        );
+        say(
+            "b",
+            "call",
+            r#"Read {"file_path":"wp-content/plugins/site/site.css"}"#.into(),
+        );
+        say("d", "user", "Yes, start that".into());
+        say(
+            "d",
+            "assistant",
+            "Starting the Swedish translation of the article page.".into(),
+        );
+        say(
+            "d",
+            "call",
+            r#"Edit {"file_path":"wp-content/plugins/site/vaula-site.php"}"#.into(),
+        );
+        say(
+            "c",
+            "user",
+            "Why does the Swedish article page lose its category?".into(),
+        );
+        say("c", "call", "shell {\"command\":[\"bash\",\"-lc\",\"sed -n 1,80p wp-content/plugins/site/articles.php\"]}".into());
+        tx.commit().unwrap();
+        let found = places(&db, project.path(), "swedish article").unwrap();
+        assert_eq!(
+            found,
+            "Earlier tasks about this worked in (3 tasks):\n  \
+             wp-content/plugins/site/articles.php  edited in 1, read in 1\n  \
+             wp-content/plugins/site/vaula-site.php  edited in 1, read in 1\n"
+        );
+        assert_eq!(places(&db, project.path(), "unrelated words").unwrap(), "");
     }
 
     #[test]
