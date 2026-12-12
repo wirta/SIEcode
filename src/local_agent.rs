@@ -179,6 +179,18 @@ fn map_offered() -> bool {
 
 /// Without a task, the question continues the project's default conversation. A task name that
 /// does not exist yet starts a new one.
+/// How often one task may write a tool call as text before such a reply counts as its answer.
+const MAX_BROKEN_CALLS: usize = 3;
+const BROKEN_CALL: &str = "Your last reply wrote a tool call as text, so it was not run. Make the \
+    call again as a tool call, or answer in plain text if the work is done.";
+
+/// Whether a reply is a tool call written as text, in the markup local models use for calls.
+fn written_call(text: &str) -> bool {
+    ["<tool_call>", "</tool_call>", "<function=", "<parameter="]
+        .iter()
+        .any(|mark| text.contains(mark))
+}
+
 pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
     #[cfg(windows)]
     let settings = crate::model_settings::ModelSettings::load()?.with_environment()?;
@@ -350,6 +362,8 @@ fn work(
         limit => limit as usize,
     };
     let mut repeats = Repeats::default();
+    // Replies that wrote a tool call as text, sent back to the model instead of ending the task.
+    let mut broken_calls = 0;
     for step in 1..=limit {
         local_model::check_cancelled(run)?;
         let instructions = std::mem::take(&mut *run.steering.lock().expect("steering lock"));
@@ -384,6 +398,20 @@ fn work(
                 "The model reached its output limit. Incomplete tool calls were not executed."
                     .into(),
             );
+        }
+        if reply.calls.is_empty() && broken_calls < MAX_BROKEN_CALLS && written_call(&reply.text) {
+            // A local model sometimes writes its tool call as text in a form the server does not
+            // read. Ending the task there would lose it, so the model is asked to call again.
+            broken_calls += 1;
+            (run.report)(Progress::Activity(BROKEN_CALL));
+            journal.append(
+                "exchange",
+                vec![
+                    json!({"role":"assistant", "content":reply.text}),
+                    json!({"role":"user", "content":format!("[SIECode: {BROKEN_CALL}]")}),
+                ],
+            )?;
+            continue;
         }
         if reply.calls.is_empty() {
             journal.append(
@@ -1190,6 +1218,17 @@ mod tests {
     use std::io::{BufRead, BufReader, Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_tool_call_written_as_text_is_recognized() {
+        assert!(written_call(
+            "<mcp__siecode__map>\n<parameter=operation>\nhistory\n</parameter>\n</tool_call>"
+        ));
+        assert!(written_call("<tool_call>\n<function=read>"));
+        assert!(!written_call(
+            "The parameter list is fine; the function returns early."
+        ));
+    }
 
     #[test]
     fn repeated_calls_are_warned_and_a_failing_loop_stops() {

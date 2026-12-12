@@ -36,8 +36,10 @@ def instructions():
     return re.sub(r"\\\n\s*", "", text)
 
 
-def run(folder, model, prompt, *, with_map, write, instruct=True, keep=False, resume=None, timeout=1800):
-    """Codex's JSON events for one request, and the seconds it took."""
+def run(folder, model, prompt, *, with_map, write, instruct=True, keep=False, resume=None, timeout=1800,
+        stop_after=None, siecode=SIECODE):
+    """Codex's JSON events for one request, and the seconds it took. With stop_after, Codex is
+    stopped after that many tool steps, as a usage limit stops it in the middle of work."""
     command = ["codex", "exec"] + (["resume", resume] if resume else [])
     command += ["--json", "--skip-git-repo-check", "-m", model,
                 "-c", f'sandbox_mode="{"workspace-write" if write else "read-only"}"',
@@ -46,15 +48,40 @@ def run(folder, model, prompt, *, with_map, write, instruct=True, keep=False, re
         command.append("--ephemeral")
     if with_map:
         # As SIECode attaches the map when it starts Codex (Agent::attach_map).
-        command += ["-c", f"mcp_servers.siecode.command='{SIECODE}'",
+        command += ["-c", f"mcp_servers.siecode.command='{siecode}'",
                     "-c", f"mcp_servers.siecode.args=['mcp', '--project', '{folder}']"]
         if instruct:
             command += ["-c", f"developer_instructions={json.dumps(instructions())}"]
     command.append(prompt)
     start = time.time()
+    if stop_after:
+        return stopped(command, folder, stop_after, timeout), time.time() - start
     result = subprocess.run(command, cwd=folder, capture_output=True, text=True, encoding="utf8",
                             stdin=subprocess.DEVNULL, timeout=timeout)
     return result.stdout or result.stderr, time.time() - start
+
+
+TOOL_ITEMS = ("command_execution", "mcp_tool_call", "file_change", "web_search")
+
+
+def stopped(command, folder, steps, timeout):
+    """Codex's events until it has taken this many tool steps, then Codex is ended at once."""
+    process = subprocess.Popen(command, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               stdin=subprocess.DEVNULL, text=True, encoding="utf8")
+    lines, taken, start = [], 0, time.time()
+    for line in process.stdout:
+        lines.append(line)
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") == "item.completed" and event["item"].get("type") in TOOL_ITEMS:
+            taken += 1
+        if taken >= steps or time.time() - start > timeout:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+            break
+    process.wait()
+    return "".join(lines)
 
 
 def events(text):
@@ -70,7 +97,7 @@ def events(text):
 def usage(text, seconds):
     """The same figures as the Claude Code reports, from Codex's events."""
     items = [e["item"] for e in events(text) if e.get("type") == "item.completed"]
-    tools = [i for i in items if i["type"] in ("command_execution", "mcp_tool_call", "file_change", "web_search")]
+    tools = [i for i in items if i["type"] in TOOL_ITEMS]
     tokens = [e["usage"] for e in events(text) if e.get("type") == "turn.completed"]
     output = [json.dumps(i.get("result")) if i["type"] == "mcp_tool_call" else i.get("aggregated_output", "")
               for i in tools]

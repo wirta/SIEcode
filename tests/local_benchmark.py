@@ -71,10 +71,11 @@ def start_model():
     return process
 
 
-def ask(folder, prompt, condition, task=None):
-    """One request in the named task; a new name starts a new conversation."""
+def ask(folder, prompt, condition, task=None, siecode=SIECODE, stop_after=None, seconds=None):
+    """One request in the named task; a new name starts a new conversation. With stop_after,
+    the agent is stopped after that many tool calls, as a usage limit stops it."""
     task = task or f"bench:{time.time_ns()}"
-    command = [str(SIECODE), "ask", "--project", str(folder), "--resume", task]
+    command = [str(siecode), "ask", "--project", str(folder), "--resume", task]
     env = dict(os.environ)
     env.pop("SIECODE_NO_MAP", None)
     if condition == "plain":
@@ -99,8 +100,10 @@ def ask(folder, prompt, condition, task=None):
             seen["calls"] += 1
         if seen["calls"] > LIMITS["calls"]:
             stopped = f"more than {LIMITS['calls']} tool calls"
-        if time.time() - start > LIMITS["seconds"]:
-            stopped = f"more than {LIMITS['seconds']} s"
+        if stop_after and seen["calls"] >= stop_after:
+            stopped = f"stopped after {stop_after} tool calls"
+        if time.time() - start > (seconds or LIMITS["seconds"]):
+            stopped = f"more than {seconds or LIMITS['seconds']} s"
         if stopped:
             process.kill()
             break

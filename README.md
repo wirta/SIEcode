@@ -105,8 +105,10 @@ answers the questions they actually have:
 
 Before every answer SIECode rereads the files whose size or modification time changed, no matter
 which program changed them. There is no index to rebuild and no stale answer. It covers Rust, C#,
-JavaScript, TypeScript and Python, with its own parser: no compiler, language server or
-third-party parsing library.
+JavaScript, TypeScript, Python and PHP, with its own parser: no compiler, language server or
+third-party parsing library. WordPress hooks are followed from where they run to their callbacks.
+Files that `.gitignore` leaves out are left out, and agents are told which files the map does not
+read, so they know when to search instead.
 
 ### Memory that survives compaction and new sessions
 
@@ -122,7 +124,19 @@ error, the decision and its reason, what was already tried. SIECode keeps them f
 SIECode reads Claude Code's and Codex's own session files without changing them, and its local
 agent's archive, into one search index. A session started in one agent can be continued in another. That covers sessions started inside or outside SIECode, and the
 asking session's own beginning after it was compacted. A new session can therefore pick up
-unfinished work instead of starting over, so you can start one before quality drops.
+unfinished work instead of starting over, so you can start one before quality drops. When a long
+job was stopped halfway, as a usage limit stops it, a fresh session with SIECode finished all of
+it with Claude Code and with Codex, while one without SIECode lost most of it
+([measurements](docs/performance.md#a-long-job-stopped-by-a-usage-limit)).
+
+### Knowledge that grows with use
+
+What an agent establishes with effort, and the code does not say by itself, can be kept with
+`learn`: where data lives, how a feature flows, a convention, a pitfall. Each fact cites its file
+and lines, and is marked for checking when those lines change. `find`, `explain` and `impact` show
+the facts first, so the next agent starts where the last one stopped, in any language. `find` also
+lists the files that earlier tasks about the same words edited and read, learned from the agents'
+sessions without anyone writing anything.
 
 ### Evidence, not guesses
 

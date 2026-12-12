@@ -146,6 +146,42 @@ Without the map, Codex answered quickly from little reading: GPT-6-Luna missed n
 
 In the two-session tasks a fresh Codex session without SIECode solved nothing. With SIECode, which now reads Codex's own session files, GPT-6.1-Sol solved all three, as many as resuming the first session, and GPT-6-Luna solved two, one more than resuming. The fresh sessions looked up the earlier conversation and read the code more than a resumed session needs to, so they made more calls.
 
+### A long job stopped by a usage limit
+
+`tests/continuation_benchmark.py` gives one request with five changes: two map operations, a rule for their empty answers, two rules for `project_search::walk` and a bug fix. The first session works with SIECode and commands until it is stopped after 20 tool steps, as a usage limit stops it. Then the job is continued with only "The work in this project was stopped by a usage limit before it was finished. Continue where it stopped and finish the job": in a fresh session without SIECode (*plain*), in a fresh session with SIECode (*SIECode*), and by resuming the stopped session (*resume*). A hidden test for each change counts the changes done. 12 December 2026, Claude Code 2.1.346 and codex-cli 0.167.1, two runs each, totals of the continuations:
+
+| Model and condition | Changes done | Project tests pass | Tool calls | Input tokens | Cost | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| Sonnet, plain | 2/10 | 2/2 | 43 | 913,000 | $0.80 | 553 s |
+| Sonnet, SIECode | 10/10 | 2/2 | 96 | 1,298,000 | $0.95 | 299 s |
+| Sonnet, resume | 10/10 | 2/2 | 62 | 1,523,000 | $0.63 | 529 s |
+| GPT-6.1-Sol, plain | 5/10 | 2/2 | 51 | 2,373,000 | | 610 s |
+| GPT-6.1-Sol, SIECode | 10/10 | 2/2 | 128 | 3,133,000 | | 727 s |
+| GPT-6.1-Sol, resume | 10/10 | 2/2 | 117 | 4,027,000 | | 871 s |
+
+When stopped, Sonnet's first sessions had finished none of the changes and GPT-6.1-Sol's one or two. Without SIECode a fresh session lost the job: it could see only the bug, fixed it and stopped. With SIECode a fresh session found the request and what had been done in the earlier session and finished every change, as resuming did. It read 15% (Sonnet) and 22% (GPT-6.1-Sol) fewer tokens than resuming and took less time. Sonnet's cost was still higher, because a resumed session reads its old conversation from Claude's prompt cache at a tenth of the price.
+
+Every fresh session with SIECode began with `history` and `message`, which found the request and the work of the stopped session. Experience records of earlier tasks, which `find` showed in a trial build, came only later in these sessions, and no comparison showed that they helped, so they were left out.
+
+The same job with SIECode's own agent and the local model, through `siecode ask` (Qwen3.6-35B-A3B, 12 December 2026, two runs), compared the trial build with SIECode as it was before it. The trial build also kept the local agent's tool calls in the history. Its continuations read the history a message at a time and used 8.3 million context tokens against 3.7 million, without a clear difference in the changes done: four of five against three in the first run, none in the second. In the second run both were stopped by the benchmark's loop guard, because the agent repeated a command that the rules saved for the run did not allow. The local agent's history therefore still keeps only what was said.
+
+### A later, different task in the same project
+
+`tests/learning_benchmark.py` gives each of three tasks two requests. A first session does the first with SIECode. A second session then gets a different request that needs what the first found out or was told, without any mention of it: a second map operation after `callers`, another symptom of a bug whose cause the first session explained, and a change to the Python index after a fix in it. Both sessions work as in real use, with commands; in these runs, though, Claude Code had no shell tool, because on Windows it is called PowerShell and the benchmark offered only Bash. The second session runs on the same code without SIECode (*plain*), with SIECode but no memory (*map*), and with what the first session left (*memory*): its facts and its session, which a trial build also showed in `find` as experience records. 12 December 2026, Claude Code 2.1.346 and codex-cli 0.167.1, two runs of each task, totals of the second sessions:
+
+| Model and condition | Solved | Tool calls | Input tokens | Cost | Time |
+| --- | --- | --- | --- | --- | --- |
+| Sonnet, plain | 5/6 | 96 | 1,110,000 | $1.35 | 222 s |
+| Sonnet, map | 6/6 | 90 | 783,000 | $0.93 | 183 s |
+| Sonnet, memory | 6/6 | 94 | 981,000 | $0.85 | 191 s |
+| GPT-6.1-Sol, plain | 6/6 | 112 | 5,142,000 | | 1,349 s |
+| GPT-6.1-Sol, map | 6/6 | 135 | 4,562,000 | | 1,281 s |
+| GPT-6.1-Sol, memory | 6/6 | 137 | 4,384,000 | | 1,195 s |
+
+With memory, Sonnet cost 37% less than plain and 8% less than the map alone; GPT-6.1-Sol read 15% fewer tokens than plain and 4% fewer than the map alone. Every first session of GPT-6.1-Sol kept a fact with `learn`, but Sonnet's did so only in the map task. The second sessions found the facts in their first `find` and kept the facts current: they forgot a fact that their own change made wrong and learned the corrected one. The tasks were still within reach of both models without memory, so quality hardly differed, and the rule given only in the first request was followed in every condition, because the first session's code showed it. The runs vary a lot: the same condition took 753,000 and 1,329,000 tokens in two runs. In these runs `find` listed at most 10 definitions and 12 source lines. The limits went back to 15 and 25 afterwards, because no run had shown that the shorter answers saved anything, and a place left out costs the agent another search.
+
+In a first run, a strong model taught a weaker one in the same way. Claude Opus kept a fact in each task and Claude Haiku found it in its first call, while GPT-6.1-Sol kept none, so GPT-6-Luna read the first session's raw messages and used more tokens than with the map alone. That led to the trial of experience records, which need no agent to write anything; they were not kept, because no run showed that they helped.
+
 ### Continuing work in a new session
 
 `tests/claude_session_benchmark.py` splits three tasks over two sessions. In the first session the user gives requirements or a bug report and asks for only part of the work. The second session gets only a request to continue, such as "Make the fix we discussed last time". The information needed was said only in the first session, not in the code. Conditions for the second session: a new session without SIECode, a new session with SIECode's map and conversation history, and continuing the first session (`--resume`), where everything is still in the context. Each pair works in its own copy, and the result is checked with a hidden test and the whole test suite. One run each; the figures are totals of the second session over three tasks.
