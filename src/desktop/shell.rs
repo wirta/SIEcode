@@ -561,7 +561,7 @@ impl Workspace {
                 self.load_rules();
             }
         }
-        self.model_select(&mut left, &labels[0], widths[0]);
+        let chosen = self.model_select(&mut left, &labels[0], widths[0]);
         if self.chat.provider != Provider::Local {
             self.agent_model_select(&mut left, &labels[1], widths[1]);
             if let (Some(label), Some(width)) = (labels.get(2), widths.get(2)) {
@@ -585,6 +585,10 @@ impl Workspace {
             let top = inner.center().y - galley.size().y / 2.0;
             ui.painter()
                 .galley(pos2(start, top), galley, theme::colors().muted);
+        }
+        // Only now, since the row was laid out for the conversation it was drawn for.
+        if let Some(provider) = chosen {
+            self.new_conversation(provider);
         }
     }
 
@@ -613,7 +617,9 @@ impl Workspace {
         }
     }
 
-    fn model_select(&mut self, ui: &mut Ui, label: &str, text: f32) {
+    /// The chooser of the local model or an agent. Returns the provider to switch to when the
+    /// user chose another one.
+    fn model_select(&mut self, ui: &mut Ui, label: &str, text: f32) -> Option<Provider> {
         let alias = self.preferences.model.alias.trim().to_owned();
         let idle = self.chat.work.is_none();
         let response = theme::select(ui, label, text, idle, "Active model");
@@ -656,14 +662,11 @@ impl Workspace {
                 }
             },
         );
-        if let Some((provider, model)) = choice {
-            if let Some(model) = model {
-                self.preferences.model.alias = model;
-            }
-            if provider != self.chat.provider {
-                self.new_conversation(provider);
-            }
+        let (provider, model) = choice?;
+        if let Some(model) = model {
+            self.preferences.model.alias = model;
         }
+        (provider != self.chat.provider).then_some(provider)
     }
 }
 
@@ -925,7 +928,68 @@ fn grouped(number: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::shares;
+    use super::*;
+
+    /// Draw the footer in one frame with these events.
+    fn frame(ctx: &egui::Context, workspace: &mut Workspace, rect: Rect, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| workspace.footer(ui, rect));
+        });
+    }
+
+    fn click(ctx: &egui::Context, workspace: &mut Workspace, rect: Rect, at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(ctx, workspace, rect, vec![egui::Event::PointerMoved(at)]);
+        frame(ctx, workspace, rect, vec![button(true)]);
+        frame(ctx, workspace, rect, vec![button(false)]);
+        frame(ctx, workspace, rect, Vec::new());
+    }
+
+    /// The row has more choosers for an agent than for the local model, so a choice must not
+    /// change the conversation while the row is being drawn.
+    #[test]
+    fn the_model_chooser_switches_between_the_local_model_and_the_agents() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Theme::Ember);
+        let mut workspace = Workspace::default();
+        let rect = Rect::from_min_max(pos2(0.0, 700.0), pos2(1200.0, 700.0 + theme::FOOTER));
+        frame(&ctx, &mut workspace, rect, Vec::new());
+        let settings = ctx.fonts(|fonts| {
+            let text = "SETTINGS".to_owned();
+            fonts
+                .layout_no_wrap(text, theme::font(20.0), Color32::WHITE)
+                .size()
+                .x
+        });
+        let row = rect.top() + theme::SECTION + theme::BUTTON_HEIGHT / 2.0;
+        let chooser = pos2(theme::INSET + settings + 22.0 + theme::GAP + 15.0, row);
+        for wanted in [
+            Provider::Codex,
+            Provider::Local,
+            Provider::Claude,
+            Provider::Codex,
+            Provider::Local,
+        ] {
+            // Each click closes the list, so it is opened again for the next place above it.
+            let found = (1..12).any(|step| {
+                click(&ctx, &mut workspace, rect, chooser);
+                let option = pos2(chooser.x, rect.top() + 24.0 - 16.0 * step as f32);
+                click(&ctx, &mut workspace, rect, option);
+                workspace.chat.provider == wanted
+            });
+            assert!(found, "{} was not chosen", wanted.label());
+        }
+    }
 
     #[test]
     fn the_widest_choosers_give_way_first() {
