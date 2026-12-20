@@ -281,6 +281,7 @@ fn open(project: &Path) -> Result<Connection, String> {
             }
         }
     }
+    drop_reviews(&tx)?;
     for path in codex_sessions(&tx, project)? {
         read_transcript(&tx, &path, Format::Codex)?;
     }
@@ -531,8 +532,68 @@ enum Format {
     Codex,
 }
 
-/// A session file of another project, marked so it is not opened again.
+/// A session file whose messages are not kept: another project's, or one of Codex's reviews.
+/// It is marked so it is not opened again.
 const ELSEWHERE: i64 = -1;
+
+/// Marks in the sources that the reviews kept before they were known have been dropped.
+const REVIEWS_DROPPED: &str = "codex-reviews-dropped";
+
+/// What a Codex session file's first line says of it, once that line is written.
+fn codex_meta(path: &Path) -> Option<Value> {
+    let mut first = String::new();
+    BufReader::new(File::open(path).ok()?)
+        .read_line(&mut first)
+        .ok()?;
+    first
+        .ends_with('\n')
+        .then(|| serde_json::from_str(&first).unwrap_or_default())
+}
+
+/// Whether Codex made the session to review its own actions for approval. Such a session is
+/// given the reviewed conversation again and again as messages of the user, so it says nothing
+/// new and hides the conversation itself.
+fn is_review(meta: &Value) -> bool {
+    meta["payload"]["source"]["subagent"]["other"] == "guardian"
+        || meta["payload"]["thread_source"] == "guardian_review"
+}
+
+/// Drop what was kept of Codex's reviews before they were told apart.
+fn drop_reviews(tx: &Transaction) -> Result<(), String> {
+    let done = tx
+        .query_row(
+            "SELECT 1 FROM history_sources WHERE source = ?1",
+            [REVIEWS_DROPPED],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(error)?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let sources: Vec<String> = tx
+        .prepare("SELECT source FROM history_sources WHERE read > 0 AND source LIKE '%.jsonl'")
+        .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+        .map_err(error)?;
+    for source in sources {
+        if codex_meta(Path::new(&source)).is_some_and(|meta| is_review(&meta)) {
+            tx.execute("DELETE FROM history_entries WHERE source = ?1", [&source])
+                .and_then(|_| {
+                    tx.execute(
+                        "UPDATE history_sources SET read = ?2 WHERE source = ?1",
+                        params![source, ELSEWHERE],
+                    )
+                })
+                .map_err(error)?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO history_sources(source, read) VALUES (?1, 0)",
+        [REVIEWS_DROPPED],
+    )
+    .map_err(error)?;
+    Ok(())
+}
 
 /// Codex's own folder: CODEX_HOME, or .codex in the user's home.
 pub(crate) fn codex_home() -> Option<PathBuf> {
@@ -547,6 +608,7 @@ pub(crate) fn codex_home() -> Option<PathBuf> {
 
 /// This project's Codex sessions. Codex keeps every project's sessions by date and names the
 /// working folder on each file's first line, so each new file is opened once to see whose it is.
+/// The sessions in which Codex reviews its own actions are left out.
 fn codex_sessions(tx: &Transaction, project: &Path) -> Result<Vec<PathBuf>, String> {
     let Some(home) = codex_home() else {
         return Ok(Vec::new());
@@ -585,17 +647,12 @@ fn codex_sessions(tx: &Transaction, project: &Path) -> Result<Vec<PathBuf>, Stri
             Some(ELSEWHERE) => {}
             Some(_) => found.push(path),
             None => {
-                let mut first = String::new();
-                let Ok(file) = File::open(&path) else {
-                    continue;
-                };
-                if BufReader::new(file).read_line(&mut first).is_err() || !first.ends_with('\n') {
+                let Some(meta) = codex_meta(&path) else {
                     // Not written yet; looked at again next time.
                     continue;
-                }
-                let meta: Value = serde_json::from_str(&first).unwrap_or_default();
+                };
                 let folder = meta["payload"]["cwd"].as_str().map(same_folder);
-                if folder.is_some_and(|folder| ours.contains(&folder)) {
+                if folder.is_some_and(|folder| ours.contains(&folder)) && !is_review(&meta) {
                     found.push(path);
                 } else {
                     tx.execute(
@@ -1197,6 +1254,36 @@ mod tests {
             .concat(),
         )
         .unwrap();
+        // Codex's review of its own actions repeats the conversation as the user's words.
+        let review = |name: &str| {
+            let path = day.join(format!("rollout-2026-12-05T13-00-00-{name}.jsonl"));
+            let text = [
+                event(
+                    "session_meta",
+                    serde_json::json!({"cwd":project.path(), "thread_source":"guardian_review",
+                    "source":{"subagent":{"other":"guardian"}}}),
+                ),
+                say("user", "input_text", "Reviewed: rename the quagga module"),
+            ]
+            .concat();
+            std::fs::write(&path, &text).unwrap();
+            (path.to_string_lossy().into_owned(), text.len() as i64)
+        };
+        review("1111");
+        // One that was kept before reviews were told apart is dropped.
+        let (kept, length) = review("2222");
+        {
+            let mut db = memory::database(project.path()).unwrap();
+            schema(&db).unwrap();
+            let tx = db.transaction().unwrap();
+            insert(&tx, &kept, "codex", "2222", "", "user", "Reviewed quagga").unwrap();
+            tx.execute(
+                "INSERT INTO history_sources VALUES (?1, ?2)",
+                params![kept, length],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
         // SAFETY: tests that read CLAUDE_CONFIG_DIR and CODEX_HOME are only this one.
         unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", config.path()) };
         unsafe { std::env::set_var("CODEX_HOME", &codex) };
@@ -1205,7 +1292,12 @@ mod tests {
         assert!(found.contains("Rename the [quagga] module"), "{found}");
         assert!(found.contains("rg [quagga]"), "{found}");
         assert!(found.contains("Renamed [quagga] to okapi"), "{found}");
-        for absent in ["Another project", "environment_context", "You are Codex"] {
+        for absent in [
+            "Another project",
+            "environment_context",
+            "You are Codex",
+            "Reviewed",
+        ] {
             assert!(!found.contains(absent), "{absent}: {found}");
         }
         let found = search(project.path(), "striped").unwrap();
