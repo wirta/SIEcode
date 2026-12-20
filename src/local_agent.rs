@@ -1218,6 +1218,10 @@ fn tool_specs() -> Value {
             if let Some(argv) = properties.get_mut("argv") {
                 *argv = json!({"type":"array", "minItems":1, "items":{"type":"string"}});
             }
+            if *name == "map" {
+                properties["target"]["description"] = json!(code_map::TARGET);
+                properties["to"]["description"] = json!(code_map::TO);
+            }
             // Each tool has its own operations; a model told the wrong ones guesses.
             if let Some(operation) = properties.get_mut("operation") {
                 operation["enum"] = match *name {

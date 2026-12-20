@@ -1309,8 +1309,8 @@ impl Workspace {
         self.mark_turn();
     }
 
-    /// With debug learning on, keep what SIECode itself saw of the turn's waste next to the
-    /// agents' own reports. Nothing is kept for a turn without such signals.
+    /// With debug learning on, keep what SIECode itself saw of the turn's calls and their waste
+    /// next to the agents' own reports.
     fn measure_turn(&mut self, first: usize) {
         let Some(project) = self.project.clone() else {
             return;

@@ -48,6 +48,19 @@ Intel Core i5-8250U, Windows 11 Home 10.0.26300, release build, 5 December 2026.
 
 WordPress core (latest release in December 2026, 1,684 PHP files among 3,106 indexed), the first indexing with the file cache warm: 6.2 s, and 2.2 s with the PHP files left out through `.git/info/exclude`. The PHP reader's share, about 4 s, is paid once. Right after unpacking, before Windows had read the files once, the same indexing took 47 s.
 
+### A large C# project
+
+A C# application with 929 source, data and text files, 20 December 2026, release build, times with process startup, best of two or three runs. Before this, code over 512 KB was left out, which hid its two largest source files (853 KB, 15,000 lines, and 799 KB). Reading them adds about 0.4 s to the first indexing, which took 3.9 s instead of 3.5 s, and the database grew from 46 to 54 MB. `impact` on a method of the largest class with 48 direct users takes 1.5 s.
+
+The overview of one file worked out everything that each possible user of it uses. It now looks only at the names the file defines, with the same answers:
+
+| Overview of | Before | After |
+| --- | --- | --- |
+| the largest file, 853 KB | 25.0 s | 5.4 s |
+| the main window's file | 24.4 s | 5.1 s |
+| a rendering file | 23.9 s | 2.7 s |
+| a small part of the largest class | 13.8 s | 0.45 s |
+
 ### Accuracy of connections
 
 `tests/map_accuracy.py` compares the map's connections between functions with the Rust compiler's MIR output. In SIECode's own code the compiler sees 1,671 connections between 540 functions. The map found 1,630 (97.5%) as certain and 19 as possible, and 22 were missing. 5 of the certain connections and 11 of the possible ones were not in the compiler's output. The parser was developed on the same code, so the result may be weaker in other projects. No such comparison has been made for other languages.

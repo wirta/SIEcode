@@ -351,9 +351,9 @@ choose **Save session for analysis**: a zip on the Desktop holds the conversatio
 recorded traffic and the agent's own session log. It contains your source code and command output.
 
 To improve SIECode itself, turn on **SETTINGS → DEBUG → Debug learning**. Agents then report what
-in SIECode slowed them down in a turn and what would have helped, and SIECode notes waste it
-measures itself, such as repeated or failed calls or searching again after the map answered. Both
-go to `.siecode/debug/siecode-feedback.md` in the project. `SIECODE_DEBUG_LEARNING=1` does the same
+in SIECode slowed them down in a turn and what would have helped. SIECode notes what each turn's
+tool calls were, such as how many asked the map, and waste it measures itself, such as repeated or
+failed calls or searching again after the map answered. Both go to `.siecode/debug/siecode-feedback.md` in the project. `SIECODE_DEBUG_LEARNING=1` does the same
 for `siecode ask`.
 
 When an agent asks for permission, you can allow the request once, **always** in this project

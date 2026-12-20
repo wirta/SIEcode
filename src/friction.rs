@@ -3,9 +3,29 @@
 
 //! What SIECode measures of an agent's turn by itself, for debug learning. An agent reports the
 //! friction it notices; these signals catch the waste it does not, such as reading the history
-//! one message at a time, or searching again for what the map was just asked.
+//! one message at a time, or searching again for what the map was just asked. Every turn with
+//! tool calls also keeps what they were, so the turns that used the map well count as well.
 
+use regex::Regex;
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::LazyLock;
+
+/// A command that starts by searching or reading files. One that only filters another
+/// command's output, as in `cargo test | grep`, looks nothing up in the project.
+static SEARCH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|[;&\n'"(])\s*(?:rg|(?:git )?grep|findstr|select-string)\s"#)
+        .expect("search pattern")
+});
+static READ: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|[;&\n'"(])\s*(?:cat\s+[^<>\s]|(?:head|tail|sed\s+-n|get-content|gc)\s)"#)
+        .expect("read pattern")
+});
+/// A command that ends with a search, whose exit code is then the command's.
+static ENDS_WITH_SEARCH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|[|;&\n'"(])\s*(?:rg|(?:git )?grep|findstr)\s[^;&\n]*$"#)
+        .expect("last search pattern")
+});
 
 /// One tool call of a turn, as the conversation shows it.
 pub struct Call {
@@ -17,7 +37,7 @@ pub struct Call {
 /// History reads in a row that count as reading it one message at a time.
 const CHAIN: usize = 3;
 
-/// Keep the turn's signals next to the agents' own reports. A turn without waste keeps nothing.
+/// Keep what the turn's calls were, and its waste, next to the agents' own reports.
 pub fn record(
     project: &Path,
     agent: &str,
@@ -25,13 +45,17 @@ pub fn record(
     context: Option<usize>,
 ) -> Result<(), String> {
     match measure(calls, context) {
-        Some(signals) => crate::memory::record_measured(project, agent, &signals),
+        Some(measured) => crate::memory::record_measured(project, agent, &measured),
         None => Ok(()),
     }
 }
 
-/// The turn's signals in a few lines, or None when none of them shows waste.
+/// What the turn's calls were in one line, and a line for each sign of waste. None for a turn
+/// without calls.
 fn measure(calls: &[Call], context: Option<usize>) -> Option<String> {
+    if calls.is_empty() {
+        return None;
+    }
     let mut lines = Vec::new();
     // The same call made again with the same input.
     let mut seen: Vec<(&str, &str, usize)> = Vec::new();
@@ -50,7 +74,7 @@ fn measure(calls: &[Call], context: Option<usize>) -> Option<String> {
             short(arguments, 100)
         ));
     }
-    let failed: Vec<&Call> = calls.iter().filter(|call| failed(&call.result)).collect();
+    let failed: Vec<&Call> = calls.iter().filter(|call| failed(call)).collect();
     if let Some(first) = failed.first() {
         lines.push(format!(
             "failed {} calls; first: {} {}: {}",
@@ -78,11 +102,25 @@ fn measure(calls: &[Call], context: Option<usize>) -> Option<String> {
             again.join(", ")
         ));
     }
-    if lines.is_empty() {
-        return None;
+    let mut operations: BTreeMap<String, usize> = BTreeMap::new();
+    for operation in calls.iter().filter_map(map_operation) {
+        *operations.entry(operation).or_default() += 1;
     }
     let maps = calls.iter().filter(|call| is_map(call)).count();
     let mut text = format!("{} tool calls, {maps} of them to the map", calls.len());
+    if !operations.is_empty() {
+        let operations: Vec<String> = operations
+            .iter()
+            .map(|(operation, count)| format!("{operation} {count}"))
+            .collect();
+        text.push_str(&format!(" ({})", operations.join(", ")));
+    }
+    // The calls the map could have answered, unlike a build or a screenshot.
+    text.push_str(&format!(
+        ", {} text searches, {} file reads",
+        calls.iter().filter(|call| searches(call)).count(),
+        calls.iter().filter(|call| reads_file(call)).count()
+    ));
     if let Some(tokens) = context {
         text.push_str(&format!(", {tokens} tokens of context at the end"));
     }
@@ -95,9 +133,12 @@ fn measure(calls: &[Call], context: Option<usize>) -> Option<String> {
 }
 
 /// Whether a call's result says it failed: an error field, an exit code other than 0, a failed
-/// status, or a tool error, as SIECode's agent, Codex and Claude Code each report it.
-fn failed(result: &str) -> bool {
-    let text = result.trim_start();
+/// status, or a tool error, as SIECode's agent, Codex and Claude Code each report it. A search
+/// that found nothing ends with exit code 1, which is an answer.
+fn failed(call: &Call) -> bool {
+    let empty_search =
+        || command(call).is_some_and(|text| ENDS_WITH_SEARCH.is_match(&text.replace("2>&1", "")));
+    let text = call.result.trim_start();
     if text.starts_with("<tool_use_error>") || text.starts_with("Error:") {
         return true;
     }
@@ -107,6 +148,9 @@ fn failed(result: &str) -> bool {
         let code = ["exit_code", "exitCode"]
             .iter()
             .find_map(|key| object.get(*key).and_then(serde_json::Value::as_i64));
+        if code == Some(1) && empty_search() {
+            return false;
+        }
         return object.get("error").is_some_and(|error| !error.is_null())
             || code.is_some_and(|code| code != 0)
             || object.get("status").and_then(serde_json::Value::as_str) == Some("failed");
@@ -115,7 +159,11 @@ fn failed(result: &str) -> bool {
         line.trim()
             .strip_prefix("Exit code ")
             .or_else(|| line.trim().strip_prefix("Exit code: "))
-            .is_some_and(|code| code.trim() != "0")
+            .is_some_and(|code| match code.trim() {
+                "0" => false,
+                "1" => !empty_search(),
+                _ => true,
+            })
     })
 }
 
@@ -134,6 +182,11 @@ fn field(call: &Call, key: &str) -> Option<String> {
     [&value[key], &value["arguments"][key]]
         .into_iter()
         .find_map(|field| field.as_str().map(str::to_owned))
+}
+
+/// The command line a call runs, if it runs one.
+fn command(call: &Call) -> Option<String> {
+    field(call, "command")
 }
 
 fn is_map(call: &Call) -> bool {
@@ -170,16 +223,34 @@ fn searched_after_find(calls: &[Call]) -> Vec<String> {
     again
 }
 
-/// Whether a call searches the text: a search tool, or a command that runs a search program.
+/// Whether a call searches the project's text: a search tool, or a command that starts with a
+/// search program. Searches of the web, the history and an agent's own tools do not count.
 fn searches(call: &Call) -> bool {
-    let name = call.name.to_lowercase();
-    if name.contains("grep") || name.contains("search") || name == "glob" {
-        return !name.starts_with("history");
+    if let Some(command) = command(call) {
+        return SEARCH.is_match(&command);
     }
-    let arguments = call.arguments.to_lowercase();
-    ["rg ", "grep ", "select-string", "findstr "]
+    let name = call.name.to_lowercase();
+    let elsewhere = ["web", "tool", "history"]
         .iter()
-        .any(|program| arguments.contains(program))
+        .any(|kind| name.starts_with(kind));
+    !elsewhere && (name.contains("grep") || name.contains("search") || name == "glob")
+}
+
+/// Whether a call reads a file's text: a read tool, or a command that starts with one. Looking
+/// at an image is not reading, and a command that also searches counts as a search.
+fn reads_file(call: &Call) -> bool {
+    if let Some(command) = command(call) {
+        return READ.is_match(&command) && !SEARCH.is_match(&command);
+    }
+    let path = ["file_path", "path"]
+        .iter()
+        .find_map(|key| field(call, key))
+        .unwrap_or_default()
+        .to_lowercase();
+    let image = [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"]
+        .iter()
+        .any(|extension| path.ends_with(extension));
+    call.name.eq_ignore_ascii_case("read") && !image
 }
 
 fn short(text: &str, max: usize) -> String {
@@ -226,7 +297,10 @@ mod tests {
         ];
         let text = measure(&calls, Some(52_000)).unwrap();
         assert!(
-            text.starts_with("8 tool calls, 3 of them to the map, 52000 tokens"),
+            text.starts_with(
+                "8 tool calls, 3 of them to the map (find 1, message 2), 1 text searches, \
+                 1 file reads, 52000 tokens"
+            ),
             "{text}"
         );
         assert!(
@@ -236,13 +310,61 @@ mod tests {
         assert!(text.contains("- failed 3 calls; first: run"), "{text}");
         assert!(text.contains("3 reads in a row"), "{text}");
         assert!(text.contains("again after find for: vendor"), "{text}");
-        // A turn without waste says nothing.
+        // A turn without waste keeps only what its calls were, and one without calls nothing.
         let calm = [
             call("mcp__siecode__map", find, "..."),
             call("Read", "{}", "fn a() {}"),
         ];
-        assert_eq!(measure(&calm, None), None);
-        assert!(!failed(r#"{"exit_code":0,"stdout":"ok"}"#));
-        assert!(failed(r#"{"status":"failed","exitCode":null}"#));
+        assert_eq!(
+            measure(&calm, None).unwrap(),
+            "2 tool calls, 1 of them to the map (find 1), 0 text searches, 1 file reads."
+        );
+        assert_eq!(measure(&[], None), None);
+        let result = |text: &str| failed(&call("run", "{}", text));
+        assert!(!result(r#"{"exit_code":0,"stdout":"ok"}"#));
+        assert!(result(r#"{"status":"failed","exitCode":null}"#));
+    }
+
+    #[test]
+    fn commands_are_told_apart_by_what_they_do() {
+        let bash = |command: &str, result: &str| {
+            let arguments = serde_json::json!({"command":command}).to_string();
+            call("Bash", &arguments, result)
+        };
+        // A search that found nothing is an answer; a failed build or a wrong path is not.
+        for (command, result, expected) in [
+            ("grep -rn \"a\\|b\" src 2>&1", "Exit code 1", false),
+            ("cd src && rg nothing", "Exit code 1", false),
+            ("grep x missing.rs", "Exit code 2\nNo such file", true),
+            ("grep x a.rs; cargo test", "Exit code 1\nfailed", true),
+            ("cargo test", "Exit code 1\nfailed", true),
+        ] {
+            assert_eq!(failed(&bash(command, result)), expected, "{command}");
+        }
+        let codex = r#"{"command":"\"powershell.exe\" -Command 'rg nothing src'","exitCode":1}"#;
+        assert!(!failed(&call(
+            "run",
+            codex,
+            r#"{"exitCode":1,"status":"failed"}"#
+        )));
+        assert!(searches(&call("run", codex, "")));
+        for (command, search, read) in [
+            ("rg -n name src", true, false),
+            ("cargo test 2>&1 | grep FAILED", false, false),
+            ("cd src && sed -n 1,20p a.rs", false, true),
+            ("cat > a.rs <<'EOF'", false, false),
+            ("Get-Content a.rs", false, true),
+            ("cat a.rs; grep x b.rs", true, false),
+        ] {
+            let call = bash(command, "");
+            assert_eq!(
+                (searches(&call), reads_file(&call)),
+                (search, read),
+                "{command}"
+            );
+        }
+        assert!(!searches(&call("WebSearch", r#"{"query":"x"}"#, "")));
+        assert!(!searches(&call("ToolSearch", r#"{"query":"x"}"#, "")));
+        assert!(!reads_file(&call("Read", r#"{"file_path":"a.PNG"}"#, "")));
     }
 }

@@ -412,7 +412,7 @@ impl Settings {
         });
         notice(
             ui,
-            "Asks Claude Code, Codex and the local agent to report at the end of each turn what in SIECode slowed them down and what would help. SIECode also notes waste it measures in the turn itself, such as repeated or failed calls. Both go to .siecode/debug/siecode-feedback.md in the project, not into the conversation. Each report costs a little of the agent's usage. Applies to agents started after the change.",
+            "Asks Claude Code, Codex and the local agent to report at the end of each turn what in SIECode slowed them down and what would help. SIECode also notes what each turn's tool calls were, such as how many asked the map, and waste it measures itself, such as repeated or failed calls. Both go to .siecode/debug/siecode-feedback.md in the project, not into the conversation. Each report costs a little of the agent's usage. Applies to agents started after the change.",
         );
         let mut action = save(ui, available);
         ui.add_space(18.0);

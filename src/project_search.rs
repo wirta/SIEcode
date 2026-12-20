@@ -14,10 +14,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const MAX_FILES: usize = 12_000;
 const MAX_ENTRIES: usize = 50_000;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_SOURCE_SIZE: u64 = 512 * 1024;
+/// Text that is not code, such as data and exports, is read up to this size.
+const MAX_TEXT_SIZE: u64 = 512 * 1024;
 const BATCH: usize = 64;
 /// Raise the last digits when the tables change.
-const VERSION: i64 = code_parser::VERSION * 100 + 1;
+const VERSION: i64 = code_parser::VERSION * 100 + 2;
 const EXTENSIONS: &[&str] = &[
     "rs", "go", "py", "js", "mjs", "cjs", "jsx", "ts", "tsx", "html", "htm", "css", "scss", "json",
     "mts", "cts", "pyi", "jsonc", "toml", "yaml", "yml", "xml", "md", "txt", "c", "h", "cpp",
@@ -26,11 +27,12 @@ const EXTENSIONS: &[&str] = &[
 
 /// Visit project text files by relative path until `visit` returns false. What the project's
 /// `.gitignore` files leave out of Git is left out here too: builds, exports and backups.
+/// False when the project has more entries than are looked through.
 pub fn walk(
     project: &Path,
     cancel: &AtomicBool,
     visit: &mut dyn FnMut(String, &fs::DirEntry) -> Result<bool, String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let mut top = Vec::new();
     if let Ok(text) = fs::read_to_string(project.join(".git/info/exclude")) {
         top.extend(ignore_rules(&text, ""));
@@ -61,7 +63,7 @@ pub fn walk(
                 return Err("Project scan cancelled".into());
             }
             if entries >= MAX_ENTRIES {
-                return Ok(());
+                return Ok(false);
             }
             entries += 1;
             let Ok(kind) = entry.file_type() else {
@@ -87,11 +89,11 @@ pub fn walk(
                 continue;
             }
             if !visit(relative, &entry)? {
-                return Ok(());
+                return Ok(true);
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// One pattern of a `.gitignore` file.
@@ -223,6 +225,16 @@ fn is_source(path: &Path) -> bool {
         .is_some_and(|extension| EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
+/// Whether the index leaves a file out for its size. Code is read as far as the file tools
+/// read it: a project's central file can be the largest one.
+pub fn too_large(path: &str, size: u64) -> bool {
+    size > if code_parser::supports(path) {
+        file_review::MAX_FILE
+    } else {
+        MAX_TEXT_SIZE
+    }
+}
+
 /// What is in the index and how it got there.
 pub struct Index {
     pub db: Connection,
@@ -230,6 +242,10 @@ pub struct Index {
     /// Files read for this call, because they were new or had changed.
     pub updated: usize,
     pub removed: usize,
+    /// Source files left out for their size, or because the project has too many.
+    pub skipped: Vec<String>,
+    /// False when the project has more entries than were looked through.
+    pub whole: bool,
 }
 
 /// Bring the index up to date with the files on disk. Only changed files are read, whoever
@@ -248,15 +264,15 @@ pub fn sync(project: &Path, cancel: &AtomicBool) -> Result<Index, String> {
     let mut changed = Vec::new();
     let mut files = 0;
     let mut bytes = 0;
-    walk(project, cancel, &mut |relative, entry| {
+    let mut skipped = Vec::new();
+    let whole = walk(project, cancel, &mut |relative, entry| {
         let Ok(info) = entry.metadata() else {
             return Ok(true);
         };
-        if info.len() > MAX_SOURCE_SIZE {
+        if too_large(&relative, info.len()) || files >= MAX_FILES || bytes + info.len() > MAX_BYTES
+        {
+            skipped.push(relative);
             return Ok(true);
-        }
-        if files >= MAX_FILES || bytes + info.len() > MAX_BYTES {
-            return Ok(false);
         }
         files += 1;
         bytes += info.len();
@@ -293,8 +309,9 @@ pub fn sync(project: &Path, cancel: &AtomicBool) -> Result<Index, String> {
                 )
                 .map_err(error)?;
             forget(&tx, id)?;
-            // A file that cannot be read as text is remembered, but has no content.
-            let Ok(body) = file_review::read_project_text(project, path) else {
+            // A file that cannot be read is remembered, but has no content. One in an older
+            // encoding is read with its unknown characters replaced.
+            let Ok(body) = file_review::read_lossy(project, path) else {
                 continue;
             };
             tx.prepare_cached("INSERT INTO source_text(rowid, body) VALUES (?1, ?2)")
@@ -309,6 +326,8 @@ pub fn sync(project: &Path, cancel: &AtomicBool) -> Result<Index, String> {
         files,
         updated: changed.len(),
         removed,
+        skipped,
+        whole,
     })
 }
 
@@ -465,6 +484,27 @@ mod tests {
         let result = search(root.path(), "unique_feature", &cancel).unwrap();
         assert!(result.contains("main.rs"), "{result}");
         assert!(!result.contains("credentials.json"), "{result}");
+    }
+
+    #[test]
+    fn large_code_is_read_and_large_data_is_named() {
+        let root = tempfile::tempdir().unwrap();
+        let filler = "// filler\n".repeat(60_000);
+        assert!(filler.len() as u64 > MAX_TEXT_SIZE);
+        fs::write(
+            root.path().join("world.cs"),
+            format!("class World {{\n{filler}void Tick() {{}}\n}}\n"),
+        )
+        .unwrap();
+        fs::write(root.path().join("mesh.json"), &filler).unwrap();
+        // Written in Windows-1252.
+        fs::write(root.path().join("old.cs"), b"class Old { /* \xe4 */ }").unwrap();
+        let index = sync(root.path(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(index.skipped, ["mesh.json"]);
+        assert!(index.whole);
+        for word in ["Tick", "Old"] {
+            assert_eq!(best_files(&index.db, word, 5).unwrap().len(), 1, "{word}");
+        }
     }
 
     #[test]

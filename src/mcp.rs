@@ -109,8 +109,8 @@ fn answer(project: &Path, line: &str, client: &mut String) -> Option<Value> {
                 "type": "object",
                 "properties": {
                     "operation": {"type": "string", "enum": code_map::OPERATIONS},
-                    "target": {"type": "string"},
-                    "to": {"type": "string"},
+                    "target": {"type": "string", "description": code_map::TARGET},
+                    "to": {"type": "string", "description": code_map::TO},
                 },
                 "required": ["operation"],
                 "additionalProperties": false,

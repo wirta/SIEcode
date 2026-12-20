@@ -22,8 +22,44 @@ const MAX_ENTRY: usize = 64 * 1024;
 const PAGE: usize = 6000;
 const SESSIONS: usize = 5;
 
-/// Messages that match any of the words, most relevant first; with no words, the latest
-/// sessions and where each one stopped.
+/// Matches one history question chooses from, and how many it shows.
+const CANDIDATES: usize = 100;
+const SHOWN: usize = 12;
+/// How an answer of the history begins, which tells it apart when an agent's record holds it.
+const FOUND: &str = "Earlier messages, most relevant first.";
+const LATEST: &str = "Latest sessions, newest first.";
+const NOTHING: &str = "No earlier message mentions";
+
+/// How much a match counts by its age: a week halves the part that age decides, and age
+/// decides at most half, so an old message that matches clearly better still comes first.
+fn freshness(days: f64) -> f64 {
+    0.5 + 0.5 * 7.0 / (7.0 + days.max(0.0))
+}
+
+/// Whether a tool's result is an answer of the history. It repeats the words it was asked and
+/// other messages, so it would be found before the messages themselves. Codex records it
+/// inside JSON. Code that contains these words has them in the middle of a line.
+fn own_answer(text: &str) -> bool {
+    text.lines().any(|line| {
+        let begins = |line: &str| {
+            [FOUND, LATEST, NOTHING]
+                .iter()
+                .any(|start| line.starts_with(start))
+                || line.starts_with('#')
+                    && line
+                        .split_whitespace()
+                        .nth(4)
+                        .is_some_and(|word| word == "session")
+        };
+        begins(line)
+            || line
+                .split_once("\"text\":\"")
+                .is_some_and(|(_, inner)| begins(inner))
+    })
+}
+
+/// Messages that match any of the words, the most relevant and recent first; with no words,
+/// the latest sessions and where each one stopped.
 pub fn search(project: &Path, words: &str) -> Result<String, String> {
     let db = open(project)?;
     if words.trim().is_empty() {
@@ -33,34 +69,54 @@ pub fn search(project: &Path, words: &str) -> Result<String, String> {
     let mut statement = db
         .prepare(
             "SELECT e.id, e.time, e.agent, e.session, e.role,
-                    snippet(history_text, 0, '[', ']', '…', 40)
+                    snippet(history_text, 0, '[', ']', '…', 40),
+                    -bm25(history_text), julianday(e.time), e.text
              FROM history_text JOIN history_entries e ON e.id = history_text.rowid
-             WHERE history_text MATCH ?1 ORDER BY bm25(history_text) LIMIT 12",
+             WHERE history_text MATCH ?1 ORDER BY bm25(history_text) LIMIT ?2",
         )
         .map_err(error)?;
-    let rows = statement
-        .query_map([query], |row| {
-            Ok(format!(
-                "  #{}  {}  {} {}  {}: {}",
+    let mut rows = statement
+        .query_map(params![query, CANDIDATES as i64], |row| {
+            let role: String = row.get(4)?;
+            // Also leaves out the answers recorded before this was known.
+            if role == "result" && own_answer(&row.get::<_, String>(8)?) {
+                return Ok(None);
+            }
+            let line = format!(
+                "  #{}  {}  {} {}  {role}: {}",
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 short(&row.get::<_, String>(3)?),
-                row.get::<_, String>(4)?,
                 one_line(&row.get::<_, String>(5)?),
-            ))
+            );
+            Ok(Some((
+                row.get::<_, f64>(6)?,
+                row.get::<_, Option<f64>>(7)?,
+                line,
+            )))
         })
         .map_err(error)?
+        .filter_map(Result::transpose)
         .collect::<Result<Vec<_>, _>>()
         .map_err(error)?;
+    // Age counts from the newest match, so a project left for months still ranks by it.
+    let newest = rows.iter().filter_map(|row| row.1).fold(f64::MIN, f64::max);
+    let score = |row: &(f64, Option<f64>, String)| {
+        // A message without a time counts as old.
+        row.0 * row.1.map_or(0.5, |time| freshness(newest - time))
+    };
+    rows.sort_by(|a, b| score(b).total_cmp(&score(a)));
+    rows.truncate(SHOWN);
+    let rows: Vec<String> = rows.into_iter().map(|row| row.2).collect();
     if rows.is_empty() {
         return Ok(format!(
-            "No earlier message mentions {words}. That does not prove it was never discussed: \
+            "{NOTHING} {words}. That does not prove it was never discussed: \
              try other words, or history with no target for the latest sessions."
         ));
     }
     Ok(format!(
-        "Earlier messages, most relevant first. Read one exactly by its number (map message \
+        "{FOUND} Read one exactly by its number (map message \
          NUMBER, or history_get).\n{}\n",
         rows.join("\n")
     ))
@@ -164,10 +220,9 @@ fn sessions(db: &Connection) -> Result<String, String> {
     if found.is_empty() {
         return Ok("No earlier conversation is recorded for this project.\n".into());
     }
-    let mut answer = String::from(
-        "Latest sessions, newest first. Read any message exactly by its number (map message \
-         NUMBER, or history_get); \
-         search them with history WORDS.\n",
+    let mut answer = format!(
+        "{LATEST} Read any message exactly by its number (map message NUMBER, or history_get); \
+         search them with history WORDS.\n"
     );
     for (session, agent, start, end, count) in found {
         let _ = writeln!(
@@ -1004,6 +1059,60 @@ mod tests {
              wp-content/plugins/site/vaula-site.php  edited in 1, read in 1\n"
         );
         assert_eq!(places(&db, project.path(), "unrelated words").unwrap(), "");
+    }
+
+    #[test]
+    fn recent_messages_come_first_and_the_historys_own_answers_never() {
+        let project = tempfile::tempdir().unwrap();
+        let mut db = memory::database(project.path()).unwrap();
+        schema(&db).unwrap();
+        let tx = db.transaction().unwrap();
+        let add = |time: &str, role: &str, text: &str| {
+            insert(&tx, "s", "codex", "s1", time, role, text).unwrap();
+        };
+        add(
+            "2026-12-05 10:00",
+            "assistant",
+            "Surface cleanup of the old renderer",
+        );
+        add(
+            "2026-12-15 10:00",
+            "assistant",
+            "Surface cleanup of the new renderer",
+        );
+        add("2026-12-04 10:00", "user", "quagga quagga quagga");
+        let passing = format!("a quagga {}", "among many other words ".repeat(20));
+        add("2026-12-15 10:00", "user", &passing);
+        // As Claude Code and Codex record the answers.
+        for answer in [
+            format!("{FOUND} Read one\n  #1 codex: [Surface] [cleanup]"),
+            format!("{{\"content\":[{{\"type\":\"text\",\"text\":\"{FOUND} Surface cleanup"),
+            "#12  2026-12-05 10:00  codex session s1  user:\nSurface cleanup".to_owned(),
+            format!("{NOTHING} Surface cleanup. That does not prove"),
+        ] {
+            add("2026-12-15 11:00", "result", &answer);
+        }
+        // Code that only contains the words is a result like any other.
+        add(
+            "2026-12-01 10:00",
+            "result",
+            &format!("  let s = \"{FOUND} Surface\";"),
+        );
+        tx.commit().unwrap();
+        let found = search(project.path(), "Surface cleanup").unwrap();
+        let place = |text: &str| {
+            found
+                .find(text)
+                .unwrap_or_else(|| panic!("{text}: {found}"))
+        };
+        assert!(place("new renderer") < place("old renderer"), "{found}");
+        assert_eq!(found.matches("result:").count(), 1, "{found}");
+        // A clearly better match still comes before a newer one.
+        let found = search(project.path(), "quagga").unwrap();
+        assert!(
+            found.find("2026-12-04") < found.find("2026-12-15"),
+            "{found}"
+        );
     }
 
     #[test]

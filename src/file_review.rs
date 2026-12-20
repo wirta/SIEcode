@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAX_FILE: u64 = 3 * 1024 * 1024;
+pub(crate) const MAX_FILE: u64 = 3 * 1024 * 1024;
 const EXCLUDED: &[&str] = &[
     ".sieforge",
     ".sieforge-ipc",

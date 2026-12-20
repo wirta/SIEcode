@@ -177,7 +177,15 @@ pub const DESCRIPTION: &str = "Ask how the project fits together instead of read
 pub fn coverage(project: &Path) -> String {
     let mut mapped = 0;
     let mut other: BTreeMap<String, usize> = BTreeMap::new();
-    let _ = project_search::walk(project, &AtomicBool::new(false), &mut |path, _| {
+    let mut large = Vec::new();
+    let _ = project_search::walk(project, &AtomicBool::new(false), &mut |path, entry| {
+        if entry
+            .metadata()
+            .is_ok_and(|info| project_search::too_large(&path, info.len()))
+        {
+            large.push(path);
+            return Ok(true);
+        }
         if code_parser::supports(&path) {
             mapped += 1;
         } else {
@@ -188,8 +196,15 @@ pub fn coverage(project: &Path) -> String {
         }
         Ok(true)
     });
+    let large = match large.len() {
+        0 => String::new(),
+        _ => format!(
+            " Too large for the map and its find, so search them as plain text: {}.",
+            named(&large)
+        ),
+    };
     if other.is_empty() {
-        return String::new();
+        return large.trim_start().to_owned();
     }
     let total = mapped + other.values().sum::<usize>();
     let mut common: Vec<_> = other.into_iter().collect();
@@ -203,15 +218,31 @@ pub fn coverage(project: &Path) -> String {
     if mapped == 0 {
         return format!(
             "None of this project's {total} source files are code the map understands ({kinds}), \
-             so do not ask it explain, impact or path; find still searches their text."
+             so do not ask it explain, impact or path; find still searches their text.{large}"
         );
     }
     format!(
         "explain, impact and path understand {mapped} of this project's {total} source files. The \
          others ({kinds}) are reached only by find's text search or plain search, so read them \
-         directly instead of asking the map about their structure."
+         directly instead of asking the map about their structure.{large}"
     )
 }
+
+/// The first few of these files, and how many more there are.
+fn named(files: &[impl AsRef<str>]) -> String {
+    const SHOWN: usize = 3;
+    let first: Vec<&str> = files.iter().take(SHOWN).map(AsRef::as_ref).collect();
+    match files.len().saturating_sub(SHOWN) {
+        0 => first.join(", "),
+        more => format!("{} and {more} more", first.join(", ")),
+    }
+}
+
+/// What the fields of a question hold, as agents are told them.
+pub const TARGET: &str = "What to ask about: a name, file, folder or words, a message's or fact's \
+    number, or a terminal's name. For learn and feedback only the topic; the text itself goes in to.";
+pub const TO: &str = "Required for learn: the fact, citing file:line. Required for feedback: the \
+    report. For path: the name to reach. For forget: why. Other operations leave it out.";
 
 /// The questions the map answers, as agents are told them.
 pub const OPERATIONS: &[&str] = &[
@@ -250,7 +281,7 @@ pub fn query(
         _ => {}
     }
     let index = project_search::sync(project, cancel)?;
-    let map = Map::new(&index.db, cancel)?;
+    let map = Map::new(&index, cancel)?;
     let mut answer = match operation {
         "overview" => map.overview(target)?,
         "explain" | "impact" if target.is_empty() => {
@@ -292,6 +323,24 @@ pub fn query(
         answer.truncate(end);
         answer.push_str("\n[Shortened. Ask about a narrower target.]\n");
     }
+    // Code the map has not read can hold what an answer misses, so every answer says so.
+    let unread: Vec<&String> = index
+        .skipped
+        .iter()
+        .filter(|path| code_parser::supports(path))
+        .collect();
+    if !unread.is_empty() {
+        let _ = write!(
+            answer,
+            "\n[The map has not read all code: {} left out for size. Search there as plain text.]",
+            named(&unread)
+        );
+    }
+    if !index.whole {
+        answer.push_str(
+            "\n[The project has more files than the map looks through, so some are missing here.]",
+        );
+    }
     if index.updated + index.removed > 0 {
         let _ = write!(
             answer,
@@ -315,7 +364,7 @@ pub fn direct_users(project: &Path, name: &str, cancel: &AtomicBool) -> Option<V
         return None;
     }
     let index = project_search::sync(project, cancel).ok()?;
-    let map = Map::new(&index.db, cancel).ok()?;
+    let map = Map::new(&index, cancel).ok()?;
     let found = map.find(name).ok()?;
     if found.is_empty() || found.iter().any(|symbol| symbol.full() != found[0].full()) {
         return None;
@@ -382,7 +431,7 @@ pub struct GraphFact {
 /// The project's map and memory as they are on disk now.
 pub fn graph(project: &Path, cancel: &AtomicBool) -> Result<Graph, String> {
     let index = project_search::sync(project, cancel)?;
-    let map = Map::new(&index.db, cancel)?;
+    let map = Map::new(&index, cancel)?;
     let mut files = map.rows(
         "SELECT f.id, f.path, c.lines, c.doc, c.test FROM code_files c
          JOIN source_files f ON f.id = c.file ORDER BY c.lines DESC, f.path",
@@ -608,6 +657,8 @@ impl User {
 
 struct Map<'a> {
     db: &'a Connection,
+    /// Files the index left out.
+    skipped: &'a [String],
     cancel: &'a AtomicBool,
     /// Rust package names and the roots of their paths.
     packages: Vec<(String, String)>,
@@ -621,9 +672,10 @@ struct Map<'a> {
 }
 
 impl<'a> Map<'a> {
-    fn new(db: &'a Connection, cancel: &'a AtomicBool) -> Result<Self, String> {
+    fn new(index: &'a project_search::Index, cancel: &'a AtomicBool) -> Result<Self, String> {
         let mut map = Self {
-            db,
+            db: &index.db,
+            skipped: &index.skipped,
             cancel,
             packages: Vec::new(),
             test_files: HashSet::new(),
@@ -1299,10 +1351,12 @@ impl<'a> Map<'a> {
                 let within = format!("::{}", symbol.scope.to_lowercase());
                 scope.is_empty() || within.ends_with(&format!("::{}", scope.to_lowercase()))
             });
-            // A test or a module of the same name is rarely what was meant.
+            // A test or a module of the same name is rarely what was meant, and a constructor is
+            // part of its type.
             for unlikely in [
                 |symbol: &Symbol| symbol.test,
                 |symbol: &Symbol| matches!(symbol.kind.as_str(), "mod" | "field"),
+                |symbol: &Symbol| symbol.kind == "method" && last(&symbol.scope) == symbol.name,
             ] {
                 if found.iter().any(|symbol| !unlikely(symbol)) {
                     found.retain(|symbol| !unlikely(symbol));
@@ -1443,10 +1497,15 @@ impl<'a> Map<'a> {
             more(&mut text, places.len(), 25);
         }
         if text.is_empty() {
-            return Ok(format!(
-                "Nothing in the project mentions {}.",
-                words.join(" or ")
-            ));
+            let words = words.join(" or ");
+            return Ok(match self.skipped.len() {
+                0 => format!("Nothing in the project mentions {words}."),
+                _ => format!(
+                    "Nothing the map has read mentions {words}. It leaves out large files, so \
+                     search these as plain text: {}.",
+                    named(self.skipped)
+                ),
+            });
         }
         text.push_str("\nAsk explain or impact about a name above, then read only its lines.");
         Ok(text)
@@ -1833,19 +1892,36 @@ impl<'a> Map<'a> {
         Ok(text)
     }
 
-    /// The other files whose definitions a file names.
-    fn file_uses(&self, file: i64) -> Result<Vec<String>, String> {
-        let targets = self.rows(
+    /// What a file names, and the scope it names it in. With `defined`, only names that file
+    /// defines.
+    fn named_in(&self, file: i64, defined: Option<i64>) -> Result<Vec<(String, String)>, String> {
+        self.rows(
             "SELECT DISTINCT l.target, coalesce(s.scope || '::' || s.name, c.module)
              FROM code_links l JOIN code_files c ON c.file = l.file
              LEFT JOIN code_symbols s ON s.id = l.symbol
              WHERE l.file = ?1 AND l.kind NOT IN ('method', 'field') AND l.target <> ''
-               AND (s.id IS NULL OR NOT s.test OR c.test)",
-            [file],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )?;
+               AND (s.id IS NULL OR NOT s.test OR c.test)
+               AND (?2 IS NULL OR l.name IN (SELECT name FROM code_symbols WHERE file = ?2))",
+            params![file, defined],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    /// Whether a file names something another one defines.
+    fn uses_file(&self, file: i64, other: i64) -> Result<bool, String> {
+        for (target, scope) in self.named_in(file, Some(other))? {
+            let found = self.resolve(&target, file, &scope, 0)?;
+            if found.first().is_some_and(|symbol| symbol.file == other) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The other files whose definitions a file names.
+    fn file_uses(&self, file: i64) -> Result<Vec<String>, String> {
         let mut used = HashSet::new();
-        for (target, scope) in targets {
+        for (target, scope) in self.named_in(file, None)? {
             for symbol in self.resolve(&target, file, &scope, 0)?.iter().take(1) {
                 if symbol.file != file {
                     used.insert(symbol.path.clone());
@@ -1896,7 +1972,7 @@ impl<'a> Map<'a> {
         let mut users = Vec::new();
         if !names.is_empty() {
             for (file, name) in others {
-                if self.file_uses(file)?.iter().any(|used| used == path) {
+                if self.uses_file(file, id)? {
                     users.push(name);
                 }
             }
@@ -2553,6 +2629,42 @@ mod tests {
         assert!(told.contains("(.css 2, .md 1)"), "{told}");
     }
 
+    #[test]
+    fn a_types_name_means_the_type_and_not_its_constructor() {
+        let root = tempfile::tempdir().unwrap();
+        let world = "class World {\n World(int x) { Tick(); }\n void Tick() {}\n}\n";
+        std::fs::write(root.path().join("World.cs"), world).unwrap();
+        let ask = |target: &str| {
+            let cancel = AtomicBool::new(false);
+            query(root.path(), "explain", target, "", "test", &cancel).unwrap()
+        };
+        assert!(ask("World").starts_with("class World"), "{}", ask("World"));
+        let constructor = ask("World.World");
+        assert!(constructor.starts_with("method"), "{constructor}");
+    }
+
+    #[test]
+    fn an_empty_answer_names_what_was_not_read() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("main.rs"), "fn main() {}").unwrap();
+        let ask = |operation: &str| {
+            let cancel = AtomicBool::new(false);
+            query(root.path(), operation, "zebra", "", "test", &cancel).unwrap()
+        };
+        assert!(ask("find").contains("Nothing in the project mentions zebra."));
+        let filler = "zebra ".repeat(100_000);
+        std::fs::write(root.path().join("herd.json"), &filler).unwrap();
+        let found = ask("find");
+        assert!(found.contains("plain text: herd.json."), "{found}");
+        assert!(!ask("impact").contains("herd.json"));
+        let told = coverage(root.path());
+        assert!(told.contains("plain text: herd.json."), "{told}");
+        // Code over the file tools' own limit is the only code left out.
+        std::fs::write(root.path().join("herd.rs"), filler.repeat(6)).unwrap();
+        let found = ask("impact");
+        assert!(found.contains("not read all code: herd.rs"), "{found}");
+    }
+
     /// Write every link between functions, for tests/map_accuracy.py.
     #[test]
     #[ignore = "a measurement, not a check"]
@@ -2560,7 +2672,7 @@ mod tests {
         let project = std::env::var("SIECODE_MAP_PROJECT").unwrap();
         let cancel = AtomicBool::new(false);
         let index = project_search::sync(Path::new(&project), &cancel).unwrap();
-        let map = Map::new(&index.db, &cancel).unwrap();
+        let map = Map::new(&index, &cancel).unwrap();
         for symbol in map.symbols("s.kind IN ('fn', 'method')", []).unwrap() {
             println!("fn\t{}\t{}:{}", symbol.full(), symbol.path, symbol.line);
             for (used, line, sure) in map.uses(&symbol).unwrap() {
