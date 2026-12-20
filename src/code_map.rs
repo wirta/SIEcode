@@ -8,6 +8,7 @@
 //! asked, so a changed file never leaves stale ones behind. As in SIE, a connection that cannot
 //! be shown is unknown, not absent: what may be one is reported as possible.
 use crate::code_parser::{self, EXTERNAL, RELATIVE, join, last};
+use crate::project_search::Held;
 use crate::{agent_history, knowledge, project_search};
 use rusqlite::{Connection, Row, params};
 use serde_json::{Value, json};
@@ -169,37 +170,32 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
 }
 
 /// How an agent should use the map. Every agent that is offered the map gets this text.
-pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript, Python and PHP, where WordPress hooks are definitions named after the hook that lead from where it runs to its callbacks. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions and the functions whose source mentions them. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. history: earlier conversations of every agent in this project, this one included from before it was compacted; target is words, or empty for the latest sessions and where each stopped. message: one of them exactly; target is its number, optionally followed by an offset. learn: keep what you established that a later task will need and the code does not say by itself, such as where data lives, how a feature flows through files or systems, a convention, a pitfall or the state of long work; target is what it is about (a name, file or topic), to is the fact, citing its places as file:line or file:first-last. find shows learned facts first, then where earlier tasks about the same words read and edited files, and explain and impact show the facts about their target; each fact has its state; CHECK means its cited lines changed since, so verify before relying on it. forget: target is a fact's number, to is why; use it for a fact that is wrong or no longer holds, after learning the correct one. feedback: only when SIECode's instructions ask for it; target is the part of SIECode, to is the report. terminal: what the user's terminals in SIECode show: the commands the user ran, their output and the exit code of each that failed; target is a terminal's name, or empty for all. Read it when the user refers to something they ran or to an error they see, instead of asking them to copy it. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
+pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript, Python and PHP, where WordPress hooks are definitions named after the hook that lead from where it runs to its callbacks. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions, files of any kind so named, and the functions whose source mentions them. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. history: earlier conversations of every agent in this project, this one included from before it was compacted; target is words, or empty for the latest sessions and where each stopped. message: one of them exactly; target is its number, optionally followed by an offset. learn: keep what you established that a later task will need and the code does not say by itself, such as where data lives, how a feature flows through files or systems, a convention, a pitfall or the state of long work; target is what it is about (a name, file or topic), to is the fact, citing its places as file:line or file:first-last. find shows learned facts first, then where earlier tasks about the same words read and edited files, and explain and impact show the facts about their target; each fact has its state; CHECK means its cited lines changed since, so verify before relying on it. forget: target is a fact's number, to is why; use it for a fact that is wrong or no longer holds, after learning the correct one. feedback: only when SIECode's instructions ask for it; target is the part of SIECode, to is the report. terminal: what the user's terminals in SIECode show: the commands the user ran, their output and the exit code of each that failed; target is a terminal's name, or empty for all. Read it when the user refers to something they ran or to an error they see, instead of asking them to copy it. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
 
 /// What explain, impact and path can read in this project, for the agents' instructions: how
-/// many of its source files are code the map understands, and the most common other kinds.
+/// many of its text files are code the map understands, and the most common other kinds.
 /// Empty when the map reads them all.
 pub fn coverage(project: &Path) -> String {
     let mut mapped = 0;
     let mut other: BTreeMap<String, usize> = BTreeMap::new();
     let mut large = Vec::new();
-    let _ = project_search::walk(project, &AtomicBool::new(false), &mut |path, entry| {
-        if entry
-            .metadata()
-            .is_ok_and(|info| project_search::too_large(&path, info.len()))
-        {
-            large.push(path);
-            return Ok(true);
+    let _ = project_search::each(project, &mut |path, held| match held {
+        Held::Outline | Held::Unread => large.push(path),
+        Held::Name => {}
+        Held::Whole if code_parser::supports(&path) => mapped += 1,
+        Held::Whole => {
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            let kind = name
+                .rsplit_once('.')
+                .map_or_else(|| name.to_owned(), |(_, end)| format!(".{end}"));
+            *other.entry(kind.to_lowercase()).or_default() += 1;
         }
-        if code_parser::supports(&path) {
-            mapped += 1;
-        } else {
-            let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
-            *other
-                .entry(format!(".{}", extension.to_lowercase()))
-                .or_default() += 1;
-        }
-        Ok(true)
     });
     let large = match large.len() {
         0 => String::new(),
         _ => format!(
-            " Too large for the map and its find, so search them as plain text: {}.",
+            " Of large files find holds only the name or an outline, so search inside these as \
+             plain text: {}.",
             named(&large)
         ),
     };
@@ -217,15 +213,25 @@ pub fn coverage(project: &Path) -> String {
         .join(", ");
     if mapped == 0 {
         return format!(
-            "None of this project's {total} source files are code the map understands ({kinds}), \
+            "None of this project's {total} text files are code the map understands ({kinds}), \
              so do not ask it explain, impact or path; find still searches their text.{large}"
         );
     }
     format!(
-        "explain, impact and path understand {mapped} of this project's {total} source files. The \
+        "explain, impact and path understand {mapped} of this project's {total} text files. The \
          others ({kinds}) are reached only by find's text search or plain search, so read them \
          directly instead of asking the map about their structure.{large}"
     )
+}
+
+/// What the map says of a file it does not hold whole.
+fn held_as(held: Held) -> &'static str {
+    match held {
+        Held::Whole => "",
+        Held::Outline => " (large; find holds an outline)",
+        Held::Name => " (not text)",
+        Held::Unread => " (not read, for size)",
+    }
 }
 
 /// The first few of these files, and how many more there are.
@@ -1457,8 +1463,17 @@ impl<'a> Map<'a> {
         // around each line, and outside tests.
         let mut places = Vec::new();
         let files = project_search::best_files(self.db, &words.join(" "), 40)?;
-        for (rank, (file, path, body)) in files.iter().enumerate() {
+        for (rank, found) in files.iter().enumerate() {
+            let (file, path, body) = (&found.id, &found.path, &found.body);
             if self.test_files.contains(file) {
+                continue;
+            }
+            if found.outline {
+                places.extend(
+                    outline_place(body, &words).map(|(matched, line)| {
+                        (matched, rank, format!("  {path} (outline)  {line}"))
+                    }),
+                );
                 continue;
             }
             let symbols = self.symbols(
@@ -1489,25 +1504,68 @@ impl<'a> Map<'a> {
             }
         }
         places.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        text.push_str(&self.files_named(&words)?);
         if !places.is_empty() {
-            let _ = writeln!(text, "\nWritten in ({}):", places.len());
-            for (_, _, place) in places.iter().take(25) {
+            let total = places.len();
+            // One file that says the words everywhere does not hide the others.
+            let mut shown: HashMap<usize, usize> = HashMap::new();
+            places.retain(|(_, rank, _)| {
+                let count = shown.entry(*rank).or_default();
+                *count += 1;
+                *count <= 6
+            });
+            places.truncate(25);
+            let _ = writeln!(text, "\nWritten in ({total}):");
+            for (_, _, place) in &places {
                 let _ = writeln!(text, "{place}");
             }
-            more(&mut text, places.len(), 25);
+            more(&mut text, total, places.len());
         }
         if text.is_empty() {
             let words = words.join(" or ");
             return Ok(match self.skipped.len() {
                 0 => format!("Nothing in the project mentions {words}."),
                 _ => format!(
-                    "Nothing the map has read mentions {words}. It leaves out large files, so \
-                     search these as plain text: {}.",
+                    "Nothing the map has read mentions {words}. Of large files it holds only the \
+                     name or an outline, so search these as plain text: {}.",
                     named(self.skipped)
                 ),
             });
         }
         text.push_str("\nAsk explain or impact about a name above, then read only its lines.");
+        Ok(text)
+    }
+
+    /// Files outside the map named with these words: images, sounds, data and documents.
+    fn files_named(&self, words: &[String]) -> Result<String, String> {
+        let files = self.rows(
+            "SELECT f.path, f.held FROM source_files f
+             LEFT JOIN code_files c ON c.file = f.id WHERE c.file IS NULL",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, Held::from(row.get::<_, i64>(1)?))),
+        )?;
+        let mut named: Vec<(usize, String)> = files
+            .into_iter()
+            .filter_map(|(path, held)| {
+                let name = name_words(path.rsplit('/').next().unwrap_or(&path));
+                // A shorter word, such as "in", begins too many names.
+                let matched = words
+                    .iter()
+                    .filter(|word| word.len() > 2)
+                    .filter(|word| name.iter().any(|part| part.starts_with(word.as_str())))
+                    .count();
+                (matched > 0).then(|| (matched, path + held_as(held)))
+            })
+            .collect();
+        named.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut text = String::new();
+        if !named.is_empty() {
+            let _ = writeln!(text, "\nFiles so named ({}):", named.len());
+            for (_, file) in named.iter().take(10) {
+                let _ = writeln!(text, "  {file}");
+            }
+            more(&mut text, named.len(), 10);
+        }
         Ok(text)
     }
 
@@ -1695,7 +1753,7 @@ impl<'a> Map<'a> {
 
     /// The definitions that stand for one end of a connection.
     fn end(&self, target: &str) -> Result<Vec<Symbol>, String> {
-        if let Some((id, _)) = self.file(target)? {
+        if let Some((id, ..)) = self.file(target)? {
             return self.symbols("s.file = ?1 AND s.kind <> 'impl'", [id]);
         }
         let mut found = self.find(target)?;
@@ -1789,7 +1847,7 @@ impl<'a> Map<'a> {
 
     /// What agents learned about a target: a file, or a definition by its name and lines.
     fn learned(&self, project: &Path, target: &str) -> Result<String, String> {
-        let facts = if let Some((_, path)) = self.file(target)? {
+        let facts = if let Some((_, path, _)) = self.file(target)? {
             knowledge::about(self.db, project, &[], &[(&path, 0, 0)])?
         } else {
             let found = self.find(target)?;
@@ -1808,19 +1866,19 @@ impl<'a> Map<'a> {
         })
     }
 
-    fn file(&self, path: &str) -> Result<Option<(i64, String)>, String> {
+    fn file(&self, path: &str) -> Result<Option<(i64, String, Held)>, String> {
         Ok(self
             .rows(
-                "SELECT id, path FROM source_files WHERE path = ?1",
+                "SELECT id, path, held FROM source_files WHERE path = ?1",
                 [path.replace('\\', "/")],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?.into())),
             )?
             .pop())
     }
 
     fn overview(&self, target: &str) -> Result<String, String> {
-        if let Some((id, path)) = self.file(target)? {
-            return self.file_overview(id, &path);
+        if let Some((id, path, held)) = self.file(target)? {
+            return self.file_overview(id, &path, held);
         }
         let folder = target.replace('\\', "/");
         let folder = folder.trim_matches('/').trim_start_matches("./");
@@ -1834,9 +1892,10 @@ impl<'a> Map<'a> {
             path: String,
             lines: Option<usize>,
             doc: String,
+            held: Held,
         }
         let files = self.rows(
-            "SELECT f.id, f.path, c.lines, c.doc FROM source_files f
+            "SELECT f.id, f.path, c.lines, c.doc, f.held FROM source_files f
              LEFT JOIN code_files c ON c.file = f.id
              WHERE substr(f.path, 1, length(?1)) = ?1 ORDER BY f.path",
             [&prefix],
@@ -1846,6 +1905,7 @@ impl<'a> Map<'a> {
                     path: row.get(1)?,
                     lines: row.get(2)?,
                     doc: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    held: row.get::<_, i64>(4)?.into(),
                 })
             },
         )?;
@@ -1854,14 +1914,14 @@ impl<'a> Map<'a> {
         }
         let mapped: Vec<_> = files.iter().filter(|file| file.lines.is_some()).collect();
         let mut text = format!(
-            "{} source files, {} in the map, {} lines.\n",
+            "{} files, {} of them code in the map, {} lines.\n",
             files.len(),
             mapped.len(),
             mapped.iter().filter_map(|file| file.lines).sum::<usize>()
         );
         if mapped.len() > MAX_FILES {
             let mut folders: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-            for file in &mapped {
+            for file in &files {
                 let rest = &file.path[prefix.len()..];
                 let part = rest.find('/').map_or(rest, |end| &rest[..=end]);
                 let entry = folders.entry(part).or_default();
@@ -1870,10 +1930,18 @@ impl<'a> Map<'a> {
             }
             text.push_str("Ask for an overview of one of these:\n");
             for (folder, (files, lines)) in folders {
-                let _ = writeln!(text, "  {prefix}{folder}  {files} files, {lines} lines");
+                let _ = write!(text, "  {prefix}{folder}");
+                if folder.ends_with('/') {
+                    let _ = write!(text, "  {files} files");
+                }
+                if lines > 0 {
+                    let _ = write!(text, "  {lines} lines of code");
+                }
+                text.push('\n');
             }
             return Ok(text);
         }
+        let others: Vec<_> = files.iter().filter(|file| file.lines.is_none()).collect();
         for file in mapped {
             let _ = write!(text, "{} ({})", file.path, file.lines.unwrap_or(0));
             if !file.doc.is_empty() {
@@ -1888,6 +1956,13 @@ impl<'a> Map<'a> {
                 let _ = write!(text, "\n  uses {}", names.join(", "));
             }
             text.push('\n');
+        }
+        if !others.is_empty() {
+            let _ = writeln!(text, "Other files ({}):", others.len());
+            for file in others.iter().take(40) {
+                let _ = writeln!(text, "  {}{}", file.path, held_as(file.held));
+            }
+            more(&mut text, others.len(), 40);
         }
         Ok(text)
     }
@@ -1933,16 +2008,22 @@ impl<'a> Map<'a> {
         Ok(used)
     }
 
-    fn file_overview(&self, id: i64, path: &str) -> Result<String, String> {
+    fn file_overview(&self, id: i64, path: &str, held: Held) -> Result<String, String> {
         let about = self.rows(
             "SELECT lines, doc FROM code_files WHERE file = ?1",
             [id],
             |row| Ok((row.get::<_, usize>(0)?, row.get::<_, String>(1)?)),
         )?;
         let Some((lines, doc)) = about.into_iter().next() else {
-            return Ok(format!(
-                "{path} is indexed for search, but its language is not in the map. Use read."
-            ));
+            return Ok(match held {
+                Held::Whole => format!(
+                    "{path} is indexed for search, but its language is not in the map. Use read."
+                ),
+                _ => format!(
+                    "{path}{}. find with its name shows what mentions it.",
+                    held_as(held)
+                ),
+            });
         };
         let mut text = format!("{path}, {lines} lines. {doc}\n");
         let mut symbols = self.symbols(
@@ -2031,6 +2112,46 @@ fn more(text: &mut String, total: usize, shown: usize) {
     if total > shown {
         let _ = writeln!(text, "  … and {} more", total - shown);
     }
+}
+
+/// The words of a file's name, such as those of `ObliqueShadow.fx` or `bow-load.ogg`, each with
+/// what follows it, so that a search for `bow-load` finds it too.
+fn name_words(name: &str) -> Vec<String> {
+    let mut before = ' ';
+    let mut starts = Vec::new();
+    for (at, c) in name.char_indices() {
+        if c.is_alphanumeric()
+            && (!before.is_alphanumeric() || (c.is_uppercase() && before.is_lowercase()))
+        {
+            starts.push(at);
+        }
+        before = c;
+    }
+    starts
+        .into_iter()
+        .map(|at| name[at..].to_lowercase())
+        .collect()
+}
+
+/// The line of an outline with the most of these words, from just before the first of them.
+fn outline_place(outline: &str, words: &[String]) -> Option<(usize, String)> {
+    let mut best: Option<(usize, String)> = None;
+    for line in outline.lines().skip(1) {
+        let lower = line.to_lowercase();
+        let found: Vec<usize> = words
+            .iter()
+            .filter_map(|word| lower.find(word.as_str()))
+            .collect();
+        let Some(&first) = found.iter().min() else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(most, _)| found.len() > *most) {
+            let skipped = lower[..first].chars().count().saturating_sub(40);
+            let part: String = line.chars().skip(skipped).take(110).collect();
+            best = Some((found.len(), part.trim().to_owned()));
+        }
+    }
+    best
 }
 
 /// Methods that give the same value, its copy or another view of the same elements.
@@ -2623,7 +2744,7 @@ mod tests {
         std::fs::write(root.path().join("notes.md"), "# Notes").unwrap();
         let told = coverage(root.path());
         assert!(
-            told.contains("understand 1 of this project's 4 source files"),
+            told.contains("understand 1 of this project's 4 text files"),
             "{told}"
         );
         assert!(told.contains("(.css 2, .md 1)"), "{told}");
@@ -2644,6 +2765,50 @@ mod tests {
     }
 
     #[test]
+    fn files_that_are_not_code_are_found_by_name() {
+        let root = project(&[("src/main.rs", "fn main() { play(\"gale.ogg\"); }\n")]);
+        std::fs::write(root.path().join("gale.ogg"), b"OggS\0\x02\0\0").unwrap();
+        std::fs::write(root.path().join("nightingale.txt"), "a bird").unwrap();
+        let found = ask(&root, "find gale");
+        assert!(
+            found.contains("Files so named (1):\n  gale.ogg (not text)"),
+            "{found}"
+        );
+        assert!(found.contains("src/main.rs:1"), "{found}");
+        let all = ask(&root, "overview");
+        assert!(
+            all.contains("Other files (2):\n  gale.ogg (not text)\n  nightingale.txt"),
+            "{all}"
+        );
+        assert!(ask(&root, "overview gale.ogg").starts_with("gale.ogg (not text)."));
+        assert!(!coverage(root.path()).contains(".ogg"));
+        assert_eq!(
+            name_words("ObliqueShadow-low.fx"),
+            ["obliqueshadow-low.fx", "shadow-low.fx", "low.fx", "fx"]
+        );
+    }
+
+    #[test]
+    fn a_name_in_large_data_is_found_in_its_outline() {
+        let swords: serde_json::Map<_, _> = (0..9_000)
+            .map(|at| {
+                (
+                    format!("sword_{at}"),
+                    serde_json::json!({"Notes":"x".repeat(60)}),
+                )
+            })
+            .collect();
+        let root = project(&[("src/main.rs", "fn main() {}\n")]);
+        std::fs::write(
+            root.path().join("items.json"),
+            serde_json::Value::Object(swords).to_string(),
+        )
+        .unwrap();
+        let found = ask(&root, "find sword_1");
+        assert!(found.contains("items.json (outline)"), "{found}");
+    }
+
+    #[test]
     fn an_empty_answer_names_what_was_not_read() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("main.rs"), "fn main() {}").unwrap();
@@ -2652,7 +2817,8 @@ mod tests {
             query(root.path(), operation, "zebra", "", "test", &cancel).unwrap()
         };
         assert!(ask("find").contains("Nothing in the project mentions zebra."));
-        let filler = "zebra ".repeat(100_000);
+        // Past the beginning, which is what the outline of such a file holds.
+        let filler = "horse\n".repeat(30) + &"zebra ".repeat(100_000);
         std::fs::write(root.path().join("herd.json"), &filler).unwrap();
         let found = ask("find");
         assert!(found.contains("plain text: herd.json."), "{found}");

@@ -107,8 +107,11 @@ Before every answer SIECode rereads the files whose size or modification time ch
 which program changed them. There is no index to rebuild and no stale answer. It covers Rust, C#,
 JavaScript, TypeScript, Python and PHP, with its own parser: no compiler, language server or
 third-party parsing library. WordPress hooks are followed from where they run to their callbacks.
-Files that `.gitignore` leaves out are left out, and agents are told which files the map does not
-read, so they know when to search instead.
+
+Every other file is listed too: text of any kind is searched, large data files are kept as an
+outline, and images and sounds are found by name. Files that `.gitignore` leaves out are left out,
+and so are files that hold keys and passwords. Agents are told which files the map does not read
+whole, so they know when to search instead.
 
 ### Memory that survives compaction and new sessions
 

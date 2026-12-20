@@ -8,6 +8,7 @@ mod agent_history;
 mod agent_process;
 mod code_map;
 mod code_parser;
+mod data_outline;
 #[cfg(windows)]
 mod desktop;
 mod file_review;

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The project's source on disk as a searchable index that is brought up to date on every use.
-use crate::{code_map, code_parser, file_review, memory};
+use crate::{code_map, code_parser, data_outline, file_review, memory};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -14,19 +14,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const MAX_FILES: usize = 12_000;
 const MAX_ENTRIES: usize = 50_000;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
-/// Text that is not code, such as data and exports, is read up to this size.
+/// Text that is not code, such as data and exports, is indexed whole up to this size. Of a larger
+/// file only an outline is kept, so that its values do not crowd out the rest.
 const MAX_TEXT_SIZE: u64 = 512 * 1024;
+/// A file is read for its outline up to this size.
+const MAX_OUTLINED: u64 = 16 * 1024 * 1024;
 const BATCH: usize = 64;
 /// Raise the last digits when the tables change.
-const VERSION: i64 = code_parser::VERSION * 100 + 2;
-const EXTENSIONS: &[&str] = &[
-    "rs", "go", "py", "js", "mjs", "cjs", "jsx", "ts", "tsx", "html", "htm", "css", "scss", "json",
-    "mts", "cts", "pyi", "jsonc", "toml", "yaml", "yml", "xml", "md", "txt", "c", "h", "cpp",
-    "hpp", "cs", "java", "sql", "sh", "ps1", "bat", "php",
-];
+const VERSION: i64 = code_parser::VERSION * 100 + 3;
 
-/// Visit project text files by relative path until `visit` returns false. What the project's
-/// `.gitignore` files leave out of Git is left out here too: builds, exports and backups.
+/// Visit the project's files by relative path until `visit` returns false, whatever their kind.
+/// What the project's `.gitignore` files leave out of Git is left out here too: builds, exports
+/// and backups. So are secrets and the folders of tools (`file_review::allowed_component`).
 /// False when the project has more entries than are looked through.
 pub fn walk(
     project: &Path,
@@ -85,7 +84,7 @@ pub fn walk(
                 }
                 continue;
             }
-            if !kind.is_file() || !is_source(&path) {
+            if !kind.is_file() {
                 continue;
             }
             if !visit(relative, &entry)? {
@@ -219,20 +218,105 @@ fn glob(pattern: &[u8], text: &[u8]) -> bool {
     }
 }
 
-fn is_source(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
+/// How much of a file the index holds, as its table keeps it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    Whole = 0,
+    /// Large data: an outline of it.
+    Outline = 1,
+    /// Not text, such as an image: its name.
+    Name = 2,
+    /// Text left out for its size, or because the project has too much of it: its name.
+    Unread = 3,
 }
 
-/// Whether the index leaves a file out for its size. Code is read as far as the file tools
-/// read it: a project's central file can be the largest one.
-pub fn too_large(path: &str, size: u64) -> bool {
-    size > if code_parser::supports(path) {
+impl From<i64> for Held {
+    fn from(kept: i64) -> Self {
+        match kept {
+            1 => Self::Outline,
+            2 => Self::Name,
+            3 => Self::Unread,
+            _ => Self::Whole,
+        }
+    }
+}
+
+/// A file as the index has it.
+struct Known {
+    id: i64,
+    size: u64,
+    modified: i64,
+    held: Held,
+}
+
+fn known(db: &Connection) -> Result<HashMap<String, Known>, String> {
+    db.prepare("SELECT path, id, size, modified, held FROM source_files")
+        .map_err(error)?
+        .query_map([], |row| {
+            let known = Known {
+                id: row.get(1)?,
+                size: row.get(2)?,
+                modified: row.get(3)?,
+                held: row.get::<_, i64>(4)?.into(),
+            };
+            Ok((row.get(0)?, known))
+        })
+        .map_err(error)?
+        .collect::<Result<_, _>>()
+        .map_err(error)
+}
+
+/// How much of a file is to be held for its kind and size. Only a new or changed file is opened
+/// to see whether it is text. One that cannot be opened counts as text, so it is not taken for
+/// an image.
+fn held(project: &Path, path: &str, size: u64, unchanged: Option<Held>) -> Held {
+    let text = match unchanged {
+        Some(held) => held != Held::Name,
+        None => file_review::is_text(project, path).unwrap_or(true),
+    };
+    if text {
+        held_text(path, size)
+    } else {
+        Held::Name
+    }
+}
+
+/// Code is read as far as the file tools read it: a project's central file can be its largest.
+fn held_text(path: &str, size: u64) -> Held {
+    let whole = if code_parser::supports(path) {
         file_review::MAX_FILE
     } else {
         MAX_TEXT_SIZE
+    };
+    if size <= whole {
+        Held::Whole
+    } else if size <= MAX_OUTLINED && !code_parser::supports(path) {
+        Held::Outline
+    } else {
+        Held::Unread
     }
+}
+
+/// How the index has a file, if the file has not changed since.
+fn unchanged(known: Option<Known>, info: &fs::Metadata) -> Option<Held> {
+    known
+        .filter(|known| (known.size, known.modified) == (info.len(), modified(info)))
+        .map(|known| known.held)
+}
+
+/// Visit every file with how much of it the index is to hold, without bringing it up to date.
+pub fn each(project: &Path, visit: &mut dyn FnMut(String, Held)) -> Result<(), String> {
+    // What the index knows spares opening the files; without it they are all opened.
+    let mut known = open(project).and_then(|db| known(&db)).unwrap_or_default();
+    walk(project, &AtomicBool::new(false), &mut |path, entry| {
+        if let Ok(info) = entry.metadata() {
+            let unchanged = unchanged(known.remove(&path), &info);
+            let held = held(project, &path, info.len(), unchanged);
+            visit(path, held);
+        }
+        Ok(true)
+    })?;
+    Ok(())
 }
 
 /// What is in the index and how it got there.
@@ -242,7 +326,7 @@ pub struct Index {
     /// Files read for this call, because they were new or had changed.
     pub updated: usize,
     pub removed: usize,
-    /// Source files left out for their size, or because the project has too many.
+    /// Text files not held whole: large ones, and those past what a project may have.
     pub skipped: Vec<String>,
     /// False when the project has more entries than were looked through.
     pub whole: bool,
@@ -252,41 +336,45 @@ pub struct Index {
 /// changed them. Every query starts here, so nothing else needs to announce its edits.
 pub fn sync(project: &Path, cancel: &AtomicBool) -> Result<Index, String> {
     let mut db = open(project)?;
-    let mut known: HashMap<String, (i64, u64, i64)> = db
-        .prepare("SELECT path, id, size, modified FROM source_files")
-        .map_err(error)?
-        .query_map([], |row| {
-            Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?)))
-        })
-        .map_err(error)?
-        .collect::<Result<_, _>>()
-        .map_err(error)?;
+    let mut known = known(&db)?;
     let mut changed = Vec::new();
     let mut files = 0;
+    let mut texts = 0;
     let mut bytes = 0;
     let mut skipped = Vec::new();
     let whole = walk(project, cancel, &mut |relative, entry| {
         let Ok(info) = entry.metadata() else {
             return Ok(true);
         };
-        if too_large(&relative, info.len()) || files >= MAX_FILES || bytes + info.len() > MAX_BYTES
-        {
-            skipped.push(relative);
-            return Ok(true);
+        let size = info.len();
+        let before = unchanged(known.remove(&relative), &info);
+        let mut now = held(project, &relative, size, before);
+        let read = match now {
+            Held::Whole => size,
+            Held::Outline => data_outline::MAX_OUTLINE as u64,
+            Held::Name | Held::Unread => 0,
+        };
+        if matches!(now, Held::Whole | Held::Outline) {
+            if texts >= MAX_FILES || bytes + read > MAX_BYTES {
+                now = Held::Unread;
+            } else {
+                texts += 1;
+                bytes += read;
+            }
+        }
+        if matches!(now, Held::Outline | Held::Unread) {
+            skipped.push(relative.clone());
         }
         files += 1;
-        bytes += info.len();
-        let modified = modified(&info);
-        let before = known.remove(&relative);
-        if before.is_none_or(|(_, size, time)| (size, time) != (info.len(), modified)) {
-            changed.push((relative, info.len(), modified));
+        if before != Some(now) {
+            changed.push((relative, size, modified(&info), now));
         }
         Ok(true)
     })?;
     let removed = known.len();
     if removed > 0 {
         let tx = write(&mut db)?;
-        for (id, _, _) in known.values() {
+        for Known { id, .. } in known.values() {
             forget(&tx, *id)?;
             tx.execute("DELETE FROM source_files WHERE id = ?1", [id])
                 .map_err(error)?;
@@ -296,22 +384,29 @@ pub fn sync(project: &Path, cancel: &AtomicBool) -> Result<Index, String> {
     // Short transactions let the conversation be saved while a large project is indexed.
     for batch in changed.chunks(BATCH) {
         let tx = write(&mut db)?;
-        for (path, size, modified) in batch {
+        for (path, size, modified, held) in batch {
             if cancel.load(Ordering::Acquire) {
                 return Err("Project scan cancelled".into());
             }
             let id = tx
                 .query_row(
-                    "INSERT INTO source_files(path, size, modified) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(path) DO UPDATE SET size = ?2, modified = ?3 RETURNING id",
-                    params![path, size, modified],
+                    "INSERT INTO source_files(path, size, modified, held) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(path) DO UPDATE SET size = ?2, modified = ?3, held = ?4
+                     RETURNING id",
+                    params![path, size, modified, *held as i64],
                     |row| row.get(0),
                 )
                 .map_err(error)?;
             forget(&tx, id)?;
             // A file that cannot be read is remembered, but has no content. One in an older
             // encoding is read with its unknown characters replaced.
-            let Ok(body) = file_review::read_lossy(project, path) else {
+            let body = match held {
+                Held::Whole => file_review::read_lossy(project, path),
+                Held::Outline => file_review::read_up_to(project, path, MAX_OUTLINED)
+                    .map(|text| data_outline::outline(path, &text)),
+                Held::Name | Held::Unread => continue,
+            };
+            let Ok(body) = body else {
                 continue;
             };
             tx.prepare_cached("INSERT INTO source_text(rowid, body) VALUES (?1, ?2)")
@@ -337,7 +432,7 @@ pub fn rebuild(project: &Path, cancel: &AtomicBool) -> Result<String, String> {
         .execute("UPDATE source_files SET modified = -1", [])
         .map_err(error)?;
     let index = sync(project, cancel)?;
-    Ok(format!("Indexed {} source files.", index.files))
+    Ok(format!("Indexed {} files.", index.files))
 }
 
 /// The words of a query as a full-text match for any of them.
@@ -355,22 +450,33 @@ pub(crate) fn match_any(query: &str) -> Result<String, String> {
     Ok(terms)
 }
 
-/// The indexed files that best match any of the words, with their text.
-pub fn best_files(
-    db: &Connection,
-    query: &str,
-    limit: usize,
-) -> Result<Vec<(i64, String, String)>, String> {
+/// An indexed file that matches a search.
+pub struct Match {
+    pub id: i64,
+    pub path: String,
+    /// The file's text, or the outline of a large one.
+    pub body: String,
+    pub outline: bool,
+}
+
+/// The indexed files that best match any of the words. Outlines come after the files held whole:
+/// they are lists of names, which match many words.
+pub fn best_files(db: &Connection, query: &str, limit: usize) -> Result<Vec<Match>, String> {
     let terms = match_any(query)?;
     db.prepare_cached(
-        "SELECT f.id, f.path, source_text.body
+        "SELECT f.id, f.path, source_text.body, f.held = 1
          FROM source_text JOIN source_files f ON f.id = source_text.rowid
-         WHERE source_text MATCH ?1 ORDER BY bm25(source_text) LIMIT ?2",
+         WHERE source_text MATCH ?1 ORDER BY f.held, bm25(source_text) LIMIT ?2",
     )
     .and_then(|mut statement| {
         statement
             .query_map(params![terms, limit], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok(Match {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    body: row.get(2)?,
+                    outline: row.get(3)?,
+                })
             })?
             .collect()
     })
@@ -382,9 +488,9 @@ pub fn search(project: &Path, query: &str, cancel: &AtomicBool) -> Result<String
     let db = sync(project, cancel)?.db;
     let mut statement = db
         .prepare(
-            "SELECT f.path, snippet(source_text, 0, '[', ']', ' … ', 18)
+            "SELECT f.path || iif(f.held = 1, ' (outline)', ''), snippet(source_text, 0, '[', ']', ' … ', 18)
          FROM source_text JOIN source_files f ON f.id = source_text.rowid
-         WHERE source_text MATCH ?1 ORDER BY bm25(source_text) LIMIT 20",
+         WHERE source_text MATCH ?1 ORDER BY f.held, bm25(source_text) LIMIT 20",
         )
         .map_err(error)?;
     let mut rows = statement.query([terms]).map_err(error)?;
@@ -452,7 +558,8 @@ fn open(project: &Path) -> Result<Connection, String> {
             id INTEGER PRIMARY KEY,
             path TEXT NOT NULL UNIQUE,
             size INTEGER NOT NULL,
-            modified INTEGER NOT NULL
+            modified INTEGER NOT NULL,
+            held INTEGER NOT NULL
          );
          CREATE TABLE source_version(version INTEGER NOT NULL);",
     )
@@ -487,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn large_code_is_read_and_large_data_is_named() {
+    fn large_code_is_read_and_large_data_is_outlined() {
         let root = tempfile::tempdir().unwrap();
         let filler = "// filler\n".repeat(60_000);
         assert!(filler.len() as u64 > MAX_TEXT_SIZE);
@@ -496,15 +603,55 @@ mod tests {
             format!("class World {{\n{filler}void Tick() {{}}\n}}\n"),
         )
         .unwrap();
-        fs::write(root.path().join("mesh.json"), &filler).unwrap();
+        let points = "12345,".repeat(100_000);
+        let mesh = format!(r#"{{"Name":"Anvil","Points":[{points}0]}}"#);
+        fs::write(root.path().join("mesh.json"), mesh).unwrap();
         // Written in Windows-1252.
         fs::write(root.path().join("old.cs"), b"class Old { /* \xe4 */ }").unwrap();
         let index = sync(root.path(), &AtomicBool::new(false)).unwrap();
         assert_eq!(index.skipped, ["mesh.json"]);
         assert!(index.whole);
-        for word in ["Tick", "Old"] {
+        for word in ["Tick", "Old", "Anvil"] {
             assert_eq!(best_files(&index.db, word, 5).unwrap().len(), 1, "{word}");
         }
+        assert!(best_files(&index.db, "Anvil", 5).unwrap()[0].outline);
+        assert!(best_files(&index.db, "12345", 5).unwrap().is_empty());
+        let found = search(root.path(), "Anvil", &AtomicBool::new(false)).unwrap();
+        assert!(found.contains("mesh.json (outline)"), "{found}");
+    }
+
+    #[test]
+    fn every_file_is_listed_and_text_of_any_kind_is_read() {
+        let root = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let write = |name: &str, bytes: &[u8]| fs::write(root.path().join(name), bytes).unwrap();
+        write("glow.fx", b"float4 unique_glow() {}");
+        write("Makefile", b"unique_make:");
+        let wide: Vec<u8> = "\u{feff}unique_wide"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        write("wide.sln", &wide);
+        write("logo.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR unique_image");
+        write("server.pem", b"unique_secret");
+        write(
+            "deploy",
+            b"-----BEGIN OPENSSH PRIVATE KEY-----\nunique_key\n",
+        );
+        // server.pem is not even listed.
+        let index = sync(root.path(), &cancel).unwrap();
+        assert_eq!((index.files, index.skipped.len()), (5, 0));
+        let found = |query: &str| search(root.path(), query, &cancel).unwrap();
+        assert!(found("unique_glow").contains("glow.fx"));
+        assert!(found("unique_make").contains("Makefile"));
+        assert!(found("unique_wide").contains("wide.sln"));
+        for hidden in ["unique_image", "unique_secret", "unique_key"] {
+            assert_eq!(found(hidden), "No indexed source matches.");
+        }
+        assert_eq!(sync(root.path(), &cancel).unwrap().updated, 0);
+        // An image replaced by text is read.
+        write("logo.png", b"unique_image as text");
+        assert!(found("unique_image").contains("logo.png"));
     }
 
     #[test]
@@ -538,8 +685,10 @@ mod tests {
         assert_eq!(
             files,
             [
+                ".gitignore",
                 "keep.tmp.php",
                 "main.php",
+                "site/.gitignore",
                 "site/export/page.html",
                 "snapshots/a/b/notes.md"
             ]

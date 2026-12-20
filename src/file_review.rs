@@ -42,7 +42,22 @@ const SECRETS: &[&str] = &[
     "id_ed25519",
     "credentials.json",
     "secrets.json",
+    "id_ecdsa",
+    "id_dsa",
+    "credentials",
+    ".netrc",
+    "_netrc",
+    ".npmrc",
+    ".pypirc",
+    ".htpasswd",
+    ".git-credentials",
 ];
+/// Kinds of files that hold keys, certificates with keys, or passwords.
+const SECRET_KINDS: &[&str] = &[
+    "pem", "key", "p8", "p12", "pfx", "ppk", "jks", "keystore", "kdbx", "tfvars", "tfstate",
+];
+/// How much of a file's beginning tells whether it is text.
+const HEAD: u64 = 8 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
@@ -479,11 +494,56 @@ pub fn project_relative(project: &Path, raw: &str) -> Result<String, String> {
 }
 
 pub fn read_lossy(project: &Path, name: &str) -> Result<String, String> {
-    let bytes = read_bytes(&target(project, name)?)?.ok_or("Project file does not exist")?;
-    Ok(match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
-    })
+    read_up_to(project, name, MAX_FILE)
+}
+
+/// A file's text up to a size, with what its encoding does not explain replaced.
+pub fn read_up_to(project: &Path, name: &str, limit: u64) -> Result<String, String> {
+    let bytes =
+        read_limited(&target(project, name)?, limit)?.ok_or("Project file does not exist")?;
+    Ok(decode(bytes))
+}
+
+fn decode(bytes: Vec<u8>) -> String {
+    let wide = |unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| unit(*pair))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes.as_slice() {
+        [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
+        _ => String::from_utf8(bytes)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
+    }
+}
+
+/// Whether a file is text, by how it begins. A private key is not taken as text, whatever the
+/// file is called, so that it is not read into an index or a search.
+pub fn is_text(project: &Path, name: &str) -> Result<bool, String> {
+    let mut head = Vec::new();
+    File::open(target(project, name)?)
+        .map_err(error)?
+        .take(HEAD)
+        .read_to_end(&mut head)
+        .map_err(error)?;
+    if head.starts_with(b"%PDF-") {
+        return Ok(false);
+    }
+    let text = decode(head);
+    if text.starts_with("-----BEGIN") && text.contains("PRIVATE KEY-----") {
+        return Ok(false);
+    }
+    // Compressed and compiled data is full of control characters, which text hardly has.
+    let controls = text
+        .chars()
+        .filter(|c| c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0c' | '\x1b'))
+        .count();
+    Ok(!text.contains('\0') && controls * 50 <= text.chars().count())
 }
 
 /// Apply exact replacements in order. Nothing is written unless every one matches.
@@ -974,10 +1034,14 @@ fn digest(bytes: Option<&[u8]>) -> String {
 }
 
 pub fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_limited(path, MAX_FILE)
+}
+
+fn read_limited(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
     match fs::symlink_metadata(path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(error(err)),
-        Ok(info) if !info.is_file() || info.len() > MAX_FILE => {
+        Ok(info) if !info.is_file() || info.len() > limit => {
             return Err("Review requires a regular file within the text-tool size limit".into());
         }
         Ok(_) => {}
@@ -985,10 +1049,10 @@ pub fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let mut bytes = Vec::new();
     File::open(path)
         .map_err(error)?
-        .take(MAX_FILE + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(error)?;
-    if bytes.len() as u64 > MAX_FILE {
+    if bytes.len() as u64 > limit {
         return Err("Review file grew beyond the text-tool size limit".into());
     }
     Ok(Some(bytes))
@@ -1019,7 +1083,12 @@ pub fn allowed_component(part: &str, file: bool) -> bool {
         || part.ends_with(['.', ' '])
         || EXCLUDED.contains(&folded.as_str())
         || devices(&folded)
-        || (file && (SECRETS.contains(&folded.as_str()) || folded.starts_with(".env."))))
+        || (file
+            && (SECRETS.contains(&folded.as_str())
+                || folded.starts_with(".env.")
+                || folded
+                    .rsplit_once('.')
+                    .is_some_and(|(_, kind)| SECRET_KINDS.contains(&kind)))))
 }
 
 fn devices(name: &str) -> bool {

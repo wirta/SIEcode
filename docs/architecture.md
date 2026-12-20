@@ -13,7 +13,8 @@
 | The llama-server connection, streaming and assembling tool calls | [src/local_model.rs](../src/local_model.rs) |
 | Model settings and importing the prototype's settings | [src/model_settings.rs](../src/model_settings.rs) |
 | Listing source code, paged reading, structure and text search for the agent | [src/source_tools.rs](../src/source_tools.rs) |
-| The project index: detecting changed files and text search | [src/project_search.rs](../src/project_search.rs) |
+| The project index: which files belong to the project, how much of each is kept, detecting changed files and text search | [src/project_search.rs](../src/project_search.rs) |
+| The outline of a data file too large to index whole | [src/data_outline.rs](../src/data_outline.rs) |
 | The project map: definitions, their connections and answering questions | [src/code_map.rs](../src/code_map.rs) |
 | What agents have learned about the project: facts with evidence, source and freshness | [src/knowledge.rs](../src/knowledge.rs) |
 | What an agent's turn did and wasted, as SIECode measures it for debug learning | [src/friction.rs](../src/friction.rs) |
@@ -22,7 +23,7 @@
 | Offering the map to other agents as an MCP server | [src/mcp.rs](../src/mcp.rs) |
 | Agents' earlier conversations: searching and exactly reading Claude Code's and Codex's session files and the local agent's archive | [src/agent_history.rs](../src/agent_history.rs) |
 | Parsing source code into definitions and references | [src/code_parser.rs](../src/code_parser.rs), [tokens](../src/code_parser/tokens.rs), [rust](../src/code_parser/rust.rs), [typed](../src/code_parser/typed.rs) (C#), [script](../src/code_parser/script.rs) (JS and TS), [python](../src/code_parser/python.rs), [php](../src/code_parser/php.rs) |
-| Confining paths to the project, immediate edits with backups, approval and revert | [src/file_review.rs](../src/file_review.rs) |
+| Confining paths to the project, keeping secrets out, telling text from other files, immediate edits with backups, approval and revert | [src/file_review.rs](../src/file_review.rs) |
 | Running a command, collecting output, time limits and containing child processes | [src/agent_process.rs](../src/agent_process.rs) |
 | A conversation's long-running processes, such as a development server, and the program behind a terminal (`processes::Session`) | [src/processes.rs](../src/processes.rs) |
 | The user's terminals: the shell of each, its commands and their end, and what agents read of them | [src/terminal.rs](../src/terminal.rs) |
@@ -46,7 +47,17 @@ Every permission request of the local agent, Codex and Claude Code names its kin
 
 The database holds only what each file says itself: definitions, imports and written references. Connections between files are worked out when a question is asked. So when a file changes, reading that file again is enough, and no stale connections remain. `project_search::sync` runs before every search and map question, so editors do not need to report their changes.
 
-Code is read up to the size the file tools read (`file_review::MAX_FILE`, 3 MB), since a project's central file can be its largest, and other text up to 512 KB, which leaves out data such as meshes and exports (`project_search::too_large`). What the index leaves out is in `Index::skipped`, and agents are told: `code_map::coverage` names it in their instructions, a `find` without results names it, and every answer names code that was not read. An answer must not say that something does not exist when the map only has not read it.
+Every file of the project is listed, whatever its kind, except what Git ignores, tool folders and secrets (`file_review::allowed_component`). `project_search::held` decides how much of it is kept:
+
+| File | Kept |
+| --- | --- |
+| Code the map reads, up to the size the file tools read (`file_review::MAX_FILE`, 3 MB), since a project's central file can be its largest | All of it |
+| Other text up to 512 KB, recognised by its beginning and not by its extension (`file_review::is_text`) | All of it |
+| Larger data and documents, up to 16 MB | An outline (`data_outline`): the shape of JSON with its names, the headings of a document, or how the file begins |
+| What is not text, such as images and sounds | Its name |
+| Anything larger, and text past the limits for one project | Its name, marked as not read |
+
+Outlines rank after files held whole, because their lists of names match many words. What is not held whole is in `Index::skipped`, and agents are told: `code_map::coverage` names it in their instructions, a `find` without results names it, and every answer names code that was not read. An answer must not say that something does not exist when the map only has not read it.
 
 The parser is SIECode's own and uses no compiler or external library. The languages share character reading, expressions and name tracking. A new language needs a row in the `LANGUAGES` table and its own reader for definitions. When the parser's output changes, increase the constant `code_parser::VERSION` so that old indexes are read again.
 
@@ -60,7 +71,7 @@ SIECode also learns without anyone writing anything down. `agent_history::worked
 
 The user can see the same knowledge. SETTINGS › MEMORY › Open memory map asks `code_map::graph` for the map's files, which files use which (the same `file_uses` that `overview` shows), and every fact `knowledge::all` keeps, checked for freshness, with the files it cites. A project with more than 400 mapped files shows its largest. `desktop::memory_map` draws it over the window as a network that settles by itself: files are cells coloured by folder and sized by length, facts are diamonds tied to the files they cite, and a fact whose lines changed is drawn as needing checking. The user can move, zoom and search it; choosing a file or fact shows what it is, what it uses and is used by, and what was learned about it.
 
-`project_search::walk` decides which files are the project's source for the index and the source listing. It leaves out what the project's `.gitignore` files and `.git/info/exclude` leave out of Git, with SIECode's own matcher; a file that becomes ignored leaves the index on the next question. `code_map::coverage` tells the agents in `mcp::instructions` how many of the project's files explain, impact and path understand and which kinds they do not, so an agent does not ask the map about the structure of files it cannot read.
+`project_search::walk` decides which files belong to the project, for the index and the local agent's text search. It leaves out what the project's `.gitignore` files and `.git/info/exclude` leave out of Git, with SIECode's own matcher; a file that becomes ignored leaves the index on the next question. `code_map::coverage` tells the agents in `mcp::instructions` how many of the project's files explain, impact and path understand and which kinds they do not, so an agent does not ask the map about the structure of files it cannot read.
 
 A connection is certain when a name or a value's type leads to a definition. If a value's type is unknown, a rare name gives a possible connection. Common names such as `get` are then left out. C# overloads are treated as one, because argument types are not inferred.
 

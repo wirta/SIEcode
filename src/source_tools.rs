@@ -16,12 +16,12 @@ const OUTLINE_THRESHOLD: usize = 24_000;
 const LONG_LINE: usize = 2_000;
 
 pub struct Symbol {
-    name: String,
+    pub name: String,
     kind: &'static str,
-    depth: usize,
+    pub depth: usize,
     start: usize,
     end: usize,
-    start_line: usize,
+    pub start_line: usize,
     end_line: usize,
 }
 
@@ -73,6 +73,9 @@ pub struct Read<'a> {
 }
 
 pub fn read(project: &Path, path: &str, request: &Read<'_>) -> Result<Value, String> {
+    if !file_review::is_text(project, path)? {
+        return Err(format!("{path} is not a text file"));
+    }
     let text = file_review::read_lossy(project, path)?;
     match request.mode {
         "auto" | "source" => {}
@@ -255,10 +258,20 @@ pub fn search(
     let mut structural = Vec::new();
     let mut seen = 0;
     let mut next = None;
+    let mut large = Vec::new();
     let wanted = query.to_lowercase();
     if mode != "semantic" || regex {
-        project_search::walk(project, cancel, &mut |name, _| {
-            if scope.is_some_and(|scope| !within(scope, &name)) {
+        project_search::walk(project, cancel, &mut |name, entry| {
+            if scope.is_some_and(|scope| !within(scope, &name))
+                || !file_review::is_text(project, &name).unwrap_or(false)
+            {
+                return Ok(true);
+            }
+            if entry
+                .metadata()
+                .is_ok_and(|info| info.len() > file_review::MAX_FILE)
+            {
+                large.push(name);
                 return Ok(true);
             }
             let Ok(text) = file_review::read_lossy(project, &name) else {
@@ -303,6 +316,10 @@ pub fn search(
         })?;
     }
     let mut result = json!({"matches":matches, "offset":offset, "next_offset":next});
+    if !large.is_empty() {
+        large.truncate(20);
+        result["too_large_to_search"] = json!(large);
+    }
     if !structural.is_empty() {
         result["structural_matches"] = json!(structural);
     }

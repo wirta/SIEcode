@@ -61,6 +61,20 @@ The overview of one file worked out everything that each possible user of it use
 | a rendering file | 23.9 s | 2.7 s |
 | a small part of the largest class | 13.8 s | 0.45 s |
 
+### Listing every file
+
+The same application, 20 December 2026, release build, one copy for each version. Before this, files whose extension was not on a list were left out without a word: shaders, project files, images, sounds and large data.
+
+| | Before | After |
+| --- | --- | --- |
+| Files in the index | 894 | 1,385 (941 whole, 37 as an outline, 407 by name) |
+| Database | 54 MB | 56 MB |
+| First indexing, one run | 8.1 s | 10.3 s |
+| Ten `find` questions, best of four runs each | 0.15 to 0.17 s | 0.15 to 0.18 s |
+| Start of the map's server, best of five, with an index | 0.08 s | 0.09 s |
+
+The 37 outlines of 58 MB of data take 0.24 MB. Without an index the server opens every file once to see whether it is text, which took 0.7 s.
+
 ### Accuracy of connections
 
 `tests/map_accuracy.py` compares the map's connections between functions with the Rust compiler's MIR output. In SIECode's own code the compiler sees 1,671 connections between 540 functions. The map found 1,630 (97.5%) as certain and 19 as possible, and 22 were missing. 5 of the certain connections and 11 of the possible ones were not in the compiler's output. The parser was developed on the same code, so the result may be weaker in other projects. No such comparison has been made for other languages.
