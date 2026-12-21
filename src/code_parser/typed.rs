@@ -415,6 +415,37 @@ impl Parser<'_> {
             Some("new") if self.name(at + 1).is_some() => {
                 return Some(self.construct(at, end, context, variables).0);
             }
+            Some("new") if at > 0 && self.mark(at + 1, b'(') => {
+                // Target-typed new in a declaration, return or expression body.
+                // Leave argument inference to the compiler.
+                let owner = context.symbol.map(|id| &self.out.definitions[id]);
+                let target = if self.mark(at - 1, b'=') && at >= 2 {
+                    self.word(at - 2)
+                        .and_then(|name| self.variable(variables, name, at))
+                        .and_then(|v| v.value.as_deref()?.strip_prefix('='))
+                        .or_else(|| {
+                            owner
+                                .filter(|s| s.kind == "field")
+                                .map(|s| s.returns.as_str())
+                        })
+                } else if self.is(at - 1, "return") || self.kind(at - 1) == Some(Kind::Fat) {
+                    owner.map(|s| s.returns.as_str())
+                } else {
+                    None
+                };
+                if let Some(target) = target.filter(|s| !s.is_empty()) {
+                    let path = target
+                        .split('<')
+                        .next()
+                        .unwrap_or_default()
+                        .trim_end_matches('?');
+                    let name = super::last(path)
+                        .trim_start_matches(super::RELATIVE)
+                        .to_owned();
+                    self.push_link(context, "call", path.to_owned(), &name, at);
+                }
+                return Some(at + 1);
+            }
             Some("from" | "let" | "into" | "join") if self.name(at + 1).is_some() => {
                 // A query's own names.
                 let visible = (at, self.block_end(at).min(self.find_mark(at, end, b';')));

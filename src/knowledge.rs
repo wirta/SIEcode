@@ -11,7 +11,7 @@
 //! as needing a check instead of being trusted or silently dropped. Lines that only moved are
 //! found again. Facts are primary data in the project's memory database, not part of the index
 //! that is rebuilt.
-use crate::{file_review, project_search};
+use crate::file_review;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -54,10 +54,124 @@ pub struct Fact {
 }
 
 impl Fact {
+    fn observation(&self) -> bool {
+        self.text.starts_with("Measured:") || self.text.starts_with("Tested:")
+    }
+
     /// Whether some of its evidence changed since it was learned, so it needs checking.
     pub fn changed(&self) -> bool {
         matches!(self.state, State::Changed(_))
     }
+}
+
+/// A separate opt-in experiment. Never insert note text into instructions.
+pub fn turn_hint(project: &Path, prompt: &str) -> Option<String> {
+    if std::env::var("SIECODE_NOTE_HINTS").as_deref() != Ok("1")
+        || std::env::var_os("SIECODE_NO_MAP").is_some()
+    {
+        return None;
+    }
+    reminder(project, prompt)
+}
+
+/// Keep note contents out of instructions. The agent retrieves them as data.
+pub fn reminder(project: &Path, prompt: &str) -> Option<String> {
+    if prompt.trim_start().starts_with('/') {
+        return None;
+    }
+    let db = crate::memory::database(project).ok()?;
+    let ids = matching(&db, prompt, true).ok()?;
+    if ids.is_empty() {
+        return None;
+    }
+    let target = ids
+        .iter()
+        .take(3)
+        .map(|id| format!("#{id}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(format!(
+        "Related project notes: use map notes with target \"{target}\" before investigating. Check evidence and scope. Inferences are hypotheses."
+    ))
+}
+
+/// Explicit searches accept short names too. For unsolicited reminders avoid
+/// common prose, but allow specific terms in the body as well as the subject.
+fn matching(db: &Connection, words: &str, proactive: bool) -> Result<Vec<i64>, String> {
+    const COMMON: &[&str] = &[
+        "and", "the", "for", "from", "with", "that", "this", "what", "how", "can", "you", "please",
+        "check", "run", "use", "when", "make", "why", "are", "was", "has", "should", "our", "have",
+        "does", "about", "into", "not", "which", "where", "will", "project", "code", "test",
+        "tests", "file", "files", "fix", "new", "old", "change", "changes", "work", "find", "need",
+        "using", "before", "after", "current", "now", "same", "only", "first", "last", "measured",
+        "tested", "inferred", "recheck", "would", "could", "there", "your", "these", "then",
+        "than",
+    ];
+    let mut terms = Vec::new();
+    let mut identifiers = Vec::new();
+    for word in words
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|s| !s.is_empty() && s.len() <= 96)
+        .take(128)
+    {
+        let term = word.to_lowercase();
+        if proactive
+            && (term.len() < 3
+                || COMMON.contains(&term.as_str())
+                || !term.chars().any(char::is_alphabetic))
+        {
+            continue;
+        }
+        if word.contains('_') || word.chars().filter(|c| c.is_uppercase()).count() >= 2 {
+            identifiers.push(term.clone());
+        }
+        if !terms.contains(&term) {
+            terms.push(term);
+        }
+        if terms.len() == 32 {
+            break;
+        }
+    }
+    if terms.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut statement = db
+        .prepare(
+            "SELECT t.rowid, f.subject, f.fact FROM learned_text t JOIN learned_facts f ON f.id=t.rowid
+         WHERE learned_text MATCH ?1 AND f.forgotten IS NULL
+         ORDER BY bm25(learned_text, 4.0, 1.0), t.rowid DESC LIMIT ?2",
+        )
+        .map_err(error)?;
+    let query = terms
+        .iter()
+        .map(|t| format!("\"{t}\""))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let mut rows = statement.query(params![query, MAX_SHOWN]).map_err(error)?;
+    let mut matching = Vec::new();
+    while let Some(row) = rows.next().map_err(error)? {
+        if proactive {
+            let subject: String = row.get(1).map_err(error)?;
+            let body: String = row.get(2).map_err(error)?;
+            let matches = |s: &str| {
+                s.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .map(str::to_lowercase)
+                    .filter(|s| terms.contains(s))
+                    .collect::<std::collections::HashSet<_>>()
+            };
+            let title = matches(&subject);
+            let evidence = matches(&body);
+            if !identifiers
+                .iter()
+                .any(|id| title.contains(id) || evidence.contains(id))
+                && (title.is_empty() || title.union(&evidence).count() < 2)
+            {
+                continue;
+            }
+        }
+        matching.push(row.get(0).map_err(error)?);
+    }
+    Ok(matching)
 }
 
 fn schema(db: &Connection) -> Result<(), String> {
@@ -113,36 +227,55 @@ pub fn learn(
             evidence.push((place, digest));
         }
     }
-    db.execute(
+    let tx = db.unchecked_transaction().map_err(error)?;
+    tx.execute(
         "INSERT INTO learned_facts(subject, fact, source) VALUES (?1, ?2, ?3)",
         params![subject, text, source],
     )
     .map_err(error)?;
-    let id = db.last_insert_rowid();
-    db.execute(
+    let id = tx.last_insert_rowid();
+    tx.execute(
         "INSERT INTO learned_text(rowid, subject, fact) VALUES (?1, ?2, ?3)",
         params![id, subject, text],
     )
     .map_err(error)?;
     for (place, digest) in &evidence {
-        db.execute(
+        tx.execute(
             "INSERT INTO fact_evidence(fact, path, first, last, digest) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![id, place.path, place.first, place.last, digest],
         )
         .map_err(error)?;
     }
+    // A shared topic is a reason to compare claims, not proof of a conflict.
+    let previous: Vec<i64> = tx
+        .prepare(
+            "SELECT id FROM learned_facts WHERE subject = ?1 COLLATE NOCASE
+         AND forgotten IS NULL AND id <> ?2 AND fact <> ?3 ORDER BY id DESC LIMIT 3",
+        )
+        .and_then(|mut s| {
+            s.query_map(params![subject, id, text], |r| r.get(0))?
+                .collect()
+        })
+        .map_err(error)?;
+    let related = facts(&tx, project, &previous)?;
+    tx.commit().map_err(error)?;
     let cited = evidence
         .iter()
         .map(|(place, _)| show(place))
         .collect::<Vec<_>>()
         .join(", ");
-    Ok(match cited.as_str() {
+    let mut reply = match cited.as_str() {
         "" => format!(
             "Learned #{id}. It cites no project file, so it cannot be checked when files change; \
              cite places as file:line where they exist."
         ),
         cited => format!("Learned #{id}, with evidence {cited}."),
-    })
+    };
+    if !related.is_empty() {
+        reply.push_str("\nOther notes on this topic follow. If they disagree, verify which still holds before relying on either.\n");
+        reply.push_str(&describe(&related));
+    }
+    Ok(reply)
 }
 
 /// Put a fact away that turned out wrong or no longer holds. It is kept, but not shown.
@@ -168,22 +301,133 @@ pub fn forget(db: &Connection, target: &str, reason: &str) -> Result<String, Str
 /// The facts that best match these words.
 pub fn recall(db: &Connection, project: &Path, words: &str) -> Result<Vec<Fact>, String> {
     schema(db)?;
-    let Ok(query) = project_search::match_any(words) else {
-        return Ok(Vec::new());
-    };
-    let ids: Vec<i64> = db
-        .prepare(
-            "SELECT t.rowid FROM learned_text t JOIN learned_facts f ON f.id = t.rowid
-             WHERE learned_text MATCH ?1 AND f.forgotten IS NULL
-             ORDER BY bm25(learned_text, 4.0, 1.0) LIMIT ?2",
-        )
-        .and_then(|mut statement| {
-            statement
-                .query_map(params![query, MAX_SHOWN], |row| row.get(0))?
-                .collect()
+    let ids = matching(db, words, false)?;
+    related(db, project, &ids)
+}
+
+/// Direct notes queries are broad. Keep incidental word matches out of navigation.
+pub fn for_search(
+    db: &Connection,
+    project: &Path,
+    words: &[String],
+    expanded: bool,
+) -> Result<String, String> {
+    let mut found = recall(db, project, &words.join(" "))?;
+    if expanded {
+        return Ok(describe(&found));
+    }
+    let relevant: Vec<_> = found
+        .iter()
+        .filter(|fact| {
+            let subject = fact.subject.to_lowercase();
+            let body = fact.text.to_lowercase();
+            let matches = |s: &str| {
+                s.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .filter(|part| words.iter().any(|w| w == part))
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+            };
+            let hits = matches(&subject);
+            hits >= words.len().min(2)
+                || (hits > 0
+                    && matches(&format!("{subject} {body}")) >= words.len().div_ceil(2).max(2))
+                || matches(&body) >= words.len().div_ceil(2).max(3)
         })
+        .map(|f| f.subject.to_lowercase())
+        .collect();
+    found.retain(|f| relevant.contains(&f.subject.to_lowercase()));
+    if found.is_empty() {
+        return Ok(String::new());
+    }
+    // Keep complete citations and warnings. Long notes are fetched explicitly by ID.
+    let full = describe(&found);
+    if full.chars().count() <= 1000 {
+        return Ok(full);
+    }
+    let mut text = String::from("Related notes (use notes with IDs for evidence):\n");
+    for fact in found.iter().take(4) {
+        let state = if fact.changed() {
+            "CHECK"
+        } else if fact.observation() {
+            "reported observation"
+        } else {
+            "verify"
+        };
+        let _ = writeln!(text, "  #{} {} [{state}]", fact.id, fact.subject);
+    }
+    Ok(text)
+}
+
+pub fn notes(project: &Path, target: &str) -> Result<String, String> {
+    let db = crate::memory::database(project)?;
+    schema(&db)?;
+    let found = if target.starts_with('#') {
+        let ids = target
+            .split_whitespace()
+            .map(|id| {
+                id.strip_prefix('#')
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .ok_or("Use notes #1 #2 or notes WORDS")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if ids.len() > MAX_SHOWN {
+            return Err(format!("Ask for at most {MAX_SHOWN} notes."));
+        }
+        related(&db, project, &ids)?
+    } else {
+        recall(&db, project, target)?
+    };
+    if found.is_empty() {
+        return Ok("No matching active notes.".into());
+    }
+    Ok(describe(&found))
+}
+
+/// Bring back competing claims even if the query only matched one note.
+/// Keep the strongest matching topic first. Freshness describes evidence only.
+fn related(db: &Connection, project: &Path, ids: &[i64]) -> Result<Vec<Fact>, String> {
+    let mut selected = Vec::new();
+    for &id in ids {
+        if !selected.contains(&id) {
+            selected.push(id);
+        }
+    }
+    let mut peers = db
+        .prepare(
+            "SELECT id FROM learned_facts WHERE forgotten IS NULL AND id<>?1
+             AND subject=(SELECT subject FROM learned_facts WHERE id=?1 AND forgotten IS NULL) COLLATE NOCASE
+             ORDER BY id DESC LIMIT 3",
+        )
         .map_err(error)?;
-    facts(db, project, &ids)
+    for &id in ids {
+        if selected.len() >= MAX_SHOWN {
+            break;
+        }
+        for peer in peers.query_map([id], |row| row.get(0)).map_err(error)? {
+            let peer = peer.map_err(error)?;
+            if !selected.contains(&peer) {
+                selected.push(peer);
+            }
+        }
+    }
+    selected.truncate(MAX_SHOWN);
+    let mut found = facts(db, project, &selected)?;
+    let topics: Vec<_> = found.iter().map(|fact| fact.subject.clone()).collect();
+    found.sort_by_key(|fact| {
+        (
+            topics
+                .iter()
+                .position(|topic| topic.eq_ignore_ascii_case(&fact.subject)),
+            match fact.state {
+                State::Current => 0,
+                State::Unchecked => 1,
+                State::Changed(_) => 2,
+            },
+            !fact.observation(),
+            std::cmp::Reverse(fact.id),
+        )
+    });
+    Ok(found)
 }
 
 /// The facts about a definition: those whose subject is its name, and those that cite its
@@ -223,7 +467,7 @@ pub fn about(
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(*id));
     ids.truncate(MAX_SHOWN);
-    facts(db, project, &ids)
+    related(db, project, &ids)
 }
 
 /// Every fact that was not forgotten, oldest first, each checked against its evidence.
@@ -244,19 +488,44 @@ pub fn describe(facts: &[Fact]) -> String {
     let mut text = format!("Learned ({}):\n", facts.len());
     for fact in facts {
         let state = match &fact.state {
-            State::Current => "current".to_owned(),
+            State::Current => "cited lines unchanged".to_owned(),
             State::Unchecked => "cites no file".to_owned(),
             State::Changed(places) => format!("CHECK: {} changed since", places.join(", ")),
         };
+        let basis = match fact.text.split_once(':').map(|(label, _)| label.trim()) {
+            _ if fact.observation() => "reported observation, check baseline and scope",
+            Some("Inferred") => "hypothesis, verify independently",
+            _ => "basis unspecified",
+        };
         let _ = writeln!(
             text,
-            "  #{} {}: {}  [{state}; {}, {}]",
+            "  #{} {}: {}  [{state}; {basis}; {}, {}]",
             fact.id,
             fact.subject,
             fact.text.split_whitespace().collect::<Vec<_>>().join(" "),
             fact.source,
             &fact.learned[..fact.learned.len().min(10)],
         );
+    }
+    for (i, fact) in facts.iter().enumerate() {
+        if facts[..i]
+            .iter()
+            .any(|other| other.subject.eq_ignore_ascii_case(&fact.subject))
+        {
+            continue;
+        }
+        let peers: Vec<_> = facts[i..]
+            .iter()
+            .filter(|other| other.subject.eq_ignore_ascii_case(&fact.subject))
+            .map(|other| format!("#{}", other.id))
+            .collect();
+        if peers.len() > 1 {
+            let _ = writeln!(
+                text,
+                "  Compare {} on the same topic. Check baselines before drawing conclusions.",
+                peers.join(", ")
+            );
+        }
     }
     text
 }
@@ -267,7 +536,7 @@ fn facts(db: &Connection, project: &Path, ids: &[i64]) -> Result<Vec<Fact>, Stri
     for id in ids {
         let row = db
             .query_row(
-                "SELECT subject, fact, source, learned FROM learned_facts WHERE id = ?1",
+                "SELECT subject, fact, source, learned FROM learned_facts WHERE id = ?1 AND forgotten IS NULL",
                 [id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -463,6 +732,78 @@ mod tests {
     }
 
     #[test]
+    fn reminders_find_body_terms_and_keep_the_correction_with_an_inference() {
+        let root = project();
+        let db = db(&root);
+        learn(
+            &db,
+            root.path(),
+            "Power supply",
+            "Inferred: FPS loss is unrelated (site/style.css).",
+            "codex",
+        )
+        .unwrap();
+        learn(
+            &db,
+            root.path(),
+            "Power supply",
+            "Measured: slower on battery (site/style.css).",
+            "claude",
+        )
+        .unwrap();
+        let hint = reminder(root.path(), "Measure FPS").unwrap();
+        assert!(hint.contains("#1") && !hint.contains("unrelated"));
+        let answer = notes(root.path(), "#1").unwrap();
+        assert!(
+            answer.find("Measured:").unwrap() < answer.find("Inferred:").unwrap(),
+            "{answer}"
+        );
+        assert!(answer.contains("hypothesis") && answer.contains("Compare #2, #1"));
+        forget(&db, "1", "incorrect").unwrap();
+        assert_eq!(
+            notes(root.path(), "#1").unwrap(),
+            "No matching active notes."
+        );
+        assert!(reminder(root.path(), "Measure FPS").is_none());
+    }
+
+    #[test]
+    fn notes_with_the_same_subject_prompt_review_and_surface_before_work() {
+        let root = project();
+        let db = db(&root);
+        let topic = "FPS benchmark power";
+        assert!(reminder(root.path(), "Measure FPS").is_none());
+        learn(
+            &db,
+            root.path(),
+            topic,
+            "Inferred: slower on battery",
+            "codex",
+        )
+        .unwrap();
+        let hint = reminder(root.path(), "Measure FPS").unwrap();
+        assert!(hint.contains("#1") && !hint.contains("battery"));
+        assert!(reminder(root.path(), "Fix the parser").is_none());
+        assert!(reminder(root.path(), "change the power button").is_none());
+        assert!(reminder(root.path(), "repeat power benchmark").is_some());
+        assert!(reminder(root.path(), "/compact FPS").is_none());
+        let reply = learn(
+            &db,
+            root.path(),
+            topic,
+            "Measured: same speed. Recheck: bench",
+            "claude",
+        )
+        .unwrap();
+        assert!(reply.contains("Inferred: slower") && reply.contains("verify which"));
+        let notes = describe(&recall(&db, root.path(), "benchmark").unwrap());
+        assert!(notes.contains("Measured: same speed. Recheck: bench"));
+        forget(&db, "1", "wrong").unwrap();
+        forget(&db, "2", "obsolete").unwrap();
+        assert!(reminder(root.path(), "Measure FPS").is_none());
+    }
+
+    #[test]
     fn facts_keep_their_evidence_and_say_when_it_changes() {
         let root = project();
         let db = db(&root);
@@ -486,7 +827,10 @@ mod tests {
             text.contains("#1 article language URLs: Each language's"),
             "{text}"
         );
-        assert!(text.contains("[current; codex, "), "{text}");
+        assert!(
+            text.contains("[cited lines unchanged; basis unspecified; codex, "),
+            "{text}"
+        );
 
         // Lines added above only move the cited lines.
         let path = root.path().join("site/articles.php");

@@ -1267,8 +1267,14 @@ impl Workspace {
             {
                 *running = None;
             }
+            let reminded = prompt.as_deref().and_then(|text| {
+                let hint = crate::knowledge::turn_hint(project, text)?;
+                (turn.activity)("Related project notes", &hint);
+                Some(format!("{text}\n\n[{hint}]"))
+            });
+            let input = reminded.as_deref().or(prompt.as_deref());
             let result = match running.as_mut() {
-                Some(running) => running.turn(prompt.as_deref(), &turn),
+                Some(running) => running.turn(input, &turn),
                 None => {
                     let notify = Box::new(move || repaint.request_repaint());
                     let agent = provider.agent();
@@ -1279,7 +1285,7 @@ impl Workspace {
                         trace.as_deref(),
                         notify,
                     )
-                    .and_then(|started| running.insert(started).turn(prompt.as_deref(), &turn))
+                    .and_then(|started| running.insert(started).turn(input, &turn))
                 }
             };
             // A process that ended is not kept; the next message resumes the conversation.
@@ -1753,19 +1759,27 @@ impl Workspace {
             Permission::Conversation => "EVERYTHING ALLOWED IN CONVERSATION",
             Permission::Deny => "DENIED",
         };
-        if let Some(approval) = self.settle_approval(outcome) {
-            let _ = approval.reply.send(decision);
+        if let Some(approval) = &self.chat.approval {
+            if approval.reply.send(decision).is_ok() {
+                self.settle_approval(outcome);
+            } else {
+                self.settle_approval("EXPIRED");
+                self.log("The agent stopped waiting before it received the answer");
+            }
         }
     }
 
     /// Close the open permission request and leave one line about it in the conversation.
-    fn settle_approval(&mut self, outcome: &str) -> Option<Approval> {
-        let approval = self.chat.approval.take()?;
+    fn settle_approval(&mut self, outcome: &str) {
+        let Some(approval) = self.chat.approval.take() else {
+            return;
+        };
         self.chat.overview.asked(false);
+        // A running command may be silent until it finishes.
+        self.chat.doing = format!("{} · {outcome}", approval.title);
         let subject = approval.details.lines().next().unwrap_or_default();
         let text = format!("{outcome} · {} · {subject}", approval.title);
         self.say(Body::Note(text));
-        Some(approval)
     }
 
     fn decide(&mut self, ctx: &egui::Context, paths: Vec<String>, decision: file_review::Decision) {
@@ -2294,6 +2308,37 @@ mod tests {
             first: workspace.chat.messages.len(),
         });
         sender
+    }
+
+    #[test]
+    fn command_approval_resumes_the_waiting_turn_without_steering() {
+        let mut workspace = Workspace::default();
+        let events = turn(&mut workspace);
+        let control = workspace.chat.work.as_ref().unwrap().control.clone();
+        let worker = std::thread::spawn(move || {
+            request_approval(
+                &control,
+                &|event| events.send(event).unwrap(),
+                &Request {
+                    title: "Codex command approval",
+                    details: "cargo test",
+                    kind: permissions::Kind::Command("cargo test"),
+                },
+            )
+        });
+        let event = workspace
+            .chat
+            .work
+            .as_ref()
+            .unwrap()
+            .receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        workspace.receive(event);
+        workspace.answer(Permission::Once);
+        assert!(worker.join().unwrap().allows());
+        assert!(workspace.chat.approval.is_none());
+        assert!(workspace.chat.doing.contains("ALLOWED ONCE"));
     }
 
     #[test]

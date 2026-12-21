@@ -97,9 +97,14 @@ answers the questions they actually have:
 
 | Ask | You get |
 | --- | --- |
-| `find stop button` | From words to code: the definitions and lines that match, each named by the function around it |
+| `find stop button` | Ranked locations, matching files, relevant notes and earlier work |
+| `find --more stop button` | A larger set of locations and broader note matches |
 | `explain Journal::compact` | What a definition is, what it uses and what uses it, with file:line for each |
-| `impact project_search::walk` | Everything a change could affect, and the tests that reach it |
+| `impact project_search::walk` | Known and possible callers, with tests found within four steps |
+| `impact [Store.Save, Store.Load]` | Shared results once, with numbers showing which targets they apply to |
+| `notes invoice latency` or `notes #1 #2` | Active claims, evidence and other claims on the same subject |
+| `duplicates invoice` | Possible copies of functions, including simple local renames |
+| `history invoice agent=codex since=2026-12-01` | Matching earlier messages. Also accepts `role=assistant` and `session=ID_PREFIX` |
 | `path Workspace::send local_model::complete` | How one piece of code leads to another |
 | `overview src` | The files, what each is for and which files they use |
 
@@ -136,8 +141,11 @@ it with Claude Code and with Codex, while one without SIECode lost most of it
 
 What an agent establishes with effort, and the code does not say by itself, can be kept with
 `learn`: where data lives, how a feature flows, a convention, a pitfall. Each fact cites its file
-and lines, and is marked for checking when those lines change. `find`, `explain` and `impact` show
-the facts first, so the next agent starts where the last one stopped, in any language. `find` also
+and lines, and is marked for checking when those lines change. For example, use
+`learn invoice latency | Measured: p95 was 80 ms at abc123. billing.rs:42 Recheck: cargo bench`.
+Use `Tested:` for a test result and `Inferred:` for a hypothesis. These labels record the author's
+claim. SIECode checks cited lines and never runs a saved command. `explain` and `impact` show
+notes about their targets. `find` shows locations first and also
 lists the files that earlier tasks about the same words edited and read, learned from the agents'
 sessions without anyone writing anything. **SETTINGS → MEMORY → Open memory map** shows it all as a
 network: the files and how they use each other, and the learned facts with the files they cite.

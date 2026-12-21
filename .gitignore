@@ -7,3 +7,4 @@
 
 # Benchmark inputs that are not published, such as the prototype copy the coding tasks edit.
 /benchmark-data/
+/tests/__pycache__/

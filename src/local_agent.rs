@@ -345,7 +345,11 @@ pub fn run(
     run.settings.validate()?;
     let content = local_model::image_message(prompt.unwrap_or_default(), run.images)?;
     let model = local_model::wait_for_model(run)?;
-    let (system, tools, budget) = setup(project, run.settings);
+    let (mut system, tools, budget) = setup(project, run.settings);
+    if let Some(hint) = prompt.and_then(|text| crate::knowledge::turn_hint(project, text)) {
+        system.push_str("\n\n");
+        system.push_str(&hint);
+    }
     let mut journal = Journal::open(project, task, budget.tokens * 3 / 2)?;
     if prompt.is_some() {
         journal.append("user", vec![json!({"role":"user", "content":content})])?;

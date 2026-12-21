@@ -103,7 +103,15 @@ fn measure(calls: &[Call], context: Option<usize>) -> Option<String> {
         ));
     }
     let mut operations: BTreeMap<String, usize> = BTreeMap::new();
-    for operation in calls.iter().filter_map(map_operation) {
+    for (index, call) in calls.iter().enumerate() {
+        let Some(operation) = map_operation(call) else {
+            continue;
+        };
+        if operation == "find"
+            && let Some(signal) = navigation(call, &calls[index + 1..])
+        {
+            lines.push(signal);
+        }
         *operations.entry(operation).or_default() += 1;
     }
     let maps = calls.iter().filter(|call| is_map(call)).count();
@@ -253,6 +261,70 @@ fn reads_file(call: &Call) -> bool {
     call.name.eq_ignore_ascii_case("read") && !image
 }
 
+/// A later read is evidence of navigation, not proof the answer helped.
+/// Stop attributing actions when the next search of the map begins.
+fn navigation(call: &Call, later: &[Call]) -> Option<String> {
+    let wrapped = serde_json::from_str::<serde_json::Value>(&call.result).ok();
+    let answer = wrapped
+        .as_ref()
+        .and_then(|v| {
+            ["/content/0/text", "/result/content/0/text", "/0/text"]
+                .iter()
+                .find_map(|path| v.pointer(path)?.as_str())
+        })
+        .unwrap_or(&call.result);
+    let rows: Vec<_> = answer
+        .strip_prefix("Best matches:\n")?
+        .lines()
+        .take_while(|line| line.starts_with("  "))
+        .collect();
+    let mut count = 0;
+    let mut opened = None;
+    let mut edit = false;
+    for next in later {
+        if map_operation(next).as_deref() == Some("find") {
+            break;
+        }
+        if matches!(
+            next.name.as_str(),
+            "Edit" | "Write" | "edit" | "write" | "apply_patch"
+        ) {
+            edit = true;
+            break;
+        }
+        if searches(next) {
+            count += 1;
+        }
+        if opened.is_some() || !reads_file(next) || failed(next) {
+            continue;
+        }
+        let Some(path) = field(next, "file_path").or_else(|| field(next, "path")) else {
+            continue;
+        };
+        let path = path.replace('\\', "/");
+        opened = rows
+            .iter()
+            .position(|row| {
+                let location = row.trim().split("  ").find_map(|part| {
+                    let (p, range) = part.rsplit_once(':')?;
+                    range.starts_with(|c: char| c.is_ascii_digit()).then_some(p)
+                });
+                location.is_some_and(|p| Path::new(&path).ends_with(p))
+            })
+            .map(|i| i + 1);
+    }
+    let rank = opened.map_or_else(|| "unobserved".to_owned(), |i| i.to_string());
+    let end = if edit {
+        "first edit call"
+    } else {
+        "next find or turn end (no edit observed)"
+    };
+    Some(format!(
+        "find returned {} characters, first matching file read rank {rank}, {count} text searches before {end}",
+        answer.chars().count()
+    ))
+}
+
 fn short(text: &str, max: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match text.char_indices().nth(max) {
@@ -271,6 +343,32 @@ mod tests {
             arguments: arguments.into(),
             result: result.into(),
         }
+    }
+
+    #[test]
+    fn navigation_records_rank_without_source_or_paths() {
+        let find = call(
+            "map",
+            r#"{"operation":"find"}"#,
+            "Best matches:\n  fn other  src/other.rs:1\n  src/main.rs:4  content\n",
+        );
+        let later = [
+            call("Grep", "{}", ""),
+            call(
+                "Read",
+                r#"{"file_path":"C:\\tmp\\src\\main.rs"}"#,
+                "content",
+            ),
+            call("Edit", "{}", ""),
+            call("Grep", "{}", ""),
+        ];
+        let measured = navigation(&find, &later).unwrap();
+        assert!(
+            measured.contains("rank 2, 1 text searches before first edit call"),
+            "{measured}"
+        );
+        assert!(!measured.contains("main.rs") && !measured.contains("content"));
+        assert!(navigation(&find, &[]).unwrap().contains("no edit observed"));
     }
 
     #[test]

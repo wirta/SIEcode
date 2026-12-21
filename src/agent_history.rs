@@ -65,37 +65,66 @@ pub fn search(project: &Path, words: &str) -> Result<String, String> {
     if words.trim().is_empty() {
         return sessions(&db);
     }
-    let query = project_search::match_any(words)?;
+    let (mut agent, mut session, mut since, mut role) = ("", "", "", "");
+    let mut terms = Vec::new();
+    for word in words.split_whitespace() {
+        match word.split_once('=') {
+            Some(("agent", value)) => agent = value,
+            Some(("session", value)) => session = value,
+            Some(("since", value)) => since = value,
+            Some(("role", value)) => role = value,
+            _ => terms.push(word),
+        }
+    }
+    let query = project_search::match_any(&terms.join(" "))?;
     let mut statement = db
         .prepare(
             "SELECT e.id, e.time, e.agent, e.session, e.role,
                     snippet(history_text, 0, '[', ']', '…', 40),
                     -bm25(history_text), julianday(e.time), e.text
              FROM history_text JOIN history_entries e ON e.id = history_text.rowid
-             WHERE history_text MATCH ?1 ORDER BY bm25(history_text) LIMIT ?2",
+             WHERE history_text MATCH ?1
+               AND (?3='' OR e.agent=?3)
+               AND substr(e.session,1,length(?4))=?4
+               AND e.time>=?5 AND (?6='' OR e.role=?6)
+             ORDER BY bm25(history_text) LIMIT ?2",
         )
         .map_err(error)?;
     let mut rows = statement
-        .query_map(params![query, CANDIDATES as i64], |row| {
-            let role: String = row.get(4)?;
-            // Also leaves out the answers recorded before this was known.
-            if role == "result" && own_answer(&row.get::<_, String>(8)?) {
-                return Ok(None);
-            }
-            let line = format!(
-                "  #{}  {}  {} {}  {role}: {}",
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                short(&row.get::<_, String>(3)?),
-                one_line(&row.get::<_, String>(5)?),
-            );
-            Ok(Some((
-                row.get::<_, f64>(6)?,
-                row.get::<_, Option<f64>>(7)?,
-                line,
-            )))
-        })
+        .query_map(
+            params![query, CANDIDATES as i64, agent, session, since, role],
+            |row| {
+                let role: String = row.get(4)?;
+                // Also leaves out the answers recorded before this was known.
+                if role == "result" && own_answer(&row.get::<_, String>(8)?) {
+                    return Ok(None);
+                }
+                if role == "call" {
+                    let text = row.get::<_, String>(8)?;
+                    if text.starts_with("map ") || text.contains("siecode__map") {
+                        let compact = text.replace(['\\', ' ', '\n', '\t'], "");
+                        if compact.contains("\"operation\":\"history\"")
+                            || compact.contains("\"operation\":\"message\"")
+                        {
+                            return Ok(None);
+                        }
+                    }
+                }
+                let line = format!(
+                    "  #{}  {}  {} {}  {role}: {}",
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    short(&row.get::<_, String>(3)?),
+                    one_line(&row.get::<_, String>(5)?),
+                );
+                Ok(Some((
+                    row.get::<_, f64>(6)?,
+                    row.get::<_, Option<f64>>(7)?,
+                    line,
+                )))
+            },
+        )
         .map_err(error)?
         .filter_map(Result::transpose)
         .collect::<Result<Vec<_>, _>>()
@@ -317,17 +346,24 @@ const MAX_CALLS: usize = 400;
 /// Files named in one answer.
 const MAX_PLACES: usize = 8;
 
+#[derive(Default)]
+pub struct EarlierWork {
+    pub summary: String,
+    /// Most relevant file with both a matching name and multiple visits.
+    pub familiar: Option<String>,
+}
+
 /// Where earlier tasks about these words worked: the project files the agents' tool calls read
 /// and edited after a request that matches them. This is learned from use, so it covers every
 /// kind of file and grows with every session. Empty when no task matches or none named a file.
-pub fn worked_in(project: &Path, words: &str) -> Result<String, String> {
+pub fn worked_in(project: &Path, words: &str) -> Result<EarlierWork, String> {
     let db = open(project)?;
     places(&db, project, words)
 }
 
-fn places(db: &Connection, project: &Path, words: &str) -> Result<String, String> {
+fn places(db: &Connection, project: &Path, words: &str) -> Result<EarlierWork, String> {
     let Ok(query) = project_search::match_any(words) else {
-        return Ok(String::new());
+        return Ok(EarlierWork::default());
     };
     // A task is a request and the work that followed it until the next request. It is found by
     // what was said in it, the agent's words included: "yes, start that" says nothing by itself.
@@ -353,7 +389,7 @@ fn places(db: &Connection, project: &Path, words: &str) -> Result<String, String
         })
         .map_err(error)?;
     if tasks.is_empty() {
-        return Ok(String::new());
+        return Ok(EarlierWork::default());
     }
     // Only files that are still the project's source count.
     let known: std::collections::HashSet<String> = db
@@ -400,7 +436,7 @@ fn places(db: &Connection, project: &Path, words: &str) -> Result<String, String
         }
     }
     if found.is_empty() {
-        return Ok(String::new());
+        return Ok(EarlierWork::default());
     }
     // A file named after what is asked about is likely the place itself.
     let asked: Vec<String> = words
@@ -408,9 +444,12 @@ fn places(db: &Connection, project: &Path, words: &str) -> Result<String, String
         .filter(|word| word.len() >= 3)
         .map(str::to_lowercase)
         .collect();
-    for (path, (_, _, weight)) in &mut found {
+    let matches_name = |path: &str| {
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-        if asked.iter().any(|word| name.contains(word.as_str())) {
+        asked.iter().any(|word| name.contains(word.as_str()))
+    };
+    for (path, (_, _, weight)) in &mut found {
+        if matches_name(path) {
             *weight += 1.0;
         }
     }
@@ -425,7 +464,14 @@ fn places(db: &Connection, project: &Path, words: &str) -> Result<String, String
         };
         let _ = writeln!(text, "  {path}  {what}");
     }
-    Ok(text)
+    let familiar = ranked
+        .first()
+        .filter(|(path, (edited, read, _))| edited + read >= 2 && matches_name(path))
+        .map(|(path, _)| path.clone());
+    Ok(EarlierWork {
+        summary: text,
+        familiar,
+    })
 }
 
 /// Whether a recorded tool call changes files: Claude Code's editing tools, or a patch.
@@ -1110,12 +1156,21 @@ mod tests {
         tx.commit().unwrap();
         let found = places(&db, project.path(), "swedish article").unwrap();
         assert_eq!(
-            found,
+            found.familiar.as_deref(),
+            Some("wp-content/plugins/site/articles.php")
+        );
+        assert_eq!(
+            found.summary,
             "Earlier tasks about this worked in (3 tasks):\n  \
              wp-content/plugins/site/articles.php  edited in 1, read in 1\n  \
              wp-content/plugins/site/vaula-site.php  edited in 1, read in 1\n"
         );
-        assert_eq!(places(&db, project.path(), "unrelated words").unwrap(), "");
+        assert_eq!(
+            places(&db, project.path(), "unrelated words")
+                .unwrap()
+                .summary,
+            ""
+        );
     }
 
     #[test]
@@ -1138,6 +1193,11 @@ mod tests {
             "Surface cleanup of the new renderer",
         );
         add("2026-12-04 10:00", "user", "quagga quagga quagga");
+        add(
+            "2026-12-15 11:00",
+            "call",
+            r#"map {"arguments":{"operation": "history", "target": "Surface cleanup"}}"#,
+        );
         let passing = format!("a quagga {}", "among many other words ".repeat(20));
         add("2026-12-15 10:00", "user", &passing);
         // As Claude Code and Codex record the answers.
@@ -1163,6 +1223,21 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text}: {found}"))
         };
         assert!(place("new renderer") < place("old renderer"), "{found}");
+        assert!(!found.contains("call:"), "{found}");
+        let filtered = search(
+            project.path(),
+            "Surface agent=codex session=s since=2026-12-14 role=assistant",
+        )
+        .unwrap();
+        assert!(
+            filtered.contains("new renderer") && !filtered.contains("old renderer"),
+            "{filtered}"
+        );
+        assert!(
+            search(project.path(), "Surface agent=claude")
+                .unwrap()
+                .starts_with(NOTHING)
+        );
         assert_eq!(found.matches("result:").count(), 1, "{found}");
         // A clearly better match still comes before a newer one.
         let found = search(project.path(), "quagga").unwrap();

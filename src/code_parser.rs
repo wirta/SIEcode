@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use tokens::{Groups, Kind, Token, tokenize};
 
 /// Raise this when the same source starts to give different facts.
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 4;
 /// Starts a path whose meaning depends on namespaces that other files also fill.
 pub const RELATIVE: char = '~';
 /// A value that is certainly not from this project.
@@ -288,6 +288,7 @@ const LANGUAGES: &[Language] = &[
 ];
 
 pub struct Definition {
+    pub body_hash: Option<[u8; 32]>,
     pub scope: String,
     pub name: String,
     pub kind: &'static str,
@@ -371,6 +372,7 @@ pub fn parse(path: &str, text: &str) -> Parsed {
     if text.len() / text.lines().count().max(1) < MAX_LINE_AVERAGE {
         let (tokens, docs) = tokenize(text, style);
         let mut parser = Parser {
+            final_pass: false,
             text,
             style,
             keywords: language.keywords,
@@ -403,7 +405,8 @@ pub fn parse(path: &str, text: &str) -> Parsed {
             symbol: None,
         };
         // The first pass learns the names, so the second knows what each path means.
-        for _ in 0..2 {
+        for final_pass in [false, true] {
+            parser.final_pass = final_pass;
             parser.out = Parsed::default();
             let end = parser.tokens.len();
             match style {
@@ -436,6 +439,7 @@ fn test_file(path: &str, style: Style) -> bool {
         Style::Python => stem.starts_with("test_") || stem.ends_with("_test"),
         Style::Script => stem.ends_with(".test") || stem.ends_with(".spec"),
         Style::Php => stem.ends_with("Test"),
+        Style::Typed => stem.split('.').any(|part| part.ends_with("Tests")),
         _ => false,
     }
 }
@@ -724,6 +728,7 @@ struct Variable {
 type Variables = Vec<Variable>;
 
 struct Parser<'a> {
+    final_pass: bool,
     text: &'a str,
     style: Style,
     keywords: &'static [&'static str],
@@ -890,6 +895,61 @@ impl<'a> Parser<'a> {
         &self.text[self.tokens[from].start..self.tokens[to - 1].end]
     }
 
+    /// Recognize copied bodies after simple parameter and local renames.
+    /// Keep operators, literal values, member names and called functions.
+    fn body_hash(&self, from: usize, head: usize, to: usize) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let to = to.min(self.tokens.len());
+        if head < from || to.saturating_sub(head) < 12 {
+            return None;
+        }
+        let mut digest = Sha256::new();
+        digest.update([self.style as u8]);
+        let mut bindings = HashMap::new();
+        let open = (from..head).find(|&at| self.mark(at, b'('))?;
+        // Bind parameters in declaration order, so swapping two operands
+        // isn't confused with renaming their parameters.
+        let close = self.closing(open, head).min(head);
+        for at in open + 1..close {
+            if let Some(word) = self.word(at)
+                && !self.keywords.contains(&word)
+                && !self.builtin.contains(&word)
+            {
+                let id = bindings.len() as u32;
+                bindings.entry(word).or_insert(id);
+            }
+        }
+        for at in head..to {
+            if self.style == Style::Python
+                && let Some(column) = self.tokens[at].column
+            {
+                digest.update(b"\n");
+                digest.update((column as u32).to_le_bytes());
+            }
+            if let Some(word) = self.word(at)
+                && !self.mark(at + 1, b'(')
+                && !matches!(
+                    self.kind(at.saturating_sub(1)),
+                    Some(Kind::Mark(b'.') | Kind::Colons)
+                )
+            {
+                if self.mark(at + 1, b'=') {
+                    let id = bindings.len() as u32;
+                    bindings.entry(word).or_insert(id);
+                }
+                if let Some(id) = bindings.get(word) {
+                    digest.update(u32::MAX.to_le_bytes());
+                    digest.update(id.to_le_bytes());
+                    continue;
+                }
+            }
+            let token = self.source(at, at + 1);
+            digest.update((token.len() as u32).to_le_bytes());
+            digest.update(token.as_bytes());
+        }
+        Some(digest.finalize().into())
+    }
+
     /// Record a definition whose signature is `from..head` and whose source ends at `to`.
     fn define(
         &mut self,
@@ -904,7 +964,13 @@ impl<'a> Parser<'a> {
             self.names.definitions.insert(join(&context.scope, name));
         }
         let from = from.min(self.tokens.len() - 1);
+        let body_hash = if self.final_pass && !context.test && matches!(kind, "fn" | "method") {
+            self.body_hash(from, head, to)
+        } else {
+            None
+        };
         self.out.definitions.push(Definition {
+            body_hash,
             scope: context.home.clone(),
             name: name.to_owned(),
             kind,

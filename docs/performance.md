@@ -11,6 +11,102 @@ Measure the differences a user notices with a release build of the native Rust a
 
 Record the test machine, versions, method, number of repeats, and the median and a measure of spread when the sample allows it. Compare before and after when a change touches a critical path. If a result gets worse, find the cause of the cost and record why the trade-off was accepted.
 
+## Search relevance and batch impact, 21 December 2026
+
+Windows 11 build 26300, Core i5-8250U, Rust 1.100.1, release profile. The baseline
+was built from 527bfb2 (0.12.0). Both builds ran locally over a persistent MCP connection.
+To reproduce, save the baseline executable before rebuilding the working tree, then run
+
+```powershell
+python tests/find_benchmark.py --before target/siecode-527bfb2.exe --project C:\Projects\Waris --impact --repeats 5
+python tests/impact_benchmark.py --repeats 10
+python tests/knowledge_checks.py
+```
+
+Omit `--project` for the standalone billing example. The optional project replay copies
+the Git working files including untracked, non-ignored files and backs up the project's
+SQLite database. Both builds use private copies of that snapshot. The case study used
+Waris ee691e7 with local changes. Results can vary with source, notes and history.
+Use `--output target/find-replay` to inspect answers locally.
+
+Rank counts indented answer rows, including preceding notes and history. The script looks
+for the filenames or identifiers in the case list. Movement has no single known destination,
+so its identifier matches are exploratory. A high rank shows that an expected location is
+visible. It cannot establish that the agent read it or that a task succeeded.
+
+The baseline ran first. Each query warmed up once, then ran five times. Times are median
+milliseconds with minimum and maximum. Output sizes count characters. The script's rough
+token estimate divides by four. No model usage or billing was measured.
+
+### Find results
+
+On the copy of 2,342 files (671,333,074 bytes), the six responses together went from
+53,618 to 9,511 characters, down 82%. All expected keys found by the baseline remained
+visible. Individual warm timings went in both directions. The biggest increases were
+terrain interpolation and equipment.
+
+| Query | First row before → after | Hits in top three before → after | Characters before → after | Before ms | After ms |
+| --- | --- | --- | --- | --- | --- |
+| Fall damage | 5 → 1 | 0 → 1 | 8,728 → 1,830 | 324 (312–371) | 324 (311–353) |
+| Movement (exploratory) | absent → 1 | 0 → 2 | 8,966 → 1,545 | 396 (386–410) | 384 (382–402) |
+| Terrain interpolation | 38 → 3 | 0 → 1 | 9,023 → 1,452 | 399 (391–448) | 445 (389–538) |
+| Animation | 4 → 2 | 0 → 1 | 8,963 → 1,837 | 351 (340–368) | 334 (324–363) |
+| Combat | 42 → 3 | 0 → 1 | 9,006 → 1,318 | 451 (419–466) | 402 (391–406) |
+| Equipment | 20 → 1 | 0 → 2 | 8,932 → 1,529 | 434 (432–593) | 457 (453–461) |
+| Synthetic overdue payments | 9 → 1 | 0 → 1 | 2,162 → 332 | 23 (19–32) | 23 (21–28) |
+| Synthetic exact identifier | 1 → 1 | 1 → 1 | 218 → 119 | 13 (12–14) | 13 (13–14) |
+| Synthetic documentation | 1 → 1 | 2 → 2 | 165 → 154 | 15 (14–17) | 13 (13–14) |
+
+For the equipment query, a single common word could admit a full note. All matching
+notes and prior work appeared before definitions, with truncation applied afterward.
+The measured baseline began with seven notes followed by eight earlier file associations.
+Definitions began after 6,718 characters. The first locations now include these results
+(shortened here to names and locations).
+
+```text
+OrderedStatusEquipmentSlots  GameRoot.cs:8234-8235
+OrderedEquipmentSlots        GameRoot.cs:8237-8266
+                             docs/CURRENT/presentation/CHARACTERS.md:75
+DescribeEquipmentSlots       World/Body.cs:310-313
+```
+
+The first query with the original index took 585 ms on 0.12.0 and 39.6 s on the new
+build, which had to rebuild derived data for the parser change. This is a one-time cost
+for each project on upgrade. A second run with `--reindex --repeats 1` forced both
+copies to rebuild. That took 39.7 s for the baseline and 40.8 s for the new build
+including the first lookup. One pair cannot establish a typical difference. The six
+new ranks and response lengths were identical on replay. The baseline's first
+equipment hit moved from row 20 to row 17 after reindexing.
+
+### Impact and saved knowledge
+
+The old constructor lookup listed `Reset`. The updated lookup found the caller
+`PathQuery` at line 139 and separately listed the reflection reference in
+`HeightmapChecks.SurfaceMovement.cs` at line 119. A custom test runner may sit
+outside recognized test paths. This example prompted a wording correction to avoid
+reporting zero tests for an unclassified name match. Both builds resolved
+`IsCombatantDown` and shortened its long answer. Neither found a test through
+resolved references for `CreatePlayerCorpse` within four steps.
+
+Ten pairs of separate and batched impact requests ran in alternating order after warmup.
+The benchmark compares per-target evidence rows, including attribution, and rejects
+truncated answers. The C# fixtures have 930 files. The Rust fixtures copy this project's
+source and manifest. These measurements use the final build with the corrected wording.
+
+| Group | Separate ms | Batch ms | Characters separate → batch |
+| --- | --- | --- | --- |
+| Six C# methods in 30 partial declarations | 87.9 (79.0–91.1) | 34.5 (31.5–36.6) | 3,885 → 1,452 |
+| Six C# methods in 929 partial declarations | 103.1 (100.3–115.5) | 41.1 (36.7–49.2) | 3,885 → 1,452 |
+| Three Rust knowledge functions | 123.9 (114.1–191.1) | 69.0 (65.3–113.2) | 7,362 → 4,913 |
+| Three Rust functions in different modules | 147.9 (135.8–184.8) | 107.3 (102.3–164.4) | 7,296 → 6,992 |
+
+`tests/knowledge_checks.py` checks retrieval of two claims on one subject, a stale
+citation and a retired claim. It also checks three positive and four negative reminder
+examples, one renamed copy, three similar but different bodies and an edit that removes
+a duplicate. These are deterministic examples. Live evaluation should compare searches
+before an edit and first opened result rank on similar tasks, keeping unfamiliar work
+separate from revisits and experiments with reminders separate from search ranking.
+
 ## First startup measurement of the Windows interface
 
 Windows 11 Home 10.0.26200, Intel Core i5-8250U, Python 3.12.10 and a Rust release build. Five alternating runs without a project or a model. Rust is ready when Windows recognises its main window. Python is ready when its local TCP port accepts a connection. The Python prototype's browser was turned off. The working set was read at the moment of readiness, without child processes.

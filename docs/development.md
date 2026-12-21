@@ -22,7 +22,14 @@ cargo test --locked
 cargo build --release --locked
 python tests/local_model_smoke.py
 python tests/legacy_review_smoke.py
+python tests/find_benchmark.py
+python tests/knowledge_checks.py
+python tests/impact_benchmark.py
 ```
+
+The map checks run on temporary copies. See [performance](performance.md) for comparing
+two builds against the same project. Keep replay output local because it can contain source
+and saved project notes.
 
 The Windows smoke test for the local model uses Python as a test server. It checks the Rust release binary's streaming, continuing a conversation, an error response, reading, editing and reverting a large file, blocked commands, and reading an old SQLite archive. It says nothing about the quality of a real model.
 

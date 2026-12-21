@@ -51,8 +51,10 @@ pub fn create(db: &Connection) -> Result<(), String> {
             signature TEXT NOT NULL,
             doc TEXT NOT NULL,
             returns TEXT NOT NULL,
+            body_hash BLOB,
             test INTEGER NOT NULL
          );
+         CREATE INDEX code_body ON code_symbols(body_hash) WHERE body_hash IS NOT NULL;
          CREATE INDEX code_symbol_path ON code_symbols(name, scope);
          CREATE INDEX code_symbol_scope ON code_symbols(scope);
          CREATE INDEX code_symbol_file ON code_symbols(file);
@@ -116,7 +118,7 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
     let mut insert = db
         .prepare_cached(
             "INSERT INTO code_symbols(file, scope, name, kind, line, end_line, signature, doc,
-             returns, test) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             returns, test, body_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )
         .map_err(error)?;
     for symbol in &parsed.definitions {
@@ -131,7 +133,8 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
                 symbol.signature,
                 symbol.doc,
                 symbol.returns,
-                symbol.test
+                symbol.test,
+                symbol.body_hash.as_ref().map(|hash| hash.as_slice())
             ])
             .map_err(error)?;
         ids.push(id);
@@ -170,7 +173,7 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
 }
 
 /// How an agent should use the map. Every agent that is offered the map gets this text.
-pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript, Python and PHP, where WordPress hooks are definitions named after the hook that lead from where it runs to its callbacks. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions, files of any kind so named, and the functions whose source mentions them. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. history: earlier conversations of every agent in this project, this one included from before it was compacted; target is words, or empty for the latest sessions and where each stopped. message: one of them exactly; target is its number, optionally followed by an offset. learn: keep what you established that a later task will need and the code does not say by itself, such as where data lives, how a feature flows through files or systems, a convention, a pitfall or the state of long work; target is what it is about (a name, file or topic), to is the fact, citing its places as file:line or file:first-last. find shows learned facts first, then where earlier tasks about the same words read and edited files, and explain and impact show the facts about their target; each fact has its state; CHECK means its cited lines changed since, so verify before relying on it. forget: target is a fact's number, to is why; use it for a fact that is wrong or no longer holds, after learning the correct one. feedback: only when SIECode's instructions ask for it; target is the part of SIECode, to is the report. terminal: what the user's terminals in SIECode show: the commands the user ran, their output and the exit code of each that failed; target is a terminal's name, or empty for all. Read it when the user refers to something they ran or to an error they see, instead of asking them to copy it. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
+pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript, Python and PHP, where WordPress hooks are definitions named after the hook that lead from where it runs to its callbacks. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions, files of any kind so named, and the functions whose source mentions them. Prefix words with --more for a larger set. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. Batch up to 8 related targets as [Name, OtherName]. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. duplicates: possible copied functions with renamed locals, filtered by name, path or docs. notes: active findings by keywords or IDs (#1 #2). history: earlier conversations of every agent in this project, this one included from before it was compacted; target is words with optional filters agent=codex, session=ID_PREFIX, since=YYYY-MM-DD or role=assistant, or empty for the latest sessions and where each stopped. message: one of them exactly; target is its number, optionally followed by an offset. learn: keep what you established that a later task will need and the code does not say by itself, such as where data lives, how a feature flows through files or systems, a convention, a pitfall or the state of long work; target is what it is about (a name, file or topic), to is the fact, citing its places as file:line or file:first-last. find shows the best locations, related notes and earlier work, and explain and impact show the facts about their target; each fact has its state; CHECK means its cited lines changed since, so verify before relying on it. forget: target is a fact's number, to is why; use it for a fact that is wrong or no longer holds, after learning the correct one. feedback: only when SIECode's instructions ask for it; target is the part of SIECode, to is the report. terminal: what the user's terminals in SIECode show: the commands the user ran, their output and the exit code of each that failed; target is a terminal's name, or empty for all. Read it when the user refers to something they ran or to an error they see, instead of asking them to copy it. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
 
 /// What explain, impact and path can read in this project, for the agents' instructions: how
 /// many of its text files are code the map understands, and the most common other kinds.
@@ -246,14 +249,25 @@ fn named(files: &[impl AsRef<str>]) -> String {
 
 /// What the fields of a question hold, as agents are told them.
 pub const TARGET: &str = "What to ask about: a name, file, folder or words, a message's or fact's \
-    number, or a terminal's name. For learn and feedback only the topic; the text itself goes in to.";
-pub const TO: &str = "Required for learn: the fact, citing file:line. Required for feedback: the \
+    number, or a terminal's name. For learn and feedback supply the topic here and the text in to.";
+pub const TO: &str = "For learn, supply a claim with file:line. Label it Measured:, Tested: or Inferred:. Include the baseline and a Recheck: command when useful. Required for feedback: the \
     report. For path: the name to reach. For forget: why. Other operations leave it out.";
 
 /// The questions the map answers, as agents are told them.
 pub const OPERATIONS: &[&str] = &[
-    "find", "explain", "impact", "path", "overview", "history", "message", "learn", "forget",
-    "feedback", "terminal",
+    "find",
+    "explain",
+    "impact",
+    "path",
+    "overview",
+    "history",
+    "message",
+    "learn",
+    "forget",
+    "feedback",
+    "terminal",
+    "notes",
+    "duplicates",
 ];
 
 /// Answer one question about the project as it is on disk now. `source` names who asks, for
@@ -272,6 +286,7 @@ pub fn query(
     match operation {
         "history" => return agent_history::search(project, target),
         "message" => return agent_history::message(project, target),
+        "notes" => return knowledge::notes(project, target),
         "learn" => {
             let db = crate::memory::database(project)?;
             return knowledge::learn(&db, project, target, to, source);
@@ -290,37 +305,25 @@ pub fn query(
     let map = Map::new(&index, cancel)?;
     let mut answer = match operation {
         "overview" => map.overview(target)?,
+        "duplicates" => map.duplicates(target)?,
         "explain" | "impact" if target.is_empty() => {
             return Err(format!("{operation} needs a target"));
         }
         "explain" => {
-            let learned = map.learned(project, target)?;
+            let mut learned = knowledge::describe(&map.learned(project, target)?);
+            if !learned.is_empty() {
+                learned.push('\n');
+            }
             learned + &map.about(target, Map::explain)?
         }
         // A change can make what was learned about its target stale, so it is shown first.
-        "impact" => {
-            let learned = map.learned(project, target)?;
-            learned + &map.about(target, Map::impact)?
-        }
+        "impact" => map.impact_targets(project, target)?,
         "path" => map.connection(target, to.trim())?,
-        "find" if target.is_empty() => return Err("find needs words to look for".into()),
-        "find" => {
-            // What was learned comes first: facts agents kept, then where earlier tasks about
-            // the same words worked. A history that cannot be read leaves only the code.
-            let learned = knowledge::recall(&index.db, project, target)?;
-            let worked = agent_history::worked_in(project, target).unwrap_or_default();
-            let mut answer = String::new();
-            for part in [knowledge::describe(&learned), worked] {
-                if !part.is_empty() {
-                    answer.push_str(&part);
-                    answer.push('\n');
-                }
-            }
-            answer + &map.words(target)?
-        }
+        "find" => map.words(project, target)?,
         _ => {
             return Err(format!(
-                "Unknown map operation: {operation}. Use find, overview, explain, impact, path, history, message, learn or forget."
+                "Unknown map operation: {operation}. Use {}.",
+                OPERATIONS.join(", ")
             ));
         }
     };
@@ -512,6 +515,10 @@ pub fn command(project: &Path, text: &str) -> Result<String, String> {
     // Every other question has one target, which may be several words. A fact to learn
     // follows its subject after ` | `.
     let target = words.collect::<Vec<&str>>().join(" ");
+    // Let developers inspect exactly what a new turn would receive.
+    if operation == "reminder" {
+        return Ok(knowledge::reminder(project, &target).unwrap_or_default());
+    }
     let (target, to) = match operation {
         "learn" | "forget" | "feedback" => target.split_once(" | ").unwrap_or((&target, "")),
         _ => (target.as_str(), ""),
@@ -537,8 +544,9 @@ struct Symbol {
 
 type Symbols = Rc<Vec<Symbol>>;
 
-const SYMBOL: &str = "SELECT s.id, s.file, f.path, s.scope, s.name, s.kind, s.line, s.end_line,
-    s.signature, s.doc, s.returns, s.test FROM code_symbols s JOIN source_files f ON f.id = s.file";
+const SYMBOL_COLUMNS: &str = "s.id, s.file, f.path, s.scope, s.name, s.kind, s.line, s.end_line,
+    s.signature, s.doc, s.returns, s.test";
+const SYMBOL_FROM: &str = "FROM code_symbols s JOIN source_files f ON f.id = s.file";
 
 impl Symbol {
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
@@ -661,6 +669,42 @@ impl User {
     }
 }
 
+/// Rows in one evidence category. Identical locations at different distances
+/// or certainty levels must stay separate. Numbers refer to the input order.
+#[derive(Default)]
+struct ImpactRows(BTreeMap<String, Vec<usize>>);
+
+impl ImpactRows {
+    fn add(&mut self, number: usize, row: String) {
+        let targets = self.0.entry(row).or_default();
+        if targets.last() != Some(&number) {
+            targets.push(number);
+        }
+    }
+
+    fn write(self, text: &mut String, title: &str, batch: bool) {
+        if !self.0.is_empty() {
+            let _ = writeln!(text, "\n{title} ({}):", self.0.len());
+        }
+        for (row, numbers) in self.0 {
+            if batch {
+                let _ = writeln!(text, "  {numbers:?} {row}");
+            } else {
+                let _ = writeln!(text, "  {row}");
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ImpactReport {
+    callers: [ImpactRows; 4],
+    possible: ImpactRows,
+    tests: ImpactRows,
+    mentions: ImpactRows,
+    summary: ImpactRows,
+}
+
 struct Map<'a> {
     db: &'a Connection,
     /// Files the index left out.
@@ -742,7 +786,9 @@ impl<'a> Map<'a> {
         condition: &str,
         params: P,
     ) -> Result<Vec<Symbol>, String> {
-        let sql = format!("{SYMBOL} WHERE {condition} ORDER BY f.path, s.line");
+        let sql = format!(
+            "SELECT {SYMBOL_COLUMNS} {SYMBOL_FROM} WHERE {condition} ORDER BY f.path, s.line"
+        );
         self.rows(&sql, params, Symbol::read)
     }
 
@@ -1216,6 +1262,19 @@ impl<'a> Map<'a> {
             return Ok((found, true));
         }
         let mut found = self.resolve(&link.target, link.file, &scope, 0)?.to_vec();
+        if link.path.ends_with(".cs") {
+            // Inside a nested type an unqualified reference to its name can
+            // resolve to its own constructor. A type annotation never calls it.
+            if link.kind == "call" {
+                let mut constructors = Vec::new();
+                for ty in found.iter().filter(|s| s.is_type()) {
+                    constructors.extend(self.defined(&ty.full(), &ty.name)?);
+                }
+                found.extend(constructors);
+            } else {
+                found.retain(|s| !(s.kind == "method" && last(&s.scope) == s.name));
+            }
+        }
         // `format!` is not a function called `format`.
         found.retain(|found| (found.kind == "macro") == (link.kind == "macro"));
         Ok((found, true))
@@ -1259,7 +1318,14 @@ impl<'a> Map<'a> {
         // A call through a base type may reach this implementation.
         let mut above = HashSet::new();
         if symbol.kind == "method" {
-            for holder in self.lookup(&symbol.scope, 0)?.iter() {
+            // bases() already reads every partial declaration of a type in
+            // one query. Repeating it for each part makes this quadratic.
+            let holders = self.lookup(&symbol.scope, 0)?;
+            let mut checked = HashSet::new();
+            for holder in holders.iter() {
+                if holders.len() > 1 && !checked.insert((&holder.scope, &holder.name)) {
+                    continue;
+                }
                 for base in self.bases(holder, 0)? {
                     for member in self.member(&base, &symbol.name, 0)? {
                         above.insert(member.full());
@@ -1378,7 +1444,7 @@ impl<'a> Map<'a> {
     fn about(
         &self,
         target: &str,
-        answer: fn(&Self, &[Symbol]) -> Result<String, String>,
+        answer: impl FnOnce(&Self, &[Symbol]) -> Result<String, String>,
     ) -> Result<String, String> {
         if self.file(target)?.is_some() {
             return self.overview(target);
@@ -1409,59 +1475,63 @@ impl<'a> Map<'a> {
 
     /// From words to code: definitions named or documented with them, and the definitions
     /// whose source mentions them.
-    fn words(&self, text: &str) -> Result<String, String> {
-        let words: Vec<String> = text
+    fn words(&self, project: &Path, target: &str) -> Result<String, String> {
+        let expanded = target.starts_with("--more ");
+        let query = target.strip_prefix("--more ").unwrap_or(target).trim();
+        if query.len() > 256 {
+            return Err("Use at most 256 bytes for a find query.".into());
+        }
+        let mut seen = HashSet::new();
+        let words: Vec<_> = query
             .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .filter(|word| word.len() > 1)
+            .filter(|s| !s.is_empty())
             .map(str::to_lowercase)
-            .take(8)
+            .filter(|s| seen.insert(s.clone()))
+            .take(12)
             .collect();
-        if words.is_empty() {
+        if words.is_empty() || query == "--more" {
             return Err("find needs words to look for".into());
         }
         let mut ranked: HashMap<i64, (usize, Symbol)> = HashMap::new();
+        let mut weights = Vec::new();
         for word in &words {
             let found = self.symbols(
                 "NOT s.test AND s.kind NOT IN ('impl', 'field') AND
                  (instr(lower(s.name), ?1) > 0 OR instr(lower(s.doc), ?1) > 0)",
                 [word],
             )?;
+            // Discount frequent matches without maintaining a second vocabulary.
+            let weight = 16 - found.len().max(1).ilog2().min(12) as usize;
+            weights.push(weight);
             for symbol in found {
                 let name = symbol.name.to_lowercase();
-                let score = if name == *word {
-                    4
+                let score = if name == *word && words.len() == 1 {
+                    10_000
+                } else if name == *word {
+                    5 * weight
                 } else if name.contains(word.as_str()) {
-                    2
+                    4 * weight
                 } else {
-                    1
+                    weight
                 };
                 ranked.entry(symbol.id).or_insert((0, symbol)).0 += score;
             }
         }
-        let mut ranked: Vec<_> = ranked.into_values().collect();
-        ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.path.cmp(&b.1.path)));
-        let mut text = String::new();
-        if !ranked.is_empty() {
-            let _ = writeln!(text, "Definitions ({}):", ranked.len());
-            for (_, symbol) in ranked.iter().take(15) {
-                let _ = write!(
-                    text,
-                    "  {} {}  {}",
-                    symbol.kind,
-                    symbol.label(),
-                    symbol.place()
-                );
-                if !symbol.doc.is_empty() {
-                    let doc: String = symbol.doc.chars().take(100).collect();
-                    let _ = write!(text, "  // {doc}");
-                }
-                text.push('\n');
+        let pairs: Vec<_> = words.windows(2).map(|p| p.concat()).collect();
+        let mut candidates = Vec::new();
+        for (mut score, symbol) in ranked.into_values() {
+            let name = symbol.name.to_lowercase().replace('_', "");
+            if let Some(position) = pairs.iter().position(|pair| name.contains(pair)) {
+                // In a description, a compound identifier often names the feature.
+                score += if position == 0 { 60 } else { 30 };
             }
-            more(&mut text, ranked.len(), 15);
+            let doc: String = symbol.doc.chars().take(80).collect();
+            let mut row = format!("{} {}  {}", symbol.kind, symbol.label(), symbol.place());
+            if !doc.is_empty() {
+                let _ = write!(row, "  // {doc}");
+            }
+            candidates.push((score, 0, symbol.path, symbol.line, row));
         }
-        // Where the words are written: lines with more of the words first, by the definition
-        // around each line, and outside tests.
-        let mut places = Vec::new();
         let files = project_search::best_files(self.db, &words.join(" "), 40)?;
         for (rank, found) in files.iter().enumerate() {
             let (file, path, body) = (&found.id, &found.path, &found.body);
@@ -1469,75 +1539,164 @@ impl<'a> Map<'a> {
                 continue;
             }
             if found.outline {
-                places.extend(
-                    outline_place(body, &words).map(|(matched, line)| {
-                        (matched, rank, format!("  {path} (outline)  {line}"))
-                    }),
-                );
+                if let Some((matched, line)) = outline_place(body, &words) {
+                    candidates.push((
+                        matched,
+                        rank + 1,
+                        path.clone(),
+                        0,
+                        format!("{path} (outline)  {line}"),
+                    ));
+                }
                 continue;
             }
             let symbols = self.symbols(
                 "s.file = ?1 AND s.kind NOT IN ('impl', 'field', 'variant', 'const')",
                 [file],
             )?;
+            let mut lines = Vec::new();
             for (index, line) in body.lines().enumerate() {
                 let lower = line.to_lowercase();
-                let matched = words
+                let mut score: usize = words
                     .iter()
-                    .filter(|word| lower.contains(word.as_str()))
-                    .count();
-                if matched == 0 {
-                    continue;
+                    .zip(&weights)
+                    .filter(|(word, _)| lower.contains(word.as_str()))
+                    .map(|(_, weight)| weight * 2)
+                    .sum();
+                // Terms scattered through long serialized records are weak evidence.
+                score /= 1 + line.len() / 360;
+                if score > 0 {
+                    lines.push((score, index + 1, line));
                 }
-                let number = index + 1;
+            }
+            // Resolve enclosing functions only for lines that could be displayed.
+            lines.sort_by_key(|row| std::cmp::Reverse(row.0));
+            let mut kept = 0;
+            let document = is_document(path);
+            for (score, number, line) in lines {
                 let around = symbols
                     .iter()
-                    .filter(|symbol| symbol.line <= number && number <= symbol.end_line)
-                    .min_by_key(|symbol| symbol.end_line - symbol.line);
-                if around.is_some_and(|symbol| symbol.test) {
+                    .filter(|s| s.line <= number && number <= s.end_line)
+                    .min_by_key(|s| s.end_line - s.line);
+                if around.is_some_and(|s| s.test) {
                     continue;
                 }
-                let around =
-                    around.map_or_else(String::new, |symbol| format!("in {}: ", symbol.label()));
+                let around = around.map_or_else(String::new, |s| format!("in {}: ", s.label()));
+                let bonus = if document && kept == 0 && words.len() > 1 {
+                    let filename = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+                    if words
+                        .iter()
+                        .any(|w| filename.split('.').next() == Some(w.as_str()))
+                    {
+                        40
+                    } else {
+                        10
+                    }
+                } else {
+                    0
+                };
                 let line: String = line.trim().chars().take(110).collect();
-                places.push((matched, rank, format!("  {path}:{number}  {around}{line}")));
+                candidates.push((
+                    score + bonus,
+                    rank + 1,
+                    path.clone(),
+                    number,
+                    format!("{path}:{number}  {around}{line}"),
+                ));
+                kept += 1;
+                if kept == 6 {
+                    break;
+                }
             }
         }
-        places.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        text.push_str(&self.files_named(&words)?);
-        if !places.is_empty() {
-            let total = places.len();
-            // One file that says the words everywhere does not hide the others.
-            let mut shown: HashMap<usize, usize> = HashMap::new();
-            places.retain(|(_, rank, _)| {
-                let count = shown.entry(*rank).or_default();
-                *count += 1;
-                *count <= 6
-            });
-            places.truncate(25);
-            let _ = writeln!(text, "\nWritten in ({total}):");
-            for (_, _, place) in &places {
-                let _ = writeln!(text, "{place}");
+        for row in &mut candidates {
+            if row.2.split('/').any(|part| {
+                part.eq_ignore_ascii_case("archive") || part.eq_ignore_ascii_case("archives")
+            }) {
+                row.0 /= 2;
             }
-            more(&mut text, total, places.len());
         }
+        candidates.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+                .then_with(|| a.4.cmp(&b.4))
+        });
+        let worked = agent_history::worked_in(project, &words.join(" ")).unwrap_or_default();
+        // History can promote a matching location, never create one.
+        if words.len() >= 3
+            && let Some(path) = &worked.familiar
+            && let Some(i) = candidates
+                .iter()
+                .position(|row| row.0 >= 30 && &row.2 == path)
+            && i > 1
+        {
+            candidates[1..=i].rotate_right(1);
+        }
+        // A description can span several modules. Include a strong prose hit
+        // alongside definitions even when none of the identifiers names the document.
+        if words.len() >= 3
+            && let Some(i) = candidates
+                .iter()
+                .position(|row| row.0 >= 50 && is_document(&row.2))
+            && i > 2
+        {
+            candidates[2..=i].rotate_right(1);
+        }
+        let mut text = String::new();
+        let mut locations = HashSet::new();
+        let mut per_file = HashMap::new();
+        let limit = if expanded { 36 } else { 10 };
+        for (_, _, path, line, row) in &candidates {
+            if locations.len() >= limit {
+                break;
+            }
+            let count = per_file.entry(path).or_insert(0);
+            if (!expanded && *count >= 3) || !locations.insert((path, line)) {
+                continue;
+            }
+            if text.is_empty() {
+                text.push_str("Best matches:\n");
+            }
+            let _ = writeln!(text, "  {row}");
+            *count += 1;
+        }
+        text.push_str(&self.files_named(&words, expanded)?);
         if text.is_empty() {
             let words = words.join(" or ");
-            return Ok(match self.skipped.len() {
-                0 => format!("Nothing in the project mentions {words}."),
+            text = match self.skipped.len() {
+                0 => format!("Nothing in the project mentions {words}.\n"),
                 _ => format!(
                     "Nothing the map has read mentions {words}. Of large files it holds only the \
-                     name or an outline, so search these as plain text: {}.",
+                     name or an outline, so search these as plain text: {}.\n",
                     named(self.skipped)
                 ),
-            });
+            };
         }
-        text.push_str("\nAsk explain or impact about a name above, then read only its lines.");
+        if !expanded {
+            text.push_str("For more results use find with target \"--more <your query>\".\n");
+        }
+        let learned = knowledge::for_search(self.db, project, &words, expanded)?;
+        if !learned.is_empty() {
+            text.push('\n');
+            text.push_str(&learned);
+        }
+        if !worked.summary.is_empty() {
+            text.push('\n');
+            for line in worked
+                .summary
+                .lines()
+                .take(if expanded { usize::MAX } else { 4 })
+            {
+                let _ = writeln!(text, "{line}");
+            }
+        }
         Ok(text)
     }
 
     /// Files outside the map named with these words: images, sounds, data and documents.
-    fn files_named(&self, words: &[String]) -> Result<String, String> {
+    fn files_named(&self, words: &[String], expanded: bool) -> Result<String, String> {
         let files = self.rows(
             "SELECT f.path, f.held FROM source_files f
              LEFT JOIN code_files c ON c.file = f.id WHERE c.file IS NULL",
@@ -1554,17 +1713,20 @@ impl<'a> Map<'a> {
                     .filter(|word| word.len() > 2)
                     .filter(|word| name.iter().any(|part| part.starts_with(word.as_str())))
                     .count();
-                (matched > 0).then(|| (matched, path + held_as(held)))
+                (matched > 0
+                    && (expanded || words.len() < 3 || matched >= 2 || held == Held::Whole))
+                    .then(|| (matched, path + held_as(held)))
             })
             .collect();
         named.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let mut text = String::new();
         if !named.is_empty() {
             let _ = writeln!(text, "\nFiles so named ({}):", named.len());
-            for (_, file) in named.iter().take(10) {
+            let limit = if expanded { 10 } else { 3 };
+            for (_, file) in named.iter().take(limit) {
                 let _ = writeln!(text, "  {file}");
             }
-            more(&mut text, named.len(), 10);
+            more(&mut text, named.len(), limit);
         }
         Ok(text)
     }
@@ -1575,6 +1737,30 @@ impl<'a> Map<'a> {
             "instr(lower(s.name), lower(?1)) > 0 AND s.kind <> 'impl' AND NOT s.test",
             [name],
         )?;
+        if !name.is_empty()
+            && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && name.len() <= 256
+        {
+            let mut matches = Vec::new();
+            for found in project_search::best_files(self.db, name, 12)? {
+                let (path, body) = (found.path, found.body);
+                if let Some((line, text)) = body.lines().enumerate().find(|(_, s)| s.contains(name))
+                {
+                    matches.push(format!(
+                        "  {path}:{}  {}",
+                        line + 1,
+                        text.trim().chars().take(120).collect::<String>()
+                    ));
+                }
+            }
+            if !matches.is_empty() {
+                matches.truncate(5);
+                return Ok(format!(
+                    "Could not resolve {target}. Indexed text matches only; dependencies and tests are unknown.\n{}",
+                    matches.join("\n")
+                ));
+            }
+        }
         if similar.is_empty() || name.is_empty() {
             return Ok(format!(
                 "Nothing in the map is called {target}. The map covers Rust, C#, JavaScript, \
@@ -1680,10 +1866,90 @@ impl<'a> Map<'a> {
         }
     }
 
+    /// Resolve all targets against a single synchronized map. Keep each
+    /// traversal independent, including its visit budget and test reachability.
+    fn impact_targets(&self, project: &Path, target: &str) -> Result<String, String> {
+        let mut targets = Vec::new();
+        if let Some(list) = target.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            for name in list.split(',').map(str::trim) {
+                if name.is_empty() {
+                    return Err("Use impact [Name, OtherName] with no empty names.".into());
+                }
+                if !targets.contains(&name) {
+                    if targets.len() == 8 {
+                        return Err("Ask about at most 8 impact targets at once.".into());
+                    }
+                    targets.push(name);
+                }
+            }
+        } else {
+            targets.push(target);
+        }
+        let batch = targets.len() > 1;
+        let mut report = ImpactReport::default();
+        let mut headings = String::new();
+        let mut notes = Vec::new();
+        let mut references = BTreeMap::<i64, Vec<usize>>::new();
+        for (index, name) in targets.into_iter().enumerate() {
+            let number = index + 1;
+            for fact in self.learned(project, name)? {
+                let ids = references.entry(fact.id).or_default();
+                if ids.is_empty() {
+                    notes.push(fact);
+                }
+                ids.push(number);
+            }
+            let result = self.about(name, |map, parts| {
+                map.impact(parts, number, &mut report)?;
+                Ok(heading(parts))
+            })?;
+            if batch {
+                let _ = writeln!(headings, "[{number}] {name} — {}", result.trim_end());
+            } else {
+                headings = result;
+            }
+        }
+        let mut text = knowledge::describe(&notes);
+        if batch && !notes.is_empty() {
+            for (note, ids) in references {
+                let _ = writeln!(text, "  #{note} applies to {ids:?}");
+            }
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&headings);
+        for (i, rows) in report.callers.into_iter().enumerate() {
+            let title = if i == 0 {
+                "Directly affected".into()
+            } else {
+                format!("Through those, {} steps away", i + 1)
+            };
+            rows.write(&mut text, &title, batch);
+        }
+        report.possible.write(&mut text, "Possibly affected", batch);
+        report.tests.write(&mut text, "Tests that reach it", batch);
+        report
+            .mentions
+            .write(&mut text, "Possible uses by name (verify manually)", batch);
+        report.summary.write(&mut text, "Summary", batch);
+        if batch && text.chars().nth(MAX_OUTPUT).is_some() {
+            text.insert_str(
+                0,
+                "[Incomplete batch. Split the target list to see omitted evidence.]\n",
+            );
+        }
+        Ok(text)
+    }
+
     /// What a change could reach, nearest first.
-    fn impact(&self, parts: &[Symbol]) -> Result<String, String> {
+    fn impact(
+        &self,
+        parts: &[Symbol],
+        number: usize,
+        report: &mut ImpactReport,
+    ) -> Result<(), String> {
         let symbol = &parts[0];
-        let mut text = heading(parts);
         let mut frontier = parts.to_vec();
         if symbol.is_type() {
             frontier.extend(self.members(symbol)?);
@@ -1705,6 +1971,10 @@ impl<'a> Map<'a> {
                         continue;
                     }
                     if self.is_test(&user) {
+                        if !user.sure {
+                            possible.push(user);
+                            continue;
+                        }
                         // A helper that other tests call leads on to those tests.
                         match &user.symbol {
                             Some(helper) if !self.users(helper)?.is_empty() => {
@@ -1726,29 +1996,98 @@ impl<'a> Map<'a> {
                     reached.push(user);
                 }
             }
-            let title = match depth {
-                1 => "Directly affected".to_owned(),
-                _ => format!("Through those, {depth} steps away"),
-            };
-            list(
-                &mut text,
-                &title,
-                reached.iter(),
-                if depth == 1 { 60 } else { 25 },
-            );
+            let limit = if depth == 1 { 60 } else { 25 };
+            for user in reached.iter().take(limit) {
+                report.callers[depth - 1].add(number, user.label());
+            }
+            if reached.len() > limit {
+                report.summary.add(
+                    number,
+                    format!("{} more at distance {depth}", reached.len() - limit),
+                );
+            }
             if next.is_empty() || seen.len() > MAX_VISITED {
                 break;
             }
             frontier = next;
         }
-        list(&mut text, "Possibly affected", possible.iter(), 15);
-        let _ = writeln!(text, "\nTests that reach it ({}):", tests.len());
-        for test in tests.keys().take(20) {
-            let _ = writeln!(text, "  {test}");
+        for user in possible.iter().take(15) {
+            report.possible.add(number, user.label());
         }
-        more(&mut text, tests.len(), 20);
-        let _ = writeln!(text, "\n{} files outside tests are affected.", files.len());
-        Ok(text)
+        if possible.len() > 15 {
+            report.summary.add(
+                number,
+                format!("{} more possible callers", possible.len() - 15),
+            );
+        }
+        if tests.is_empty() {
+            report.summary.add(number,"No tests found through resolved references within four steps. Coverage is incomplete.".into());
+        } else if tests.len() > 20 {
+            report
+                .summary
+                .add(number, format!("{} more tests", tests.len() - 20));
+        }
+        for test in tests.keys().take(20) {
+            report.tests.add(number, test.clone());
+        }
+        if symbol.path.ends_with(".cs") {
+            // Reflection can reach private code without a static call. Keep
+            // literal and nameof evidence out of the definite call graph.
+            let literal = format!("\"{}\"", symbol.name);
+            let query = format!("\"{}\"", symbol.name.replace('"', "\"\""));
+            let hits = self.rows(
+                "SELECT f.path, c.test, source_text.body FROM source_text
+                 JOIN source_files f ON f.id = source_text.rowid
+                 JOIN code_files c ON c.file = f.id
+                 WHERE source_text MATCH ?1 AND f.path LIKE '%.cs'
+                 AND (c.test OR instr(source_text.body, ?2) OR instr(source_text.body, 'nameof'))",
+                params![query, literal],
+                |row| {
+                    let path: String = row.get(0)?;
+                    let test: bool = row.get(1)?;
+                    let body: String = row.get(2)?;
+                    let line = body.lines().enumerate().find(|(_, s)| {
+                        s.contains(&literal)
+                            || ((test && tests.is_empty() || s.contains("nameof"))
+                                && s.split(|c: char| !c.is_alphanumeric() && c != '_')
+                                    .any(|w| w == symbol.name))
+                    });
+                    Ok(line.map(|(i, _)| (test, format!("{path}:{}", i + 1))))
+                },
+            )?;
+            let mut mentions: Vec<_> = hits.into_iter().flatten().collect();
+            mentions.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            if !mentions.is_empty() {
+                let count = mentions.iter().filter(|(test, _)| *test).count();
+                // Custom test runners can live anywhere. An unclassified file
+                // is evidence to inspect even when no path looks like a test.
+                let summary = if count > 0 {
+                    format!("Possible uses by name in recognized test files: {count}")
+                } else {
+                    format!(
+                        "Name matches in {} file(s). Verify whether these are tests.",
+                        mentions.len()
+                    )
+                };
+                report.summary.add(number, summary);
+                for (_, place) in mentions.iter().take(10) {
+                    report.mentions.add(number, place.clone());
+                }
+                if mentions.len() > 10 {
+                    report
+                        .summary
+                        .add(number, format!("{} more uses by name", mentions.len() - 10));
+                }
+            }
+        }
+        report.summary.add(
+            number,
+            format!(
+                "Potentially affected files outside tests found within four steps: {}.",
+                files.len()
+            ),
+        );
+        Ok(())
     }
 
     /// The definitions that stand for one end of a connection.
@@ -1846,7 +2185,7 @@ impl<'a> Map<'a> {
     }
 
     /// What agents learned about a target: a file, or a definition by its name and lines.
-    fn learned(&self, project: &Path, target: &str) -> Result<String, String> {
+    fn learned(&self, project: &Path, target: &str) -> Result<Vec<knowledge::Fact>, String> {
         let facts = if let Some((_, path, _)) = self.file(target)? {
             knowledge::about(self.db, project, &[], &[(&path, 0, 0)])?
         } else {
@@ -1860,10 +2199,7 @@ impl<'a> Map<'a> {
                 .collect();
             knowledge::about(self.db, project, &names, &places)?
         };
-        Ok(match knowledge::describe(&facts) {
-            text if text.is_empty() => text,
-            text => text + "\n",
-        })
+        Ok(facts)
     }
 
     fn file(&self, path: &str) -> Result<Option<(i64, String, Held)>, String> {
@@ -1874,6 +2210,49 @@ impl<'a> Map<'a> {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?.into())),
             )?
             .pop())
+    }
+
+    fn duplicates(&self, target: &str) -> Result<String, String> {
+        let terms: Vec<_> = target
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        let sql = format!(
+            "SELECT {SYMBOL_COLUMNS}, s.body_hash {SYMBOL_FROM} WHERE s.body_hash IN
+            (SELECT body_hash FROM code_symbols WHERE body_hash IS NOT NULL
+             GROUP BY body_hash HAVING count(*)>1) ORDER BY f.path,s.line,s.id"
+        );
+        let mut groups = BTreeMap::<Vec<u8>, Vec<Symbol>>::new();
+        for (hash, symbol) in self.rows(&sql, [], |row| Ok((row.get(12)?, Symbol::read(row)?)))? {
+            groups.entry(hash).or_default().push(symbol);
+        }
+        let mut matches: Vec<_> = groups
+            .into_values()
+            .filter(|group| {
+                group.iter().any(|s| {
+                    let text = format!("{} {} {}", s.label(), s.path, s.doc).to_lowercase();
+                    terms.iter().all(|term| text.contains(term))
+                })
+            })
+            .collect();
+        matches.sort_by_key(|group| (std::cmp::Reverse(group.len()), group[0].place()));
+        if matches.is_empty() {
+            return Ok("No matching normalized function bodies found. Short bodies and tests are excluded. Different algorithms may still do the same work.".into());
+        }
+        let mut text = format!(
+            "Possible duplicate implementations ({} groups). Names may differ. Verify types and purpose before merging.\n",
+            matches.len()
+        );
+        for (i, group) in matches.iter().take(20).enumerate() {
+            let _ = writeln!(text, "\nGroup {} ({} definitions):", i + 1, group.len());
+            for s in group.iter().take(10) {
+                let _ = writeln!(text, "  {}  {}", s.label(), s.place());
+            }
+            more(&mut text, group.len(), 10);
+        }
+        more(&mut text, matches.len(), 20);
+        Ok(text)
     }
 
     fn overview(&self, target: &str) -> Result<String, String> {
@@ -2152,6 +2531,10 @@ fn outline_place(outline: &str, words: &[String]) -> Option<(usize, String)> {
         }
     }
     best
+}
+
+fn is_document(path: &str) -> bool {
+    matches!(path.rsplit('.').next(), Some("md" | "rst" | "txt" | "adoc"))
 }
 
 /// Methods that give the same value, its copy or another view of the same elements.
@@ -2522,11 +2905,209 @@ mod tests {
     }
 
     #[test]
+    fn find_keeps_strong_locations_despite_noise_and_allows_expansion() {
+        let root = project(&[
+            (
+                "src/pay.py",
+                "def schedule_overdue_payment(invoice):\n    return invoice.date\n",
+            ),
+            ("src/other.py", "def schedule_overdue_payment(): pass\n"),
+            ("guide.md", "# Chargeback dispute window\n"),
+        ]);
+        let noise = (0..60)
+            .map(|i| format!("def invoice_{i}(): pass\n"))
+            .collect::<String>();
+        std::fs::write(root.path().join("noise.py"), noise).unwrap();
+        for i in 0..8 {
+            ask(
+                &root,
+                &format!("learn Invoice colors {i} | Color example noise.py:1"),
+            );
+        }
+        ask(
+            &root,
+            "learn overdue payment | Tested: schedule runs on the due date src/pay.py:2",
+        );
+        ask(&root, "overview");
+        let short = ask(&root, "find invoice invoice overdue payment schedule");
+        assert!(
+            short
+                .lines()
+                .nth(1)
+                .unwrap()
+                .contains("schedule_overdue_payment"),
+            "{short}"
+        );
+        assert!(
+            short.contains("due date") && !short.contains("Color example"),
+            "{short}"
+        );
+        assert_eq!(short, ask(&root, "find invoice overdue payment schedule"));
+        let long = ask(&root, "find --more invoice overdue payment schedule");
+        assert!(
+            long.len() > short.len() && long.contains("Color example"),
+            "{long}"
+        );
+        let exact = ask(&root, "find schedule_overdue_payment");
+        assert!(
+            exact.contains("src/other.py:1") && exact.contains("src/pay.py:1"),
+            "{exact}"
+        );
+        assert!(ask(&root, "find chargeback dispute").contains("guide.md:1"));
+        std::fs::write(
+            root.path().join("src/pay.py"),
+            "def schedule_overdue_payment(): pass",
+        )
+        .unwrap();
+        assert!(ask(&root, "find overdue payment").contains("CHECK: src/pay.py:2"));
+    }
+
+    #[test]
+    fn batch_impact_keeps_targets_evidence_and_unresolved_names_separate() {
+        let root = project(&[(
+            "lib.rs",
+            "fn one() {}\nfn two() {}\nfn both() { one(); two(); }\nfn just_one() { one(); }\n#[test] fn check() { both(); }\n",
+        )]);
+        ask(&root, "learn shared | Tested: one finding lib.rs:1-2");
+        let answer = ask(&root, "impact [one, two, one, missing]");
+        for row in [
+            "[1, 2] lib::both  lib.rs:3",
+            "[1] lib::just_one  lib.rs:4",
+            "[1, 2] lib::check  lib.rs:5",
+            "[3] missing",
+            "#1 applies to [1, 2]",
+        ] {
+            assert!(answer.contains(row), "{answer}");
+        }
+        for item in ["one finding", "both  lib.rs:3", "check  lib.rs:5"] {
+            assert_eq!(answer.matches(item).count(), 1, "{answer}");
+        }
+        assert_eq!(ask(&root, "impact one"), ask(&root, "impact [one, one]"));
+        for invalid in ["[]", "[one,]", "[a,b,c,d,e,f,g,h,i]"] {
+            assert!(command(root.path(), &format!("impact {invalid}")).is_err());
+        }
+        std::fs::write(
+            root.path().join("lib.rs"),
+            "fn one() {}\nfn two() { one(); }\nfn both() { two(); }\n",
+        )
+        .unwrap();
+        let changed = ask(&root, "impact [one, two]");
+        assert!(changed.contains("CHECK: lib.rs:1-2"), "{changed}");
+        assert!(changed.contains("[2] lib::both  lib.rs:3"), "{changed}");
+        assert!(
+            changed.contains("Through those, 2 steps away (1):\n  [1] lib::both  lib.rs:3"),
+            "{changed}"
+        );
+    }
+
+    #[test]
+    fn production_checks_are_not_tests_and_reflection_remains_visible() {
+        let root = project(&[
+            ("Orders.cs", "class Orders { public void Submit() {} }"),
+            (
+                "HealthChecks/AvailabilityChecks.cs",
+                "class AvailabilityChecks { public void Probe(Orders o) { o.Submit(); } }",
+            ),
+            (
+                "ValidationChecks/Schema.cs",
+                "class Schema { public void Match() { typeof(Orders).GetMethod(\"Submit\"); } }",
+            ),
+        ]);
+        let answer = ask(&root, "impact Orders.Submit");
+        assert!(
+            answer.contains("Directly affected (1):\n  AvailabilityChecks::Probe"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("No tests found") && answer.contains("ValidationChecks/Schema.cs:1"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("Verify whether these are tests") && !answer.contains("test files: 0"),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn duplicates_follow_renames_but_keep_operators_literals_and_calls() {
+        let root = project(&[
+            (
+                "cart.rs",
+                "fn price(units:i32,rate:i32)->i32 { let cost = units * rate; cost + fee(4) }",
+            ),
+            (
+                "invoice.rs",
+                "fn amount(n:i32,r:i32)->i32 { /* migrated */ let total=n*r; total+fee(4) }",
+            ),
+            (
+                "other.rs",
+                "fn adjusted(n:i32,r:i32)->i32 { let total=n*r; total+fee(5) }\nfn tax(n:i32,r:i32)->i32 { let total=n*r; total+levy(4) }\nfn credit(n:i32,r:i32)->i32 { let total=n*r; total-fee(4) }",
+            ),
+            (
+                "tests/copy.rs",
+                "fn ignored(n:i32,r:i32)->i32 { let total=n*r; total+fee(4) }",
+            ),
+        ]);
+        let answer = ask(&root, "duplicates price");
+        assert!(
+            answer.contains("cart.rs:1") && answer.contains("invoice.rs:1"),
+            "{answer}"
+        );
+        assert!(
+            !answer.contains("other.rs") && !answer.contains("copy.rs"),
+            "{answer}"
+        );
+        std::fs::write(root.path().join("invoice.rs"), "fn amount() {}").unwrap();
+        assert!(ask(&root, "duplicates").contains("No matching"));
+    }
+
+    #[test]
+    fn csharp_constructor_impact_includes_typed_new_and_possible_reflection() {
+        let large = format!(
+            "//{}\npartial class World {{ public bool IsCombatantDown() => true; }}",
+            " ".repeat(530_000)
+        );
+        let root = project(&[
+            ("World/GameWorld.cs", &large),
+            (
+                "World/Path.cs",
+                "partial class World {\n private class Query {\n public Query(World world) {}\n public Query Reset() => this;\n }\n Query PathQuery() => new Query(this);\n Query Short() => new(this);\n void Local() { Query q = new(this); }\n}",
+            ),
+            (
+                "Tools/Tests/Path.cs",
+                "class Check { void Verify() { typeof(World).GetNestedType(\"Query\"); } }",
+            ),
+            ("notes.txt", "UnresolvedName"),
+        ]);
+        let answer = ask(&root, "impact World/Path.cs:3");
+        for expected in [
+            "PathQuery",
+            "Short",
+            "Local",
+            "test files: 1",
+            "Tools/Tests/Path.cs:1",
+        ] {
+            assert!(answer.contains(expected), "{answer}");
+        }
+        assert!(!answer.contains("Reset"), "{answer}");
+        let by_name = ask(&root, "impact Query");
+        assert!(by_name.contains("PathQuery"), "{by_name}");
+        let answer = ask(&root, "impact IsCombatantDown");
+        assert!(answer.contains("World/GameWorld.cs:2"), "{answer}");
+        let answer = ask(&root, "impact UnresolvedName");
+        assert!(answer.contains("notes.txt:1"), "{answer}");
+    }
+
+    #[test]
     fn csharp_connections_follow_namespaces_bases_and_interfaces() {
         let root = project(&[
             (
                 "Data/Store.cs",
-                "namespace Shop.Data;\npublic interface IStore { void Save(); }\npublic abstract class Base { protected void Note() {} }\npublic class Store : Base, IStore {\n  public void Save() { Note(); }\n}\n",
+                "namespace Shop.Data;\npublic interface IStore { void Save(); }\npublic abstract class Base { protected void Note() {} }\npublic partial class Store : Base {}\n",
+            ),
+            (
+                "Data/Store.Actions.cs",
+                "namespace Shop.Data;\npublic partial class Store : IStore {\n  public void Save() { Note(); }\n}\n",
             ),
             (
                 "Orders/Service.cs",
@@ -2710,13 +3291,16 @@ mod tests {
             answer.starts_with("Learned (1):\n  #1 title suffix: The suffix is the option"),
             "{answer}"
         );
-        assert!(answer.contains("[current; codex, "), "{answer}");
+        assert!(
+            answer.contains("[cited lines unchanged; basis unspecified; codex, "),
+            "{answer}"
+        );
         assert!(
             answer.contains("fn shop_title  theme/functions.php:2-5"),
             "{answer}"
         );
         let answer = ask(&root, "find suffix settings");
-        assert!(answer.starts_with("Learned (1):"), "{answer}");
+        assert!(answer.contains("Learned (1):"), "{answer}");
         let path = root.path().join("theme/functions.php");
         let text = std::fs::read_to_string(&path)
             .unwrap()
