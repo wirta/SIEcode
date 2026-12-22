@@ -307,6 +307,18 @@ siecode map --project C:\Projects\MyApp -- "history"
 
 ### Desktop app
 
+The Windows title starts with the project folder name, so you can tell windows apart in
+Alt+Tab. Chat answers support Markdown pipe tables with aligned columns, wrapped text,
+inline formatting and links. Wide tables scroll horizontally.
+
+In the Claude Code and Codex settings, **Continue automatically when possible.** is a
+separate toggle for each agent. Both start off. Save settings to keep your choice.
+When the provider confirms a five-hour cutoff and supplies the reset time, SIECode
+shows the time and sends one continuation in the same conversation after the reset.
+Keep that conversation open. Sending a new instruction, leaving the conversation,
+closing the window or turning the setting off clears the pending continuation.
+The usual command and edit permissions apply.
+
 `siecode gui` (or starting `siecode` with no arguments) opens the window. Choose a project with
 **CHANGE** at the top, pick a model or agent at the bottom, and send with Enter or the arrow;
 Shift+Enter starts a new line. With Claude Code or Codex a second button beside the agent shows the
@@ -366,6 +378,10 @@ in SIECode slowed them down in a turn and what would have helped. SIECode notes 
 tool calls were, such as how many asked the map, and waste it measures itself, such as repeated or
 failed calls or searching again after the map answered. Both go to `.siecode/debug/siecode-feedback.md` in the project. `SIECODE_DEBUG_LEARNING=1` does the same
 for `siecode ask`.
+
+Measured feedback includes the SIECode version, session ID, short `find` queries, ranked
+project paths and lines, and the next actions. A matching file and an overlapping read
+range are counted separately. Review the log for private information before sharing it.
 
 When an agent asks for permission, you can allow the request once, **always** in this project
 (for example every `cargo test …` command, or all file edits), or **allow all in conversation**.

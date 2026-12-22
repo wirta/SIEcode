@@ -147,7 +147,7 @@ impl Settings {
                             Page::General => self.general(ui, available),
                             Page::Appearance => appearance(ui),
                             Page::Model => self.model(ui, available),
-                            Page::Claude => self.client(ui, Client::Claude),
+                            Page::Claude => self.client(ui, Client::Claude).or(save(ui, available)),
                             Page::Codex => self.codex(ui, available),
                             Page::Memory => self.memory(ui, available),
                             Page::Permissions => self.permissions(ui, available),
@@ -344,6 +344,16 @@ impl Settings {
         notice(
             ui,
             "Installing and signing in open their own windows. Choose Check again when they finish.",
+        );
+        ui.add_space(16.0);
+        let enabled = match client {
+            Client::Claude => &mut self.model.claude_continue,
+            Client::Codex => &mut self.model.codex_continue,
+        };
+        check(ui, enabled, "Continue automatically when possible.");
+        notice(
+            ui,
+            "If the five-hour limit interrupts work, continue once after the reported reset. Keep this conversation open. Turn this off to cancel. Normal permissions still apply.",
         );
         action
     }

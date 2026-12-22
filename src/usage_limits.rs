@@ -30,6 +30,70 @@ pub struct Limits {
 const FIVE_HOURS: u64 = 300;
 const WEEK: u64 = 10_080;
 
+fn future_reset(reset: i64, now: i64) -> Option<i64> {
+    (reset > now && reset <= now + 5 * 3600).then_some(reset)
+}
+
+pub fn claude_reset(info: &Value, now: i64) -> Option<i64> {
+    let windows = &info["unifiedWindows"];
+    let week = &windows["seven_day"];
+    if week["status"] == "rejected" || week["utilization"].as_f64() >= Some(1.0) {
+        return None;
+    }
+    let five = &windows["five_hour"];
+    let direct = info["rateLimitType"] == "five_hour";
+    if (!info["rateLimitType"].is_null() && !direct)
+        || !(five["status"] == "rejected"
+            || info["status"] == "rejected"
+                && (direct || five["utilization"].as_f64() >= Some(1.0)))
+    {
+        return None;
+    }
+    let reset = five["resetsAt"]
+        .as_i64()
+        .or_else(|| info["resetsAt"].as_i64())?;
+    future_reset(reset, now)
+}
+
+/// Prefer the app-server event. Only fall back to the interrupted thread's own report.
+pub fn codex_reset(error: &Value, snapshot: &Value, thread: &str) -> Option<i64> {
+    let message = error["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if error["codexErrorInfo"] != "usageLimitExceeded"
+        && !message.contains("hit your usage limit")
+        && !message.contains("usage limit exceeded")
+    {
+        return None;
+    }
+    let now = now();
+    let limits = if snapshot.is_null() {
+        let sessions = crate::agent_history::codex_home()?.join("sessions");
+        let suffix = format!("-{thread}.jsonl");
+        let file = newest_files(&sessions)
+            .into_iter()
+            .find(|file| file.to_string_lossy().ends_with(&suffix))?;
+        from_codex_file(&file)?
+    } else {
+        codex_windows(snapshot, now)?
+    };
+    limits.reset(now)
+}
+
+impl Limits {
+    fn reset(&self, now: i64) -> Option<i64> {
+        let five = self.five_hours.as_ref()?;
+        if self.seen_at < now - 300
+            || five.used < 100.0
+            || self.week.as_ref().is_some_and(|week| week.used >= 100.0)
+        {
+            return None;
+        }
+        future_reset(five.resets_at, now)
+    }
+}
+
 /// Keep the limits a Claude Code turn reported, its `rate_limit_info`.
 pub fn record_claude(info: &Value) {
     let Some(limits) = from_claude(info, now()) else {
@@ -90,31 +154,44 @@ fn from_codex_file(path: &Path) -> Option<Limits> {
             .as_str()
             .and_then(unix_time)
             .unwrap_or_else(now);
-        let mut found = Limits {
-            five_hours: None,
-            week: None,
-            seen_at,
-        };
-        for key in ["primary", "secondary"] {
-            let window = &limits[key];
-            let Some(used) = window["used_percent"].as_f64() else {
-                continue;
-            };
-            let Some(resets_at) = window["resets_at"].as_i64() else {
-                continue;
-            };
-            let window_used = Some(Window {
-                used: used as f32,
-                resets_at,
-            });
-            match window["window_minutes"].as_u64() {
-                Some(FIVE_HOURS) => found.five_hours = window_used,
-                Some(WEEK) => found.week = window_used,
-                _ => {}
-            }
-        }
-        (found.five_hours.is_some() || found.week.is_some()).then_some(found)
+        codex_windows(limits, seen_at)
     })
+}
+
+fn codex_windows(limits: &Value, seen_at: i64) -> Option<Limits> {
+    let mut found = Limits {
+        five_hours: None,
+        week: None,
+        seen_at,
+    };
+    for key in ["primary", "secondary"] {
+        let window = &limits[key];
+        let Some(used) = window["used_percent"]
+            .as_f64()
+            .or_else(|| window["usedPercent"].as_f64())
+        else {
+            continue;
+        };
+        let Some(resets_at) = window["resets_at"]
+            .as_i64()
+            .or_else(|| window["resetsAt"].as_i64())
+        else {
+            continue;
+        };
+        let window_used = Some(Window {
+            used: used as f32,
+            resets_at,
+        });
+        match window["window_minutes"]
+            .as_u64()
+            .or_else(|| window["windowDurationMins"].as_u64())
+        {
+            Some(FIVE_HOURS) => found.five_hours = window_used,
+            Some(WEEK) => found.week = window_used,
+            _ => {}
+        }
+    }
+    (found.five_hours.is_some() || found.week.is_some()).then_some(found)
 }
 
 /// The session files of the latest days, newest first. Codex keeps them as
@@ -208,6 +285,37 @@ pub fn local_time(unix: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuation_requires_a_confirmed_upcoming_five_hour_reset() {
+        use serde_json::json;
+        let mut report = json!({"status":"rejected","rateLimitType":"five_hour","resetsAt":2000});
+        assert_eq!(claude_reset(&report, 1000), Some(2000));
+        assert_eq!(claude_reset(&report, 2000), None);
+        report["status"] = json!("allowed_warning");
+        assert_eq!(claude_reset(&report, 1000), None);
+        let mut report =
+            json!({"unifiedWindows":{"five_hour":{"status":"rejected","resetsAt":2000}}});
+        assert_eq!(claude_reset(&report, 1000), Some(2000));
+        report["unifiedWindows"]["seven_day"] = json!({"status":"rejected"});
+        assert_eq!(claude_reset(&report, 1000), None);
+        let mut snapshot =
+            json!({"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":2000}});
+        let limits = codex_windows(&snapshot, 1000).unwrap();
+        assert_eq!(limits.reset(1000), Some(2000));
+        assert_eq!(limits.reset(1400), None);
+        snapshot["secondary"] =
+            json!({"usedPercent":100,"windowDurationMins":10080,"resetsAt":4000});
+        assert_eq!(codex_windows(&snapshot, 1000).unwrap().reset(1000), None);
+        assert_eq!(
+            codex_reset(
+                &json!({"message":"Authentication failed"}),
+                &snapshot,
+                "test"
+            ),
+            None
+        );
+    }
 
     #[test]
     fn limits_are_read_as_claude_code_and_codex_report_them() {

@@ -134,7 +134,7 @@ enum Event {
     Withdrawn,
     Changes(Vec<Change>),
     /// The agent's id for the conversation, told when a turn fails after the agent named it.
-    Session(String),
+    Session(String, Option<i64>),
     Done(Result<Output, String>),
 }
 
@@ -226,6 +226,8 @@ struct Conversation {
     messages: Vec<Message>,
     earlier: Option<i64>,
     unfinished: bool,
+    /// One pending continuation, only while this conversation remains open.
+    resume_at: Option<i64>,
     live: Live,
     context: Option<Context>,
     rate: Option<f64>,
@@ -392,14 +394,22 @@ fn confirm(
     choice
 }
 
+fn window_title(project: Option<&Path>) -> String {
+    project.and_then(Path::file_name).map_or_else(
+        || "SIECode".to_owned(),
+        |name| format!("{} — SIECode", name.to_string_lossy()),
+    )
+}
+
 pub fn run(project: Option<PathBuf>) -> Result<(), String> {
     leave_own_console();
     nwg::init().map_err(|error| error.to_string())?;
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/siecode-icon.png"))
         .map_err(|error| error.to_string())?;
+    let title = window_title(project.as_deref());
     let options = |renderer| eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("SIECode")
+            .with_title(&title)
             .with_decorations(false)
             .with_icon(icon.clone())
             .with_inner_size([1250.0, 800.0])
@@ -589,6 +599,7 @@ impl eframe::App for Workspace {
         if self.settings_open {
             self.settings(ctx, sidebar.max(10.0));
         }
+        self.continue_after_reset(ctx, crate::usage_limits::now());
         if let Some(map) = &mut self.memory_map {
             let mut area = screen;
             area.min.y += titlebar::SPACE;
@@ -932,6 +943,8 @@ impl Workspace {
     }
 
     fn set_project(&mut self, ctx: &egui::Context, project: PathBuf) {
+        let title = window_title(Some(&project));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         // The terminals belong to the project: the previous one's end with their commands.
         self.terminals = crate::terminal::names(&project)
             .iter()
@@ -964,6 +977,7 @@ impl Workspace {
     /// Leave the open conversation for an empty one of `provider`. One that still has
     /// something going on keeps going unseen; another one's agent ends.
     fn leave_conversation(&mut self, provider: Provider, session: String) {
+        self.chat.resume_at = None;
         let left = std::mem::replace(&mut self.chat, Conversation::fresh(provider, session));
         self.images.clear();
         if left.going() {
@@ -1085,7 +1099,7 @@ impl Workspace {
         self.log("New instruction received");
         if provider != Provider::Local {
             self.list_new_conversation(&shown);
-            self.run_agent(ctx, Some(shown), images);
+            self.run_agent(ctx, Some(shown), images, true);
             return;
         }
         if !self
@@ -1183,7 +1197,14 @@ impl Workspace {
 
     /// Send the user's message to Codex or Claude Code. Without a message, Claude Code
     /// carries on with the turn it started by itself.
-    fn run_agent(&mut self, ctx: &egui::Context, prompt: Option<String>, images: Vec<PathBuf>) {
+    fn run_agent(
+        &mut self,
+        ctx: &egui::Context,
+        prompt: Option<String>,
+        images: Vec<PathBuf>,
+        can_resume: bool,
+    ) {
+        self.chat.resume_at = None;
         let provider = self.chat.provider;
         // The agent starts a new session for a conversation it has not named yet.
         let session = match self.chat.session.starts_with(UNNAMED) {
@@ -1262,8 +1283,8 @@ impl Workspace {
             let mut running = agent.lock().expect("agent lock");
             // Another agent's process does not serve this conversation.
             if running
-                .as_ref()
-                .is_some_and(|running| !running.is(&provider.agent()))
+                .as_mut()
+                .is_some_and(|running| !running.is(&provider.agent()) || !running.alive())
             {
                 *running = None;
             }
@@ -1288,13 +1309,16 @@ impl Workspace {
                     .and_then(|started| running.insert(started).turn(input, &turn))
                 }
             };
+            let session = running.as_ref().and_then(agent_bridge::Running::session);
+            let reset = running
+                .as_ref()
+                .and_then(agent_bridge::Running::reset_after_failure);
             // A process that ended is not kept; the next message resumes the conversation.
             if running.as_mut().is_some_and(|running| !running.alive()) {
                 *running = None;
                 let text = "The agent's process ended; the next message starts it again".into();
                 emit(Event::Activity("!", text, String::new(), Level::Warning));
             }
-            let session = running.as_ref().and_then(agent_bridge::Running::session);
             drop(running);
             emit_changes(project, emit);
             // A turn that failed, such as one stopped by a usage limit, still belongs to the
@@ -1305,7 +1329,7 @@ impl Workspace {
                     let answer = format!("{}Stopped: {error}", said.borrow());
                     let asked = prompt.as_deref().unwrap_or_default();
                     memory::record_agent_turn(project, provider.key(), &id, asked, &answer)?;
-                    emit(Event::Session(id));
+                    emit(Event::Session(id, reset.filter(|_| can_resume)));
                     return Err(error);
                 }
                 (result, _) => result?,
@@ -1352,7 +1376,9 @@ impl Workspace {
             .collect();
         let context = self.chat.context.as_ref().map(|context| context.tokens);
         let agent = self.chat.provider.key();
-        if let Err(error) = crate::friction::record(&project, agent, &calls, context) {
+        if let Err(error) =
+            crate::friction::record(&project, agent, &self.chat.session, &calls, context)
+        {
             self.note("!", format!("Debug learning: {error}"), Level::Warning);
         }
     }
@@ -1367,7 +1393,10 @@ impl Workspace {
     /// Claude Code continues by itself when a background command ends. Its turn is shown
     /// as soon as it starts.
     fn watch_agent(&mut self, ctx: &egui::Context) {
-        if self.chat.work.is_some() || self.chat.provider == Provider::Local {
+        if self.chat.work.is_some()
+            || self.chat.resume_at.is_some()
+            || self.chat.provider == Provider::Local
+        {
             return;
         }
         let stirring = match self.chat.agent.try_lock() {
@@ -1377,7 +1406,31 @@ impl Workspace {
             Err(_) => false,
         };
         if stirring {
-            self.run_agent(ctx, None, Vec::new());
+            self.run_agent(ctx, None, Vec::new(), true);
+        }
+    }
+
+    fn continuation_enabled(&self) -> bool {
+        match self.chat.provider {
+            Provider::Claude => self.preferences.model.claude_continue,
+            Provider::Codex => self.preferences.model.codex_continue,
+            Provider::Local => false,
+        }
+    }
+
+    fn continue_after_reset(&mut self, ctx: &egui::Context, now: i64) {
+        let Some(reset) = self.chat.resume_at else {
+            return;
+        };
+        if !self.continuation_enabled() {
+            self.chat.resume_at = None;
+            self.say(Body::Note("Automatic continuation turned off.".into()));
+        } else if now < reset {
+            ctx.request_repaint_after(Duration::from_secs((reset - now).min(30) as u64));
+        } else if self.chat.work.is_none() && self.project.is_some() {
+            let prompt = "Continue the task interrupted by the usage limit. Check what already completed before resuming.".to_owned();
+            self.say(Body::User(prompt.clone(), Vec::new()));
+            self.run_agent(ctx, Some(prompt), Vec::new(), false);
         }
     }
 
@@ -1442,6 +1495,7 @@ impl Workspace {
             let asked = self.chat.approval.is_some();
             let working = self.chat.work.is_some();
             self.poll_chat(ctx);
+            self.chat.resume_at = None;
             self.watch_agent(ctx);
             if self.chat.approval.is_some() && !asked {
                 self.toast(format!("Asks for permission · {}", self.chat.title()));
@@ -1589,7 +1643,10 @@ impl Workspace {
                 self.settle_approval("CANCELLED");
             }
             Event::Changes(changes) => self.changes = changes,
-            Event::Session(id) => self.remember_session(id),
+            Event::Session(id, reset) => {
+                self.remember_session(id);
+                self.chat.resume_at = reset.filter(|_| self.continuation_enabled());
+            }
             Event::Done(_) => unreachable!("handled by poll"),
         }
     }
@@ -1599,12 +1656,6 @@ impl Workspace {
         let work = self.chat.work.take();
         let took = work.as_ref().map(|work| work.started.elapsed());
         let turn = matches!(result, Ok(Output::Agent(_) | Output::Answer(_)) | Err(_));
-        if turn
-            && self.preferences.model.debug_learning
-            && let Some(work) = &work
-        {
-            self.measure_turn(work.first);
-        }
         self.chat.overview.ended(took.unwrap_or_default(), turn);
         self.chat.approval = None;
         self.chat.live = Live::default();
@@ -1666,6 +1717,19 @@ impl Workspace {
                 self.chat.unfinished = task;
                 self.say(Body::Error(error.clone()));
                 self.note("!", error, Level::Error);
+            }
+        }
+        if let Some(work) = &work
+            && work.turn
+        {
+            if self.preferences.model.debug_learning {
+                self.measure_turn(work.first);
+            }
+            if work.control.cancelled.load(Ordering::Acquire) {
+                self.chat.resume_at = None;
+            } else if let Some(reset) = self.chat.resume_at {
+                let time = crate::usage_limits::local_time(reset);
+                self.say(Body::Note(format!("Five-hour limit reached. This conversation will continue automatically at {time} if left open.")));
             }
         }
         // An instruction that arrived after the last step still has to be answered.
@@ -2308,6 +2372,37 @@ mod tests {
             first: workspace.chat.messages.len(),
         });
         sender
+    }
+
+    #[test]
+    fn project_folder_leads_the_window_title() {
+        assert_eq!(window_title(None), "SIECode");
+        assert_eq!(
+            window_title(Some(Path::new(r"C:\Projects\Example"))),
+            "Example — SIECode"
+        );
+    }
+
+    #[test]
+    fn only_the_open_conversation_can_wait_for_a_reset() {
+        let ctx = egui::Context::default();
+        let mut workspace = Workspace::default();
+        workspace.new_conversation(Provider::Claude);
+        workspace.preferences.model.codex_continue = true;
+        workspace.receive(Event::Session("session".into(), Some(20)));
+        assert_eq!(workspace.chat.resume_at, None);
+        workspace.preferences.model.claude_continue = true;
+        workspace.receive(Event::Session("session".into(), Some(20)));
+        workspace.continue_after_reset(&ctx, 19);
+        assert_eq!(workspace.chat.resume_at, Some(20));
+        workspace.preferences.model.claude_continue = false;
+        workspace.continue_after_reset(&ctx, 20);
+        assert_eq!(workspace.chat.resume_at, None);
+        workspace.new_conversation(Provider::Codex);
+        workspace.receive(Event::Session("thread".into(), Some(20)));
+        assert_eq!(workspace.chat.resume_at, Some(20));
+        workspace.new_conversation(Provider::Codex);
+        assert_eq!(workspace.chat.resume_at, None);
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod script;
 mod tokens;
 mod typed;
 
+use crate::short_text;
 use std::collections::{HashMap, HashSet};
 use tokens::{Groups, Kind, Token, tokenize};
 
@@ -518,15 +519,7 @@ fn module_doc(text: &str, style: Style) -> String {
 
 /// The first paragraph, shortened.
 fn summary(text: &str) -> String {
-    clean(text.trim().split("\n\n").next().unwrap_or_default(), 240)
-}
-
-fn clean(text: &str, max: usize) -> String {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text,
-    }
+    short_text(text.trim().split("\n\n").next().unwrap_or_default(), 240)
 }
 
 pub fn join(scope: &str, name: &str) -> String {
@@ -977,7 +970,7 @@ impl<'a> Parser<'a> {
             depth: context.depth,
             start: self.tokens[from].start,
             end: self.tokens[to.clamp(from + 1, self.tokens.len()) - 1].end,
-            signature: clean(self.source(from, head), 220)
+            signature: short_text(self.source(from, head), 220)
                 .replace("( ", "(")
                 .replace(", )", ")"),
             doc,
@@ -1141,7 +1134,7 @@ impl<'a> Parser<'a> {
             }
             at = next;
         }
-        clean(&text, MAX_STEPS)
+        short_text(&text, MAX_STEPS)
     }
 
     /// Link the types that a signature or an annotation names.

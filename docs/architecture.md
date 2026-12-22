@@ -79,7 +79,7 @@ SIECode also learns without anyone writing anything down. `agent_history::worked
 
 `code_parser` fingerprints non-test function bodies during the final parse pass. The index stores that fingerprint with the definition. `duplicates` groups matching bodies with enough tokens to compare and can filter by name, path or documentation. It tolerates simple renames and misses structurally different solutions.
 
-With debug learning on, `friction::navigation` records visible find response length, the first matching structured file read rank, and the number of text searches up to an edit call, the next find or the end of the turn. The added signal has no paths or prompts. It cannot infer usefulness, shell read locations, per-call model context or a successful edit.
+With debug learning on, `memory::record_measured` identifies the build and session. `friction::navigation` records a bounded `find` query, visible response length, ranked project paths and ranges, and the first twelve follow-up actions through the next find, first edit call or turn end. It counts text searches throughout that interval. File matches and overlapping ranges have separate ranks. Numbered results, structured read arguments and literal shell selections can establish ranges. Unsupported commands and reads with unknown bounds cannot establish an overlap. These observations cannot establish usefulness, actual model attention or a successful edit.
 
 The user can see the same knowledge. SETTINGS › MEMORY › Open memory map asks `code_map::graph` for the map's files, which files use which (the same `file_uses` that `overview` shows), and every fact `knowledge::all` keeps, checked for freshness, with the files it cites. A project with more than 400 mapped files shows its largest. `desktop::memory_map` draws it over the window as a network that settles by itself: files are cells coloured by folder and sized by length, facts are diamonds tied to the files they cite, and a fact whose lines changed is drawn as needing checking. The user can move, zoom and search it; choosing a file or fact shows what it is, what it uses and is used by, and what was learned about it.
 
@@ -105,7 +105,9 @@ An agent reports only the friction it notices. The waste it does not notice is m
 
 ## Usage limits
 
-SETTINGS › CLAUDE CODE and CODEX show how much of the account's five-hour and weekly limits is used and when each resets. Claude Code reports them with every turn as a `rate_limit_event`; `agent_bridge` hands it to `usage_limits::record_claude`, which keeps the latest in `claude-limits.json` in SIECode's app folder. Codex writes them into its sessions, so `usage_limits::codex` reads the newest session of the latest days, from any project. A window whose reset time has passed is shown as reset.
+SETTINGS › CLAUDE CODE and CODEX show account usage and reset times. `usage_limits::record_claude` stores the latest unified windows in `claude-limits.json`. `usage_limits::codex` reads the newest session reports across projects for display. A window whose reset time has passed is shown as reset.
+
+Each agent has a separate continuation setting, disabled by default. `agent_bridge` passes the interrupted turn's limit evidence to `usage_limits`. Claude needs a rejected five-hour window. Codex needs a usage-limit failure and a full five-hour window reported during the turn or recently in that thread's own session file. A known exhausted weekly window prevents scheduling. The desktop keeps one pending reset in the open conversation and sends one ordinary continuation after reset. It retains the session and normal permission checks. Manual input, leaving the conversation, closing the window or disabling the setting clears the wait. An automatic attempt cannot schedule another.
 
 ## Terminals
 

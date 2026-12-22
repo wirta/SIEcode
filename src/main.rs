@@ -87,6 +87,15 @@ enum Action {
     Decide(file_review::Decision),
 }
 
+/// Collapse whitespace and shorten a preview without splitting a UTF-8 character.
+fn short_text(text: &str, max: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
+}
+
 fn main() -> ExitCode {
     match run(env::args_os().skip(1)) {
         Ok(code) => code,

@@ -373,9 +373,10 @@ fn kind(name: &str, reference: &str) -> Kind {
             return Kind::Read;
         }
         return match first {
-            "rg" | "grep" | "findstr" | "select-string" | "find" | "fd" => Kind::Search,
-            "get-childitem" | "dir" | "ls" | "gci" | "tree" => Kind::Search,
-            "cat" | "type" | "get-content" | "gc" | "head" | "tail" | "sed" | "more" => Kind::Read,
+            "find" | "fd" | "get-childitem" | "dir" | "ls" | "gci" | "tree" => Kind::Search,
+            "type" | "more" => Kind::Read,
+            program if crate::friction::SEARCH_PROGRAMS.contains(&program) => Kind::Search,
+            program if crate::friction::READ_PROGRAMS.contains(&program) => Kind::Read,
             "sleep" | "start-sleep" | "timeout" => Kind::Wait,
             _ => Kind::Run,
         };
@@ -523,6 +524,14 @@ mod tests {
             test_summary(&command_output(codex)),
             Some(("7 passed, 0 failed".into(), false))
         );
+    }
+
+    #[test]
+    fn activity_recognizes_shared_programs_and_directory_listings() {
+        assert_eq!(kind("run", "Select-String name src/lib.rs"), Kind::Search);
+        assert_eq!(kind("run", "Get-ChildItem src"), Kind::Search);
+        assert_eq!(kind("Bash", "sed -n 2,8p src/lib.rs"), Kind::Read);
+        assert_eq!(kind("PowerShell", "Get-Content src/lib.rs"), Kind::Read);
     }
 
     #[test]

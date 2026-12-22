@@ -133,6 +133,13 @@ impl Running {
         }
     }
 
+    pub fn reset_after_failure(&self) -> Option<i64> {
+        match self {
+            Self::Claude(claude) => claude.reset,
+            Self::Codex(codex) => codex.reset,
+        }
+    }
+
     /// False once the agent's process has ended.
     pub fn alive(&mut self) -> bool {
         let wire = match self {
@@ -145,6 +152,7 @@ impl Running {
 
 /// One Codex app-server for a conversation, on one thread.
 pub struct Codex {
+    reset: Option<i64>,
     wire: Wire,
     project: std::path::PathBuf,
     thread: String,
@@ -197,6 +205,7 @@ impl Codex {
             wire,
             project: project.to_owned(),
             thread,
+            reset: None,
             next: 3,
             backups: Default::default(),
             compactions: 0,
@@ -245,6 +254,7 @@ impl Codex {
     /// Run the user's message until Codex completes the turn. Instructions sent meanwhile
     /// steer the running turn; one Codex no longer takes becomes the next turn.
     pub fn turn(&mut self, prompt: &str, turn: &Turn<'_>) -> Result<Inspection, String> {
+        self.reset = None;
         let input = Self::message(prompt, turn.images)?;
         let mut params = json!({"threadId":self.thread,"input":input});
         // The model stays with the thread's later turns, too.
@@ -273,6 +283,7 @@ impl Codex {
 
     /// Follow the turn that request `started` began until Codex completes it.
     fn follow(&mut self, mut started: u64, turn: &Turn<'_>) -> Result<Inspection, String> {
+        let mut limits = Value::Null;
         // The running turn, once Codex has named it.
         let mut current: Option<String> = None;
         // Instructions not yet given to Codex, and those it is being given, by request.
@@ -310,6 +321,11 @@ impl Codex {
                 let error = message["error"]["message"].as_str();
                 if id == Some(started) {
                     if let Some(error) = error {
+                        self.reset = crate::usage_limits::codex_reset(
+                            &message["error"],
+                            &limits,
+                            &self.thread,
+                        );
                         return Err(failure("Codex", error));
                     }
                     current = message["result"]["turn"]["id"].as_str().map(str::to_owned);
@@ -328,6 +344,7 @@ impl Codex {
                 continue;
             }
             match method {
+                "account/rateLimits/updated" => limits = params["rateLimits"].clone(),
                 "item/agentMessage/delta" => {
                     if let Some(text) = params["delta"].as_str() {
                         (turn.delta)(text);
@@ -408,6 +425,13 @@ impl Codex {
                         continue;
                     }
                     if ended["status"] != "completed" {
+                        if ended["status"] == "failed" {
+                            self.reset = crate::usage_limits::codex_reset(
+                                &ended["error"],
+                                &limits,
+                                &self.thread,
+                            );
+                        }
                         return Err(ended["error"]["message"]
                             .as_str()
                             .unwrap_or("Codex did not complete the turn")
@@ -546,6 +570,7 @@ impl Codex {
 /// commands it runs in the background keep running, and when one of them finishes Claude
 /// Code continues by itself in a turn of its own.
 pub struct Claude {
+    reset: Option<i64>,
     wire: Wire,
     project: std::path::PathBuf,
     /// The conversation, once Claude Code has named it.
@@ -631,6 +656,7 @@ impl Claude {
             wire,
             project: project.to_owned(),
             session: (!session.is_empty()).then(|| session.to_owned()),
+            reset: None,
             early: None,
             backups: Default::default(),
             window: 200_000,
@@ -720,6 +746,9 @@ impl Claude {
     pub fn turn(&mut self, prompt: Option<&str>, turn: &Turn<'_>) -> Result<Inspection, String> {
         // The user's messages that Claude Code has not started yet.
         let mut waiting = 0usize;
+        self.reset = None;
+        let mut rejected = None;
+        let mut rate_error = false;
         // Claude Code takes a model for the rest of the conversation. The change goes ahead of
         // the message, so the message gets the new model; its answer is not needed.
         // Claude Code names its own default `default`.
@@ -781,6 +810,10 @@ impl Claude {
                 Some("control_request") => self.permission(&message, turn)?,
                 Some("rate_limit_event") => {
                     crate::usage_limits::record_claude(&message["rate_limit_info"]);
+                    rejected = crate::usage_limits::claude_reset(
+                        &message["rate_limit_info"],
+                        crate::usage_limits::now(),
+                    );
                 }
                 Some("stream_event") => {
                     if let Some(delta) =
@@ -790,6 +823,7 @@ impl Claude {
                     }
                 }
                 Some("assistant") => {
+                    rate_error = message["error"] == "rate_limit";
                     let blocks = message
                         .pointer("/message/content")
                         .and_then(Value::as_array);
@@ -869,6 +903,17 @@ impl Claude {
                         result.to_owned()
                     };
                     if ours && waiting == 0 {
+                        if rate_error || error.is_some() && rejected.is_some() {
+                            self.reset = rejected;
+                            return Err(failure(
+                                "Claude Code",
+                                if answer.is_empty() {
+                                    error.as_deref().unwrap_or("Usage limit reached")
+                                } else {
+                                    &answer
+                                },
+                            ));
+                        }
                         if let Some(error) = error {
                             return Err(failure("Claude Code", &error));
                         }
@@ -879,6 +924,8 @@ impl Claude {
                     }
                     // A turn Claude Code finished before it took up the user's message, such
                     // as its answer to a background command that ended.
+                    rejected = None;
+                    rate_error = false;
                     match error {
                         Some(error) => (turn.activity)(&format!("Claude Code: {error}"), ""),
                         None if !answer.is_empty() => (turn.message)(&answer),
@@ -1401,6 +1448,11 @@ mod tests {
             [Console]::WriteLine('{"id":5,"result":{"turnId":"t2"}}')
             [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"steered"}}}')
             [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t2","status":"completed"}}}')
+            $null = [Console]::ReadLine()
+            $reset = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 300
+            [Console]::WriteLine('{"id":6,"result":{"turn":{"id":"t3"}}}')
+            [Console]::WriteLine('{"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":' + $reset + '}}}}')
+            [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t3","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded","message":"Usage limit reached"}}}}')
             Start-Sleep -Seconds 5
         "#,
             root.path(),
@@ -1439,6 +1491,12 @@ mod tests {
         steering.borrow_mut().push("also this".to_owned());
         let result = codex.turn("next", &turn).unwrap();
         assert_eq!(result.answer, "steered");
+        assert!(codex.turn("more", &turn).is_err());
+        assert!(
+            codex
+                .reset
+                .is_some_and(|time| time > crate::usage_limits::now())
+        );
     }
 
     #[test]
@@ -1491,6 +1549,53 @@ mod tests {
         // Steady output kept the request alive past the silence limit.
         assert_eq!(output.take(), "......");
         assert!(started.elapsed() > Duration::from_millis(3000));
+    }
+
+    #[test]
+    fn claude_reset_belongs_only_to_the_interrupted_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let wire = fixture(
+            r#"
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}')
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"user","isReplay":true}')
+            $reset = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 300
+            [Console]::WriteLine('{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":' + $reset + '}}')
+            [Console]::WriteLine('{"type":"assistant","error":"rate_limit"}')
+            [Console]::WriteLine('{"type":"result","session_id":"fixture","result":"Limit reached","is_error":true}')
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"user","isReplay":true}')
+            [Console]::WriteLine('{"type":"result","session_id":"fixture","result":"done","is_error":false}')
+        "#,
+            root.path(),
+        );
+        let mut claude = Claude::over(wire, root.path(), "").unwrap();
+        let turn = Turn {
+            cancelled: &AtomicBool::new(false),
+            delta: &|_| {},
+            activity: &|_, _| {},
+            call: &|_, _, _, _| {},
+            result: &|_, _| {},
+            output: &|_, _| {},
+            approval: &|_| false,
+            message: &|_| {},
+            context: &|_, _, _| {},
+            tasks: &|_| {},
+            steer: &Vec::new,
+            warning: &|_| {},
+            images: &[],
+            model: "",
+            effort: "",
+        };
+        assert!(claude.turn(Some("work"), &turn).is_err());
+        assert!(
+            claude
+                .reset
+                .is_some_and(|time| time > crate::usage_limits::now())
+        );
+        assert_eq!(claude.turn(Some("continue"), &turn).unwrap().answer, "done");
+        assert!(claude.reset.is_none());
     }
 
     #[test]

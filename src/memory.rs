@@ -439,13 +439,28 @@ pub fn record_feedback(
         "" => String::new(),
         about => format!(": {about}"),
     };
-    append_feedback(project, &format!("{source}{about}"), report)?;
+    let version = env!("CARGO_PKG_VERSION");
+    append_feedback(
+        project,
+        &format!("SIECode {version} {source}{about}"),
+        report,
+    )?;
     Ok(format!("Kept in {FEEDBACK}. Thank you."))
 }
 
 /// Keep what SIECode measured of an agent's turn next to the agents' own reports.
-pub fn record_measured(project: &Path, agent: &str, signals: &str) -> Result<(), String> {
-    append_feedback(project, &format!("{agent}, measured by SIECode"), signals)
+pub fn record_measured(
+    project: &Path,
+    agent: &str,
+    session: &str,
+    signals: &str,
+) -> Result<(), String> {
+    let version = env!("CARGO_PKG_VERSION");
+    append_feedback(
+        project,
+        &format!("{agent}, measured by SIECode {version}, session {session}"),
+        signals,
+    )
 }
 
 fn append_feedback(project: &Path, heading: &str, text: &str) -> Result<(), String> {

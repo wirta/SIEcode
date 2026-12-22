@@ -466,12 +466,150 @@ fn block(ui: &mut Ui, margin: i8, add: impl FnOnce(&mut Ui)) {
         });
 }
 
+/// A pipe in inline code or escaped with a backslash belongs to the cell.
+fn cells(line: &str) -> Vec<&str> {
+    let line = line.trim();
+    let mut start = 0;
+    let mut code = false;
+    let mut escaped = false;
+    let mut cells = Vec::new();
+    for (i, c) in line.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '`' {
+            code = !code;
+        } else if c == '|' && !code {
+            if i != 0 {
+                cells.push(line[start..i].trim());
+            }
+            start = i + 1;
+        }
+    }
+    if start < line.len() {
+        cells.push(line[start..].trim());
+    }
+    cells
+}
+
+fn table_columns(header: &str, divider: &str) -> Option<Vec<egui::Align>> {
+    if !header.contains('|') || !divider.contains('|') || !divider.contains('-') {
+        return None;
+    }
+    let marks = cells(divider);
+    if marks.is_empty() || cells(header).len() != marks.len() {
+        return None;
+    }
+    marks
+        .into_iter()
+        .map(|mark| {
+            let body = mark.strip_prefix(':').unwrap_or(mark);
+            let body = body.strip_suffix(':').unwrap_or(body);
+            if body.is_empty() || !body.bytes().all(|c| c == b'-') {
+                return None;
+            }
+            Some(match (mark.starts_with(':'), mark.ends_with(':')) {
+                (true, true) => egui::Align::Center,
+                (_, true) => egui::Align::Max,
+                _ => egui::Align::Min,
+            })
+        })
+        .collect()
+}
+
+fn table(ui: &mut Ui, index: usize, columns: &[egui::Align], rows: &[Vec<&str>]) {
+    let colors = theme::colors();
+    let available = ui.available_width();
+    // Reserve room for every column, then give longer values more of the remaining width.
+    let weights: Vec<f32> = (0..columns.len())
+        .map(|i| {
+            rows.iter()
+                .filter_map(|row| row.get(i))
+                .map(|cell| cell.chars().take(48).count())
+                .max()
+                .unwrap_or(1)
+                .max(1) as f32
+        })
+        .collect();
+    let total: f32 = weights.iter().sum();
+    let extra = (available - 112.0 * columns.len() as f32).max(0.0);
+    let widths: Vec<_> = weights.iter().map(|w| 112.0 + extra * w / total).collect();
+    let width: f32 = widths.iter().sum();
+    ui.add_space(6.0);
+    theme::scroll(
+        ui,
+        ("table", index),
+        egui::ScrollArea::horizontal().auto_shrink([false, true]),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (r, row) in rows.iter().enumerate() {
+                let top = ui.cursor().min;
+                let background = ui.painter().add(egui::Shape::Noop);
+                let mut height = 30.0_f32;
+                let mut x = top.x;
+                for (c, (&align, &w)) in columns.iter().zip(&widths).enumerate() {
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(x + 10.0, top.y + 6.0),
+                        vec2(w - 20.0, 0.0),
+                    );
+                    let mut cell = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt((r, c))
+                            .max_rect(rect)
+                            .layout(egui::Layout::top_down(align)),
+                    );
+                    if let Some(value) = row.get(c) {
+                        let color = if r == 0 { colors.text } else { colors.body };
+                        inline(&mut cell, &value.replace("\\|", "|"), 0.0, color);
+                        height = height.max(cell.min_rect().height());
+                    }
+                    x += w;
+                }
+                let (rect, _) = ui.allocate_exact_size(vec2(width, height + 12.0), Sense::hover());
+                let fill = if r == 0 {
+                    colors.slate
+                } else if r % 2 == 1 {
+                    colors.code
+                } else {
+                    colors.card
+                };
+                ui.painter()
+                    .set(background, egui::Shape::rect_filled(rect, 0.0, fill));
+                let stroke = Stroke::new(theme::LINE, colors.edge);
+                ui.painter()
+                    .rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
+                let mut x = rect.left();
+                for w in widths.iter().take(widths.len() - 1) {
+                    x += w;
+                    ui.painter().vline(x, rect.y_range(), stroke);
+                }
+            }
+        },
+    );
+    ui.add_space(10.0);
+}
+
 /// Draw an answer. Returns the picture the user opened in it.
 pub fn markdown(ui: &mut Ui, text: &str) -> Option<PathBuf> {
     let mut opened = None;
-    let mut lines = text.lines();
+    let mut lines = text.lines().peekable();
     let mut blocks = 0;
     while let Some(line) = lines.next() {
+        if !line.trim_start().starts_with("```")
+            && let Some(columns) = lines.peek().and_then(|next| table_columns(line, next))
+        {
+            lines.next();
+            let mut rows = vec![cells(line)];
+            while let Some(row) =
+                lines.next_if(|row| row.contains('|') && !row.trim_start().starts_with("```"))
+            {
+                rows.push(cells(row));
+            }
+            table(ui, blocks, &columns, &rows);
+            blocks += 1;
+            continue;
+        }
         let (line, pictures) = pictures(line);
         let line = line.as_ref();
         if line.trim_start().starts_with("```") {
@@ -1019,6 +1157,29 @@ mod tests {
             vec![button(true)],
             vec![button(false)],
         ]
+    }
+
+    #[test]
+    fn tables_keep_inline_code_escaped_pipes_and_clickable_links() {
+        assert_eq!(
+            cells(r"| one \| two | `a|b` | |"),
+            [r"one \| two", "`a|b`", ""]
+        );
+        assert_eq!(
+            table_columns("A | B | C", ":---|:---:|---:").unwrap(),
+            [egui::Align::Min, egui::Align::Center, egui::Align::Max]
+        );
+        assert!(table_columns("x | y", "a | b").is_none());
+        assert!(table_columns("x | y", "| --- |").is_none());
+        let text = "| Site | Value |\n| --- | ---: |\n| [example](https://example.com) | **42** |\n\nAfter";
+        let (_, urls) = answer_frames(text, click(egui::pos2(32.0, 76.0)));
+        assert_eq!(urls, ["https://example.com"]);
+        let fenced = format!("```\n{text}\n```");
+        assert!(
+            answer_frames(&fenced, click(egui::pos2(32.0, 76.0)))
+                .1
+                .is_empty()
+        );
     }
 
     #[test]

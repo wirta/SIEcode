@@ -274,7 +274,13 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
         },
     );
     if settings.debug_learning {
-        crate::friction::record(project, "local agent", &calls.into_inner(), context.get())?;
+        crate::friction::record(
+            project,
+            "local agent",
+            task,
+            &calls.into_inner(),
+            context.get(),
+        )?;
     }
     answer
 }

@@ -40,6 +40,9 @@ pub struct ModelSettings {
     /// default.
     pub claude_effort: String,
     pub codex_effort: String,
+    /// Resume a conversation once after its agent's five-hour limit resets.
+    pub claude_continue: bool,
+    pub codex_continue: bool,
     /// Show the output of the commands Codex and the local agent run in the OUTPUT section
     /// too, not only in their steps.
     pub output_panel: bool,
@@ -72,6 +75,8 @@ impl Default for ModelSettings {
             codex_model: String::new(),
             claude_effort: String::new(),
             codex_effort: String::new(),
+            claude_continue: false,
+            codex_continue: false,
             output_panel: false,
             debug_learning: false,
         }
