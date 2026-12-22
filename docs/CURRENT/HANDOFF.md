@@ -1,4 +1,4 @@
-# SIECode 0.13.1 handoff
+# SIECode 0.13.2 handoff
 
 ## Current state
 
@@ -12,8 +12,12 @@ search programs. Each retains its own rules for counting work. Source parsing
 and feedback use one Unicode-aware text preview helper. Every `find` call
 produces a navigation report, including calls with no ranked locations.
 
-Chat renders Markdown pipe tables. Native window titles start with the project
-folder. Claude Code and Codex each have a **Continue automatically when possible.**
+Chat draws each table divider once. The window title shows only the project
+folder name, or SIECode when no project is open. The window and the Windows
+executable use the transparent mascot from `assets/siecode-mascot.svg`.
+`build.rs` generates the window PNG and embeds nine icon sizes in the executable.
+
+Claude Code and Codex each have a **Continue automatically when possible.**
 toggle, off by default. A confirmed five-hour interruption with a usable reset
 time can trigger one continuation in the open conversation. Leaving the chat,
 disabling the toggle or sending a new instruction clears the wait. Pending
@@ -21,14 +25,12 @@ continuations do not survive restart. Normal permissions still apply.
 
 ## Verification
 
-Formatting and Clippy passed. Rust tests passed with 128 enabled and six ignored.
-Tests covered table links, window title formatting, simulated agent events,
-continuation settings, feedback attribution, read ranges, command recognition
-and Unicode previews. The optimized
-Windows executable reported 0.13.1. Both smoke checks, knowledge checks and
-the default find and impact benchmarks passed on temporary fixtures. All three
-shop queries ranked their expected result first. Live account resets and
-manual desktop appearance were not tested.
+Formatting and Clippy passed. The Rust suite passed with 129 tests and six
+ignored. Regression checks cover single table dividers, links, folder-only
+titles and the no-project title. The packaged executable reported 0.13.2.
+Windows extracted a transparent mascot from the executable. The ZIP passed
+integrity checks and includes the README and license notices. Live account
+resets and manual desktop appearance were not tested.
 
 ## Resume here
 

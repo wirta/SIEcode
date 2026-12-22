@@ -543,6 +543,8 @@ fn table(ui: &mut Ui, index: usize, columns: &[egui::Align], rows: &[Vec<&str>])
         egui::ScrollArea::horizontal().auto_shrink([false, true]),
         |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            let stroke = Stroke::new(theme::LINE, colors.edge);
+            let mut bounds = egui::Rect::NOTHING;
             for (r, row) in rows.iter().enumerate() {
                 let top = ui.cursor().min;
                 let background = ui.painter().add(egui::Shape::Noop);
@@ -576,14 +578,17 @@ fn table(ui: &mut Ui, index: usize, columns: &[egui::Align], rows: &[Vec<&str>])
                 };
                 ui.painter()
                     .set(background, egui::Shape::rect_filled(rect, 0.0, fill));
-                let stroke = Stroke::new(theme::LINE, colors.edge);
-                ui.painter()
-                    .rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
-                let mut x = rect.left();
-                for w in widths.iter().take(widths.len() - 1) {
-                    x += w;
-                    ui.painter().vline(x, rect.y_range(), stroke);
+                bounds = bounds.union(rect);
+                if r > 0 {
+                    ui.painter().hline(rect.x_range(), rect.top(), stroke);
                 }
+            }
+            ui.painter()
+                .rect_stroke(bounds, 0.0, stroke, egui::StrokeKind::Inside);
+            let mut x = bounds.left();
+            for w in widths.iter().take(widths.len() - 1) {
+                x += w;
+                ui.painter().vline(x, bounds.y_range(), stroke);
             }
         },
     );
@@ -1157,6 +1162,36 @@ mod tests {
             vec![button(true)],
             vec![button(false)],
         ]
+    }
+
+    #[test]
+    fn table_draws_each_shared_edge_once() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Theme::Ember);
+        let frame = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                markdown(ui, "Name | Count\n--- | ---:\nFirst | 1\nSecond | 2");
+            });
+        });
+        let edge = Stroke::new(theme::LINE, theme::colors().edge);
+        let (mut frames, mut rows, mut columns) = (0, 0, 0);
+        for shape in frame.shapes {
+            match shape.shape {
+                egui::Shape::Rect(rect) if rect.stroke == edge => frames += 1,
+                egui::Shape::LineSegment {
+                    points: [a, b],
+                    stroke,
+                } if stroke == edge => {
+                    if a.y == b.y {
+                        rows += 1;
+                    } else if a.x == b.x {
+                        columns += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((frames, rows, columns), (1, 2, 1));
     }
 
     #[test]

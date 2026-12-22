@@ -307,8 +307,8 @@ siecode map --project C:\Projects\MyApp -- "history"
 
 ### Desktop app
 
-The Windows title starts with the project folder name, so you can tell windows apart in
-Alt+Tab. Chat answers support Markdown pipe tables with aligned columns, wrapped text,
+The window title shows only the project folder name, or SIECode when no project is open.
+Chat answers support Markdown pipe tables with aligned columns, wrapped text,
 inline formatting and links. Wide tables scroll horizontally.
 
 In the Claude Code and Codex settings, **Continue automatically when possible.** is a

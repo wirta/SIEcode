@@ -6,6 +6,7 @@
 | --- | --- |
 | Command-line parsing, the project path and finding programs | [src/main.rs](../src/main.rs) |
 | Window state, background thread events, passing on permission requests and starting the model server | [src/desktop.rs](../src/desktop.rs) |
+| Rendering the [mascot SVG](../assets/siecode-mascot.svg) into the window icon and the Windows executable's multi-size icon | [build.rs](../build.rs) |
 | Drawing the window: conversation, message field, changes and events, frame, settings, saving a conversation for analysis ([debug](../src/desktop/debug.rs)), what the agent does now and what the conversation has done ([overview](../src/desktop/overview.rs)), the window's own title bar, the mascot and its animations, and the shared colours, buttons and scroll bars | [chat](../src/desktop/chat.rs), [composer](../src/desktop/composer.rs), [inspector](../src/desktop/inspector.rs), [mascot](../src/desktop/mascot.rs), [shell](../src/desktop/shell.rs), [settings](../src/desktop/settings.rs), [titlebar](../src/desktop/titlebar.rs), [theme](../src/desktop/theme.rs) |
 | The local agent's tools and model loop | [src/local_agent.rs](../src/local_agent.rs) |
 | What the agents may do without asking: request kinds, the rules saved for a project, and the user's answers | [src/permissions.rs](../src/permissions.rs) |

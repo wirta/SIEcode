@@ -15,6 +15,8 @@ Find the current owner in the [architecture](architecture.md). Use `rg` to find 
 
 The Rust build links SQLite statically. Install a C compiler that fits the Rust target and make sure it is on PATH. The Windows GNU target needs GCC from MinGW-w64. For the MSVC target, use the Visual C++ Build Tools environment.
 
+Windows builds also embed the application icon. MSVC uses the Windows SDK resource compiler (`rc.exe`). MinGW uses `windres`, which you can override with `WINDRES`. Both window and executable icons are generated from `assets/siecode-mascot.svg`.
+
 ```powershell
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings

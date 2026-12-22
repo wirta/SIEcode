@@ -395,17 +395,21 @@ fn confirm(
 }
 
 fn window_title(project: Option<&Path>) -> String {
-    project.and_then(Path::file_name).map_or_else(
-        || "SIECode".to_owned(),
-        |name| format!("{} — SIECode", name.to_string_lossy()),
-    )
+    let Some(path) = project else {
+        return "SIECode".to_owned();
+    };
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub fn run(project: Option<PathBuf>) -> Result<(), String> {
     leave_own_console();
     nwg::init().map_err(|error| error.to_string())?;
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/siecode-icon.png"))
-        .map_err(|error| error.to_string())?;
+    let icon =
+        eframe::icon_data::from_png_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/window.png")))
+            .map_err(|error| error.to_string())?;
     let title = window_title(project.as_deref());
     let options = |renderer| eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -2375,12 +2379,13 @@ mod tests {
     }
 
     #[test]
-    fn project_folder_leads_the_window_title() {
+    fn window_title_is_only_the_project_folder_when_open() {
         assert_eq!(window_title(None), "SIECode");
         assert_eq!(
-            window_title(Some(Path::new(r"C:\Projects\Example"))),
-            "Example — SIECode"
+            window_title(Some(Path::new(r"C:\Projects\My Project"))),
+            "My Project"
         );
+        assert_eq!(window_title(Some(Path::new(r"C:\"))), r"C:\");
     }
 
     #[test]

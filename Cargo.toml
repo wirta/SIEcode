@@ -6,6 +6,13 @@ authors = ["Pursi Media Oy", "Riku Wirta"]
 license = "AGPL-3.0-only"
 description = "The semantic engine for AI coding agents: a project map that is always current and a memory of every earlier session"
 
+# Render the existing mascot SVG for the window and Windows executable.
+# These crates are already in the dependency tree.
+[build-dependencies]
+resvg = { version = "0.37", default-features = false }
+image = { version = "0.25", default-features = false, features = ["ico"] }
+find-msvc-tools = "0.1"
+
 [dependencies]
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png"] }
