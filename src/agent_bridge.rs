@@ -133,9 +133,11 @@ impl Running {
         }
     }
 
+    /// When the conversation may continue after a usage limit stopped its turn, in seconds
+    /// since 1970.
     pub fn reset_after_failure(&self) -> Option<i64> {
         match self {
-            Self::Claude(claude) => claude.reset,
+            Self::Claude(claude) => claude.reset.map(|reset| reset + CLAUDE_RESET_MARGIN),
             Self::Codex(codex) => codex.reset,
         }
     }
@@ -1100,6 +1102,11 @@ impl Claude {
 /// The message that compacts the conversation's context now, for every agent.
 pub const COMPACT: &str = "/compact";
 
+/// Seconds that a conversation waits past the reset time Claude Code reports before it
+/// continues: a message sent at that time can arrive a few seconds before the limit resets,
+/// and fails.
+const CLAUDE_RESET_MARGIN: i64 = 60;
+
 /// What an agent hears when the user declined a request or stopped the work.
 const DECLINED: &str =
     "Not allowed: the SIECode user declined this request or sent a new instruction instead.";
@@ -1748,13 +1755,15 @@ mod tests {
             effort: "",
         };
         assert!(claude.turn(Some("work"), &turn).is_err());
-        assert!(
-            claude
-                .reset
-                .is_some_and(|time| time > crate::usage_limits::now())
-        );
-        assert_eq!(claude.turn(Some("continue"), &turn).unwrap().answer, "done");
-        assert!(claude.reset.is_none());
+        let reset = claude.reset.unwrap();
+        assert!(reset > crate::usage_limits::now());
+        // A message sent at the reported reset can still meet the limit, so the conversation
+        // continues a minute later.
+        let mut running = Running::Claude(claude);
+        assert_eq!(running.reset_after_failure(), Some(reset + 60));
+        let answer = running.turn(Some("continue"), &turn).unwrap().answer;
+        assert_eq!(answer, "done");
+        assert_eq!(running.reset_after_failure(), None);
     }
 
     #[test]

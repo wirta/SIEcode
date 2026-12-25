@@ -348,6 +348,8 @@ In the Claude Code and Codex settings, **Continue automatically when possible.**
 separate toggle for each agent. Both start off. Save settings to keep your choice.
 When the provider confirms a five-hour cutoff and supplies the reset time, SIECode
 shows the time and sends one continuation in the same conversation after the reset.
+For Claude Code it waits a minute past the reset, since a message sent right at that
+time can still meet the limit.
 Keep that conversation open. Sending a new instruction, leaving the conversation,
 closing the window or turning the setting off clears the pending continuation.
 The usual command and edit permissions apply.
