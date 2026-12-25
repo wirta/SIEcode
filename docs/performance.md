@@ -55,9 +55,8 @@ name. A test helper there defines `edit` too, so only strings counted, and the l
 `file_review::edit` were dropped. Such a line cannot mean another `edit`, so it now counts in the
 map and in the notice after a removal. `explain file_review::edit` lists the five Rust tests that
 the Python benchmarks keep in strings and the lines of documents that write the name, these notes
-among them. On Waris, `ElevationTerrainRepeats.Draw` keeps its 13 strings and gains a line of a
-review document that writes `ElevationTerrainRepeats.Draw`. The answer adds that a string may mean
-the other definition only when it lists a string.
+among them. The answer adds that a string may mean the other definition only when it lists a
+string.
 
 The round started with c13669a. A check on SIECode's own code then showed the noise described in
 [The same places before an edit](#the-same-places-before-an-edit), and the round was stopped. Its
@@ -129,28 +128,14 @@ RainDensity` with no place at all. The candidate adds the reflection string in
 `Tools/Checks/Program.cs:22`, the key in `settings.json` and the lines of the architecture document
 that name them. The control's `OldSplash` gets nothing more.
 
-On Waris, with 1,588 files, 26 symbols were drawn at random from its C# code: 12 names that one file
-defines and that have an inner capital, 6 private fields that one file defines, and 8 names that at
-least 8 files define. Each run drew from the live index, which changed between runs, so the runs
-drew slightly different symbols. A first version listed every string that names a shared name, so
-`ElevationTerrainRepeats.Draw` got 145, nearly all `Call(game, "Draw")` on the game, and `Update`
-and `Title` got 11 and 3 that meant other definitions. A string for such a name now counts only in
-a file that also names the definition's type or module, in the map and in the notice after an
-edit. In the next run `Draw` kept 13 strings from the two check files that name
-`ElevationTerrainRepeats`, one of which creates it by reflection and calls its `Draw`, and `Update`
-and `Title` kept none. In the final run 4 of the 26 had places: `_windIntensityPercent`, which 33
-lines of the checks set by reflection, `_terrainColorStamps` with one such line, `SimulationGroups`
-with four lines of documents, two of them archived, and that `Draw`.
-
-In the final run, 0.13.3 and the candidate, both release builds, answered each question three times
-on the same index. The median includes starting the process and checking the index. The median
-`explain` went from 0.393 s to 0.401 s and `impact` from 0.667 s to 0.674 s. The largest addition
-was 0.19 s. Only the four answers with places grew, by at most 1,326 characters.
+A string for a name that other files define too counts only in a file that also names the
+definition's type or module, in the map and in the notice after an edit, since a call by name on
+another object means its own definition.
 
 While this was built, the notice for an edit of SIECode's own `edit_check::shared` listed five lines
 of `Cargo.lock` such as `"wasm-bindgen-shared"`. Lock files are no longer read, and in a string or
 data a name that a hyphen joins to more of a word is not a binding. A long line is now shown around
-the name: in 10 lines of Waris's checks a reflection string starts after 150 characters.
+the name, so a reflection string far into a line is not cut off.
 
 On SIECode's own Rust code the candidate listed names that could not mean the definition.
 `explain file_review::edit` listed 9 strings `"edit"` and `impact code_map::query` 10 strings
@@ -160,9 +145,8 @@ string no longer counts for a Rust function or macro. Code in another language c
 distinctive name, or where the line writes the name after the definition's type or module. Then
 the strings for `edit` and `query` were gone, and `walk` got five Rust tests kept in Python
 strings, a benchmark task that names it, and the comments and documents that write
-`project_search::walk`. The map also shows at most three places from one file. On Waris,
-`TileGraphic` is a key on 49 lines of `Data/Tiles.json`. Its answer showed eight of them, and now
-shows three and says that 46 more are in that file.
+`project_search::walk`. The map also shows at most three places from one file, so a key repeated
+through one data file leaves room for other files, and says how many more are in that file.
 
 In a self-test the hidden check once waited 300 s for a hung `dotnet build` and counted the result
 as broken. A hung build is now tried once more, and a trial whose build hangs twice stays unscored
