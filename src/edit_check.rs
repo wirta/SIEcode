@@ -1271,10 +1271,10 @@ mod tests {
 
         // One declaration can name several parameters; a function's parameters are not among them.
         assert_eq!(
-            shader_names("float HasLocalDepth,RevealRadiusTiles = 2,Offsets[4] : register(c4);\nfloat4 Blend(float a, float b) { return a; }\n")
+            shader_names("float UseFog,FogRadius = 2,Offsets[4] : register(c4);\nfloat4 Blend(float a, float b) { return a; }\n")
                 .into_iter()
                 .collect::<Vec<_>>(),
-            ["Blend", "HasLocalDepth", "Offsets", "RevealRadiusTiles"]
+            ["Blend", "FogRadius", "Offsets", "UseFog"]
         );
         // Another effect that declares the parameter too uses its own, so only the strings
         // that set it by name are reported, and the notice says that it is defined elsewhere.
@@ -1514,14 +1514,14 @@ mod tests {
     #[test]
     fn a_long_line_is_shown_around_the_name() {
         let line = format!(
-            "    Check({}, Field<int>(game, \"_terrainColorStamps\"));",
-            "\"_terrainBaseKnown\", ".repeat(8)
+            "    Check({}, Field<int>(game, \"_surfaceColorStamps\"));",
+            "\"_surfaceBaseKnown\", ".repeat(8)
         );
         let none = BTreeSet::new();
-        let places = scan("Checks.cs", &line, "_terrainColorStamps", &none);
+        let places = scan("Checks.cs", &line, "_surfaceColorStamps", &none);
         let text = &places[0].text;
         assert!(
-            text.starts_with('…') && text.contains("\"_terrainColorStamps\"));"),
+            text.starts_with('…') && text.contains("\"_surfaceColorStamps\"));"),
             "{text}"
         );
         assert!(text.chars().count() <= EXCERPT + 2, "{text}");

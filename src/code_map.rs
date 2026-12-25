@@ -2703,8 +2703,8 @@ fn more(text: &mut String, total: usize, shown: usize) {
     }
 }
 
-/// The words of a file's name, such as those of `ObliqueShadow.fx` or `bow-load.ogg`, each with
-/// what follows it, so that a search for `bow-load` finds it too.
+/// The words of a file's name, such as those of `SoftShadow.fx` or `bell-ring.ogg`, each with
+/// what follows it, so that a search for `bell-ring` finds it too.
 fn name_words(name: &str) -> Vec<String> {
     let mut before = ' ';
     let mut starts = Vec::new();
@@ -3288,27 +3288,27 @@ mod tests {
 
     #[test]
     fn a_key_repeated_through_a_data_file_leaves_room_for_other_files() {
-        let tiles: String = (0..5).map(|_| "  {\"TileGraphic\": \"\"},\n").collect();
+        let cards: String = (0..5).map(|_| "  {\"CardPicture\": \"\"},\n").collect();
         let root = project(&[
             (
                 "World/Store.cs",
-                "class Store\n{\n    public string TileGraphic { get; set; }\n}\n",
+                "class Store\n{\n    public string CardPicture { get; set; }\n}\n",
             ),
-            ("Data/Tiles.json", &format!("[\n{tiles}]\n")),
-            ("docs/tiles.md", "`TileGraphic` names the picture.\n"),
+            ("Data/Cards.json", &format!("[\n{cards}]\n")),
+            ("docs/cards.md", "`CardPicture` names the picture.\n"),
         ]);
-        let answer = ask(&root, "explain Store.TileGraphic");
+        let answer = ask(&root, "explain Store.CardPicture");
         assert!(
             answer.contains("Named where no compiler checks (6):"),
             "{answer}"
         );
-        assert_eq!(answer.matches("Data/Tiles.json:").count(), 3, "{answer}");
+        assert_eq!(answer.matches("Data/Cards.json:").count(), 3, "{answer}");
         assert!(
-            answer.contains("docs/tiles.md:1 in documentation:")
+            answer.contains("docs/cards.md:1 in documentation:")
                 && answer.contains("  … and 2 more, in 1 file"),
             "{answer}"
         );
-        let answer = ask(&root, "impact Store.TileGraphic");
+        let answer = ask(&root, "impact Store.CardPicture");
         assert!(
             answer.contains("Named where no compiler checks: 2 more, in 1 file"),
             "{answer}"
@@ -3502,36 +3502,36 @@ mod tests {
     #[test]
     fn csharp_constructor_impact_includes_typed_new_and_possible_reflection() {
         let large = format!(
-            "//{}\npartial class World {{ public bool IsCombatantDown() => true; }}",
+            "//{}\npartial class World {{ public bool IsResting() => true; }}",
             " ".repeat(530_000)
         );
         let root = project(&[
-            ("World/GameWorld.cs", &large),
+            ("World/Large.cs", &large),
             (
-                "World/Path.cs",
-                "partial class World {\n private class Query {\n public Query(World world) {}\n public Query Reset() => this;\n }\n Query PathQuery() => new Query(this);\n Query Short() => new(this);\n void Local() { Query q = new(this); }\n}",
+                "World/Route.cs",
+                "partial class World {\n private class Query {\n public Query(World world) {}\n public Query Reset() => this;\n }\n Query FindRoute() => new Query(this);\n Query Short() => new(this);\n void Local() { Query q = new(this); }\n}",
             ),
             (
-                "Tools/Tests/Path.cs",
+                "Tools/Tests/Route.cs",
                 "class Check { void Verify() { typeof(World).GetNestedType(\"Query\"); } }",
             ),
             ("notes.txt", "UnresolvedName"),
         ]);
-        let answer = ask(&root, "impact World/Path.cs:3");
+        let answer = ask(&root, "impact World/Route.cs:3");
         for expected in [
-            "PathQuery",
+            "FindRoute",
             "Short",
             "Local",
             "test files: 1",
-            "Tools/Tests/Path.cs:1",
+            "Tools/Tests/Route.cs:1",
         ] {
             assert!(answer.contains(expected), "{answer}");
         }
         assert!(!answer.contains("Reset"), "{answer}");
         let by_name = ask(&root, "impact Query");
-        assert!(by_name.contains("PathQuery"), "{by_name}");
-        let answer = ask(&root, "impact IsCombatantDown");
-        assert!(answer.contains("World/GameWorld.cs:2"), "{answer}");
+        assert!(by_name.contains("FindRoute"), "{by_name}");
+        let answer = ask(&root, "impact IsResting");
+        assert!(answer.contains("World/Large.cs:2"), "{answer}");
         let answer = ask(&root, "impact UnresolvedName");
         assert!(answer.contains("notes.txt:1"), "{answer}");
     }
@@ -3805,8 +3805,8 @@ mod tests {
         assert!(ask(&root, "overview gale.ogg").starts_with("gale.ogg (not text)."));
         assert!(!coverage(root.path()).contains(".ogg"));
         assert_eq!(
-            name_words("ObliqueShadow-low.fx"),
-            ["obliqueshadow-low.fx", "shadow-low.fx", "low.fx", "fx"]
+            name_words("SoftShadow-low.fx"),
+            ["softshadow-low.fx", "shadow-low.fx", "low.fx", "fx"]
         );
     }
 

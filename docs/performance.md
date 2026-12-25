@@ -11,6 +11,8 @@ Measure the differences a user notices with a release build of the native Rust a
 
 Record the test machine, versions, method, number of repeats, and the median and a measure of spread when the sample allows it. Compare before and after when a change touches a critical path. If a result gets worse, find the cause of the cost and record why the trade-off was accepted.
 
+Private projects are mentioned here only in general terms, without their names, files or figures.
+
 ## Agent trials with names where no compiler checks, 25 December 2026
 
 One round of `tests/agent_regression.py` compared the 0.13.3 release with 2fb96ee, which adds to
@@ -161,59 +163,34 @@ Windows 11 build 26300, Core i5-8250U, Rust 1.100.1, release profile, Claude Cod
 `tests/find_history_benchmark.py` replays the `find` queries that agents asked in a project's
 recorded sessions. It runs them on a text-only copy of the project and scores each answer by the
 files the agent edited before the next user message. That key is imperfect: some of those edits
-went to a project file, a document or a test harness that the query did not describe. 28 queries
-qualified, 26 from Waris, a C# game with about 128 MB of text, and 2 from SIECode.
+went to a project file, a document or a test harness that the query did not describe. The replay
+of the 0.13.3 candidate used recorded sessions from SIECode and from a private project, so its
+numbers are not published here.
 
-| Build | An edited file first | In the top 3 | In the top 10 | Mean reciprocal rank | Mean answer |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 0.13.2 | 9/28 | 17/28 | 21/28 | 0.455 | 1,503 characters |
-| 0.13.3 | 11/28 | 17/28 | 21/28 | 0.506 | 1,473 characters |
-
-The candidate for 0.13.3 added two rules to `find`. One listed a function that updates a term the
-documentation uses. It changed no rank in this replay and added unrelated rows, such as an item
-conversion for a query about area transitions, so 0.13.3 leaves it out. The other lists one
-function whose code, outside strings and comments, uses at least two of the query's words. Paired
-with 0.13.2 it improved four queries, from rank 3 to 1, 3 to 1, 2 to 1 and 9 to 1. It worsened five,
-1 to 2 twice, 2 to 4, 4 to 5 and 7 to 8, where its row came before the edited file. In the case that
-fell two places, the rule that lifts a strong document hit to third place then moved one above the
-file too. The first file the agent edited was found less often: first for no query instead of one,
-and in the top 3 for 2 queries instead of 3. Two projects and 28 queries are too few to generalize
-from, and the rule was not tuned on them. In `tests/find_benchmark.py` the two cases whose function
-names share no word with the query now rank first, where 0.13.2 did not list them. Those cases were
-written for the rule, so they only show that it works.
+The candidate added two rules to `find`. One listed a function that updates a term the
+documentation uses. It changed no rank in the replay and added unrelated rows, so 0.13.3 leaves it
+out. The other lists one function whose code, outside strings and comments, uses at least two of
+the query's words. It moved some queries up and others down, where its row came before the edited
+file, so the replay neither confirms nor rules it out. In `tests/find_benchmark.py` the two
+cases whose function names share no word with the query now rank first, where 0.13.2 did not
+list them. Those cases were written for the rule, so they only show that it works.
 
 ### What an edit leaves behind
 
-The release build ran `siecode hook` after each edit of a Waris copy with its index, and the file
-was restored afterwards. The event gave the text before the edit with `\n` line ends, as Claude
-Code does, while the files keep `\r\n`.
-
-| Edit | Time |
-| --- | ---: |
-| A body edit of the largest file, 862 KB, that removes nothing | 0.45 s |
-| A new first line in that file | 0.45 s |
-| A Write that changes its first and last lines | 0.8 s |
-| Removing a property of that file that it, two other files and two documents still name | 1.7 s |
-| Removing a shader parameter that C# sets by name in three places | 0.2 s |
-| An edit of a 5 KB file that removes nothing | 0.11 s |
-
-Starting the program takes about 0.11 s and parsing the largest file about 0.3 s. An edit that
-removes no use of a defined name and touches no function header needs one parse. Before that
-shortcut, the body edit took 0.76 s. A Write that changes the first and last lines touches every
-header, so it still needs two. A check that finds a removal first brings the index up to date. For
-the property that meant reading the 862 KB file again; with the index already holding the edit,
-the same check took 0.9 s. For the shader it meant reading the shader. Times without a removal
-are medians of three runs, and sets of runs at different times differed by up to 0.2 s. The
-removals are single runs on an index that held every other file as it was. The shader notice
-lists the three C# lines that set the parameter and says that another effect declares it too.
+The release build ran `siecode hook` after edits of a large private project with its index, and
+each file was restored afterwards. The event gave the text before the edit with `\n` line ends, as
+Claude Code does, while the files keep `\r\n`. Starting the program takes about 0.11 s. An edit
+that removes no use of a defined name and touches no function header needs one parse. A Write
+that changes the first and last lines touches every header, so it still needs two. A check that
+finds a removal first brings the index up to date, so it takes longer when the index does not yet
+hold the edited file.
 
 With Claude Code 2.1.334 and Claude Haiku, the notice reached the model after an Edit and after a
-Write. Asked to quote any text SIECode added, the agent quoted it word for word, including
-`Checks.cs:5 in a string` for a field read by reflection and `p["Wind"]` for a removed shader
-parameter. A fake Codex in the Rust tests receives the notice through `turn/steer` during its
-turn. Whether agents need the notice is measured in the section above. The agent comparisons below
-ran on Codex's candidate before the documentation rule was removed and before the edit check
-existed.
+Write. Asked to quote any text SIECode added, the agent quoted it word for word, including a field
+read by reflection and a removed shader parameter. A fake Codex in the Rust tests receives the
+notice through `turn/steer` during its turn. Whether agents need the notice is measured in the
+section above. The agent comparisons below ran on Codex's candidate before the documentation rule
+was removed and before the edit check existed.
 
 ## Focused reads and session previews, 25 December 2026
 
@@ -503,20 +480,19 @@ was built from 527bfb2 (0.12.0). Both builds ran locally over a persistent MCP c
 To reproduce, save the baseline executable before rebuilding the working tree, then run
 
 ```powershell
-python tests/find_benchmark.py --before target/siecode-527bfb2.exe --project C:\Projects\Waris --impact --repeats 5
+python tests/find_benchmark.py --before target/siecode-527bfb2.exe --repeats 5
 python tests/impact_benchmark.py --repeats 10
 python tests/knowledge_checks.py
 ```
 
-Omit `--project` for the standalone billing example. The optional project replay copies
-the Git working files including untracked, non-ignored files and backs up the project's
-SQLite database. Both builds use private copies of that snapshot. The case study used
-Waris ee691e7 with local changes. Results can vary with source, notes and history.
-Use `--output target/find-replay` to inspect answers locally.
+With `--project DIR --cases FILE` the script also replays your own queries on private copies of a
+project: its Git working files, including untracked files that are not ignored, and its SQLite
+database. The cases file lists each query with the file names or identifiers to look for. Results
+can vary with source, notes and history. Use `--output target/find-replay` to inspect answers
+locally.
 
 Rank counts indented answer rows, including preceding notes and history. The script looks
-for the filenames or identifiers in the case list. Movement has no single known destination,
-so its identifier matches are exploratory. A high rank shows that an expected location is
+for the filenames or identifiers in the case list. A high rank shows that an expected location is
 visible. It cannot establish that the agent read it or that a task succeeded.
 
 The baseline ran first. Each query warmed up once, then ran five times. Times are median
@@ -525,53 +501,27 @@ token estimate divides by four. No model usage or billing was measured.
 
 ### Find results
 
-On the copy of 2,342 files (671,333,074 bytes), the six responses together went from
-53,618 to 9,511 characters, down 82%. All expected keys found by the baseline remained
-visible. Individual warm timings went in both directions. The biggest increases were
-terrain interpolation and equipment.
+The built-in examples:
 
 | Query | First row before → after | Hits in top three before → after | Characters before → after | Before ms | After ms |
 | --- | --- | --- | --- | --- | --- |
-| Fall damage | 5 → 1 | 0 → 1 | 8,728 → 1,830 | 324 (312–371) | 324 (311–353) |
-| Movement (exploratory) | absent → 1 | 0 → 2 | 8,966 → 1,545 | 396 (386–410) | 384 (382–402) |
-| Terrain interpolation | 38 → 3 | 0 → 1 | 9,023 → 1,452 | 399 (391–448) | 445 (389–538) |
-| Animation | 4 → 2 | 0 → 1 | 8,963 → 1,837 | 351 (340–368) | 334 (324–363) |
-| Combat | 42 → 3 | 0 → 1 | 9,006 → 1,318 | 451 (419–466) | 402 (391–406) |
-| Equipment | 20 → 1 | 0 → 2 | 8,932 → 1,529 | 434 (432–593) | 457 (453–461) |
 | Synthetic overdue payments | 9 → 1 | 0 → 1 | 2,162 → 332 | 23 (19–32) | 23 (21–28) |
 | Synthetic exact identifier | 1 → 1 | 1 → 1 | 218 → 119 | 13 (12–14) | 13 (13–14) |
 | Synthetic documentation | 1 → 1 | 2 → 2 | 165 → 154 | 15 (14–17) | 13 (13–14) |
 
-For the equipment query, a single common word could admit a full note. All matching
-notes and prior work appeared before definitions, with truncation applied afterward.
-The measured baseline began with seven notes followed by eight earlier file associations.
-Definitions began after 6,718 characters. The first locations now include these results
-(shortened here to names and locations).
+In 0.12.0 a single common word could admit a whole note, and all matching notes and earlier work
+came before the definitions, with truncation applied afterwards. In the new build the matching
+definitions are among the first rows.
 
-```text
-OrderedStatusEquipmentSlots  GameRoot.cs:8234-8235
-OrderedEquipmentSlots        GameRoot.cs:8237-8266
-                             docs/CURRENT/presentation/CHARACTERS.md:75
-DescribeEquipmentSlots       World/Body.cs:310-313
-```
-
-The first query with the original index took 585 ms on 0.12.0 and 39.6 s on the new
-build, which had to rebuild derived data for the parser change. This is a one-time cost
-for each project on upgrade. A second run with `--reindex --repeats 1` forced both
-copies to rebuild. That took 39.7 s for the baseline and 40.8 s for the new build
-including the first lookup. One pair cannot establish a typical difference. The six
-new ranks and response lengths were identical on replay. The baseline's first
-equipment hit moved from row 20 to row 17 after reindexing.
+After an upgrade that changes the parser, the first query rebuilds derived data once for each
+project. On a large project that can take tens of seconds.
 
 ### Impact and saved knowledge
 
-The old constructor lookup listed `Reset`. The updated lookup found the caller
-`PathQuery` at line 139 and separately listed the reflection reference in
-`HeightmapChecks.SurfaceMovement.cs` at line 119. A custom test runner may sit
-outside recognized test paths. This example prompted a wording correction to avoid
-reporting zero tests for an unclassified name match. Both builds resolved
-`IsCombatantDown` and shortened its long answer. Neither found a test through
-resolved references for `CreatePlayerCorpse` within four steps.
+The old constructor lookup listed an unrelated method of the class. The updated lookup finds the
+callers that create the object, including the short `new(...)` form, and lists a reflection
+reference in a test helper separately. A custom test runner may sit outside recognized test
+paths, so the answer no longer reports zero tests for an unclassified name match.
 
 Ten pairs of separate and batched impact requests ran in alternating order after warmup.
 The benchmark compares per-target evidence rows, including attribution, and rejects
@@ -629,32 +579,11 @@ Intel Core i5-8250U, Windows 11 Home 10.0.26300, release build, 5 December 2026.
 
 WordPress core (latest release in December 2026, 1,684 PHP files among 3,106 indexed), the first indexing with the file cache warm: 6.2 s, and 2.2 s with the PHP files left out through `.git/info/exclude`. The PHP reader's share, about 4 s, is paid once. Right after unpacking, before Windows had read the files once, the same indexing took 47 s.
 
-### A large C# project
+### Large files and every file
 
-A C# application with 929 source, data and text files, 20 December 2026, release build, times with process startup, best of two or three runs. Before this, code over 512 KB was left out, which hid its two largest source files (853 KB, 15,000 lines, and 799 KB). Reading them adds about 0.4 s to the first indexing, which took 3.9 s instead of 3.5 s, and the database grew from 46 to 54 MB. `impact` on a method of the largest class with 48 direct users takes 1.5 s.
+Code files over 512 KB used to be left out, which could hide a project's largest source files. They are now read. The overview of one file used to work out everything that each possible user of it uses. It now looks only at the names the file defines, with the same answers, which made it several times faster on a large private project.
 
-The overview of one file worked out everything that each possible user of it uses. It now looks only at the names the file defines, with the same answers:
-
-| Overview of | Before | After |
-| --- | --- | --- |
-| the largest file, 853 KB | 25.0 s | 5.4 s |
-| the main window's file | 24.4 s | 5.1 s |
-| a rendering file | 23.9 s | 2.7 s |
-| a small part of the largest class | 13.8 s | 0.45 s |
-
-### Listing every file
-
-The same application, 20 December 2026, release build, one copy for each version. Before this, files whose extension was not on a list were left out without a word: shaders, project files, images, sounds and large data.
-
-| | Before | After |
-| --- | --- | --- |
-| Files in the index | 894 | 1,385 (941 whole, 37 as an outline, 407 by name) |
-| Database | 54 MB | 56 MB |
-| First indexing, one run | 8.1 s | 10.3 s |
-| Ten `find` questions, best of four runs each | 0.15 to 0.17 s | 0.15 to 0.18 s |
-| Start of the map's server, best of five, with an index | 0.08 s | 0.09 s |
-
-The 37 outlines of 58 MB of data take 0.24 MB. Without an index the server opens every file once to see whether it is text, which took 0.7 s.
+Files whose extension was not on a list used to be left out without a word: shaders, project files, images, sounds and large data. Now every file is listed: text whole, large data as an outline and the rest by name. Without an index the server opens every file once to see whether it is text.
 
 ### Accuracy of connections
 

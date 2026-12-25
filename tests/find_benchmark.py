@@ -1,7 +1,12 @@
-"""Replay find through MCP on private copies. Optional --project is the Waris case study.
-Run with --before path/to/old.exe --after path/to/new.exe to compare warm requests.
+"""Replay find through MCP on private copies and compare two builds' warm requests.
+
+Run with --before path/to/old.exe --after path/to/new.exe for the built-in examples. With
+--project DIR --cases FILE it also replays your own queries on a copy of that project. FILE is
+JSON: {"find": [[query, [expected file or name, ...]], ...], "impact": [name, ...]}. The cases
+and the answers name the project's code, so keep them out of the repository.
 """
 import argparse
+import json
 import re
 from contextlib import closing
 from pathlib import Path
@@ -15,16 +20,6 @@ import time
 from map_client import client
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = [
-    ("fall damage ragdoll landing", ["GameWorld.Falling.cs", "TerrainFall.cs"]),
-    ("actor movement step height interpolation walk animation", ["ActorMovement", "MovementSpeeds", "WalkingStep"]),
-    ("actor height during step render elevation interpolate between cells", ["TERRAIN.md"]),
-    ("character animation pose walk cycle interpolation", ["GameRoot.Characters.cs", "CharacterRig.Mesh.cs"]),
-    ("combat attack target selection body part strength menu", ["COMBAT.md"]),
-    ("equipment slot cape back worn item rendering body part slot list",
-     ["OrderedEquipmentSlots", "OrderedStatusEquipmentSlots", "DescribeEquipmentSlots"]),
-    ("snow accumulation tiles snowy melt weather", ["AdvanceSeasonCoverage"]),
-]
 # Smoke checks for one rule: a function whose code uses several of the words ranks even
 # when its name has none of them. Unrelated labels repeat the words in data. These were
 # written for the rule, so they show that it works, not that it finds the right code in a
@@ -91,7 +86,7 @@ def shop(root):
         f"def invoice_number_{i}():\n    return {i}\n" for i in range(60)), encoding="utf-8")
 
 
-def replay(exe, root, cases, repeats, name, output, impact=False, strict=False):
+def replay(exe, root, cases, repeats, name, output, impact=(), strict=False):
     with client(exe, root) as call:
         if cases is SHOP:
             for i in range(8):
@@ -132,18 +127,18 @@ def replay(exe, root, cases, repeats, name, output, impact=False, strict=False):
                   sum(i <= 3 for i in matches), "keys_found", sorted(seen), "chars", len(answer),
                   "est_tokens", (len(answer)+3)//4, "ms median/min/max",
                   "/".join(f"{f(times):.1f}" for f in (statistics.median, min, max)), flush=True)
-        if impact:
-            for target in ["IsCombatantDown", "NpcPathQuery.NpcPathQuery", "CreatePlayerCorpse"]:
-                answer = call("impact", target)
-                if output:
-                    (output / f"{name}-{target}.txt").write_text(answer, encoding="utf8")
-                print(name, target, answer.splitlines()[0][:130], "characters", len(answer))
+        for target in impact:
+            answer = call("impact", target)
+            if output:
+                (output / f"{name}-{target}.txt").write_text(answer, encoding="utf8")
+            print(name, target, answer.splitlines()[0][:130], "characters", len(answer))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project", type=Path)
-    parser.add_argument("--impact", action="store_true", help="Also replay the C# impact examples")
+    parser.add_argument("--project", type=Path, help="A project to copy; needs --cases")
+    parser.add_argument("--cases", type=Path, help="JSON queries for --project, as above")
+    parser.add_argument("--impact", action="store_true", help="Also replay the impact names in --cases")
     parser.add_argument("--reindex", action="store_true", help="Force both copies to rebuild the index")
     parser.add_argument("--before", type=Path)
     parser.add_argument("--after", type=Path, default=ROOT / "target/release/siecode.exe")
@@ -152,6 +147,11 @@ if __name__ == "__main__":
     opts = parser.parse_args()
     if opts.repeats < 1:
         parser.error("--repeats must be positive")
+    if bool(opts.project) != bool(opts.cases):
+        parser.error("--project and --cases go together")
+    cases = json.loads(opts.cases.read_text(encoding="utf-8")) if opts.cases else {}
+    queries = [(query, keys) for query, keys in cases.get("find", [])]
+    impact = cases.get("impact", []) if opts.impact else []
     if opts.output:
         opts.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
@@ -170,7 +170,7 @@ if __name__ == "__main__":
                     with closing(sqlite3.connect(database)) as db:
                         db.execute("DROP TABLE IF EXISTS source_version")
                         db.commit()
-                replay(binary.resolve(), project, CASES, opts.repeats, label, opts.output, opts.impact)
+                replay(binary.resolve(), project, queries, opts.repeats, label, opts.output, impact)
             sample = base / (label + "-shop")
             sample.mkdir()
             shop(sample)

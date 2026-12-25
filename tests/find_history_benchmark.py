@@ -5,7 +5,7 @@ message. Edits depend less on the map's answer than reads, which mostly follow i
 has no .siecode folder, so the history cannot point to the answer. Queries were asked of
 older code, so the absolute numbers are a lower bound. Compare builds on the same copy.
 
-    python -B tests/find_history_benchmark.py --project C:/Projects/Waris \\
+    python -B tests/find_history_benchmark.py --project path/to/project \\
         --before old/siecode.exe --after target/release/siecode.exe
 
 The output contains queries and paths from the project. Keep it local.

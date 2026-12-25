@@ -130,8 +130,8 @@ static EMBER: Palette = Palette {
     mascot: rgb(255, 219, 200),
 };
 
-/// After the Waris site: near-black green ground, parchment text, gold lines and labels,
-/// and its two button greens.
+/// Forest Green: near-black green ground, parchment text, gold lines and labels, and two
+/// button greens.
 static FOREST: Palette = Palette {
     base: rgb(7, 16, 15),
     text: rgb(232, 218, 190),

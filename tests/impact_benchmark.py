@@ -14,7 +14,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-RENDER = ["DrawPhysicalBlood", "TryResolveItem", "EnsureObliqueRenderer",
+RENDER = ["DrawShadows", "FindStock", "EnsureRenderer",
           "DrawMarks", "UpdatePose", "SelectLayer"]
 
 
@@ -26,7 +26,7 @@ def fixture(root, parts):
     body.append("    void Draw() {")
     body.extend(f"        {name}();" for name in RENDER)
     body.extend(["    }", "    public void Frame() { Draw(); }",
-                 "    void FirstOnly() { DrawPhysicalBlood(); }", "}"])
+                 "    void FirstOnly() { DrawShadows(); }", "}"])
     (root / "View.cs").write_text("\n".join(body), encoding="utf-8")
     (root / "tests").mkdir()
     (root / "tests/ViewChecks.cs").write_text(
