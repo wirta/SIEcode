@@ -230,8 +230,9 @@ def run(out, model, condition, task):
 
 def run_claude(folder, model, prompt, *, siecode=None, resume=None):
     tools = "Read,Edit,Write,Glob,Grep"
+    # The project's CLAUDE.md, as in real use and as Codex reads AGENTS.md, but no user settings.
     command = ["claude", "--print", "--output-format", "json", "--verbose", "--model", model,
-               "--tools", tools, "--strict-mcp-config", "--setting-sources", "",
+               "--tools", tools, "--strict-mcp-config", "--setting-sources", "project",
                "--permission-mode", "acceptEdits"]
     if siecode is None:
         command += ['--mcp-config={"mcpServers":{}}', f"--allowedTools={tools}"]

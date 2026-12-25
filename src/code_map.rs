@@ -175,7 +175,8 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
 /// How an agent should use the map. Every agent that is offered the map gets this text.
 pub const DESCRIPTION: &str = "Live project map for Rust, C#, JS/TS, Python and PHP including \
 WordPress hooks. find WORDS searches definitions, files and text (--more for more). explain shows \
-uses and callers. impact traces affected code and tests. Batch up to 8 targets as [A, B]. \
+uses and callers. impact traces affected code, tests and names in strings, data and docs. \
+Batch up to 8 targets as [A, B]. \
 Use names, file or file:line. Possible links are uncertain and missing links do not prove absence. \
 path traces target → destination (to). overview summarizes a project or folder. duplicates finds similar \
 functions by name, path or docs. history searches all agents' sessions including compacted turns \
@@ -711,6 +712,7 @@ struct ImpactReport {
     callers: [ImpactRows; 4],
     possible: ImpactRows,
     tests: ImpactRows,
+    outside: ImpactRows,
     mentions: ImpactRows,
     summary: ImpactRows,
 }
@@ -1915,7 +1917,29 @@ impl<'a> Map<'a> {
                  name, or in ways that only a compiler sees."
             );
         }
+        let (outside, shared) = self.outside_code(parts);
+        if !outside.is_empty() {
+            let _ = writeln!(text, "\n{} ({}):", outside_title(shared), outside.len());
+            for (_, row) in outside.iter().take(MAX_OUTSIDE) {
+                let _ = writeln!(text, "  {row}");
+            }
+            more(&mut text, outside.len(), MAX_OUTSIDE);
+        }
         Ok(text)
+    }
+
+    /// What names a definition where no compiler checks, as the edit check reports it after
+    /// an edit that removes the definition. Each place is its `path:line` and its row. A
+    /// hook is named by its strings, which the map already follows.
+    fn outside_code(&self, parts: &[Symbol]) -> (Vec<(String, String)>, bool) {
+        if parts[0].kind == "hook" {
+            return (Vec::new(), false);
+        }
+        let definitions: Vec<(&str, &str)> = parts
+            .iter()
+            .map(|part| (part.path.as_str(), part.scope.as_str()))
+            .collect();
+        crate::edit_check::named_outside_code(self.db, &parts[0].name, &definitions)
     }
 
     fn is_test(&self, user: &User) -> bool {
@@ -1988,6 +2012,7 @@ impl<'a> Map<'a> {
         }
         report.possible.write(&mut text, "Possibly affected", batch);
         report.tests.write(&mut text, "Tests that reach it", batch);
+        report.outside.write(&mut text, outside_title(false), batch);
         report
             .mentions
             .write(&mut text, "Possible uses by name (verify manually)", batch);
@@ -2089,6 +2114,33 @@ impl<'a> Map<'a> {
         for test in tests.keys().take(20) {
             report.tests.add(number, test.clone());
         }
+        let (outside, shared) = self.outside_code(parts);
+        for (_, row) in outside.iter().take(MAX_OUTSIDE) {
+            report.outside.add(number, row.clone());
+        }
+        if outside.len() > MAX_OUTSIDE {
+            report.summary.add(
+                number,
+                format!(
+                    "{} more places named where no compiler checks",
+                    outside.len() - MAX_OUTSIDE
+                ),
+            );
+        }
+        if shared && !outside.is_empty() {
+            report.summary.add(
+                number,
+                format!(
+                    "Other files define {} too, so a string may mean theirs.",
+                    symbol.name
+                ),
+            );
+        }
+        let listed: HashSet<&str> = outside
+            .iter()
+            .take(MAX_OUTSIDE)
+            .map(|(place, _)| place.as_str())
+            .collect();
         if symbol.path.ends_with(".cs") {
             // Reflection can reach private code without a static call. Keep
             // literal and nameof evidence out of the definite call graph.
@@ -2129,13 +2181,18 @@ impl<'a> Map<'a> {
                     )
                 };
                 report.summary.add(number, summary);
-                for (_, place) in mentions.iter().take(10) {
+                // A place already shown with its line needs no second row.
+                let unlisted: Vec<_> = mentions
+                    .iter()
+                    .filter(|(_, place)| !listed.contains(place.as_str()))
+                    .collect();
+                for (_, place) in unlisted.iter().take(10) {
                     report.mentions.add(number, place.clone());
                 }
-                if mentions.len() > 10 {
+                if unlisted.len() > 10 {
                     report
                         .summary
-                        .add(number, format!("{} more uses by name", mentions.len() - 10));
+                        .add(number, format!("{} more uses by name", unlisted.len() - 10));
                 }
             }
         }
@@ -2544,6 +2601,19 @@ fn list<'u>(text: &mut String, title: &str, users: impl Iterator<Item = &'u User
         let _ = writeln!(text, "  {}", user.label());
     }
     more(text, users.len(), max);
+}
+
+/// Places shown for one definition that name it where no compiler checks.
+const MAX_OUTSIDE: usize = 8;
+
+/// The title of the places that name a definition where no compiler checks. A string may
+/// mean another definition when other files define the name too.
+fn outside_title(shared: bool) -> &'static str {
+    if shared {
+        "Named in strings, which may mean another definition"
+    } else {
+        "Named where no compiler checks"
+    }
 }
 
 fn more(text: &mut String, total: usize, shown: usize) {
@@ -3104,6 +3174,111 @@ mod tests {
         );
         assert!(
             answer.contains("Verify whether these are tests") && !answer.contains("test files: 0"),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn explain_and_impact_show_what_names_a_definition_where_no_compiler_checks() {
+        let root = project(&[
+            (
+                "Game/Renderer.cs",
+                "class Renderer\n{\n    private int _rippleVertices;\n    public Renderer(int segments) { _rippleVertices = segments * 2; }\n}\n",
+            ),
+            (
+                "Game/Settings.cs",
+                "class Settings\n{\n    public float RainDensity { get; set; }\n}\n",
+            ),
+            (
+                "Game/Scene.cs",
+                "class Scene\n{\n    float Density(Settings settings) => settings.RainDensity;\n}\n",
+            ),
+            (
+                "Tools/Checks/Program.cs",
+                "class Program\n{\n    static void Main() { var count = Reflect.Field<int>(new Renderer(4), \"_rippleVertices\"); }\n}\n",
+            ),
+            ("settings.json", "{\"RainDensity\": 0.6}\n"),
+            (
+                "docs/ARCHITECTURE.md",
+                "`_rippleVertices` holds two vertices per segment.\n| RainDensity | streaks per pixel |\n",
+            ),
+            ("scripts/plot.py", "print(settings.RainDensity)\n"),
+            (
+                "Game/OrderStore.cs",
+                "partial class OrderStore { void Save() {} }\n",
+            ),
+            (
+                "Game/OrderStore.Query.cs",
+                "partial class OrderStore { void Find() {} }\n",
+            ),
+            ("docs/stores.md", "OrderStore keeps orders.\n"),
+            (
+                "Game/Level.cs",
+                "class Level { public void LoadLevel() {} }\n",
+            ),
+            (
+                "Tools/Editor.cs",
+                "class Editor { public void LoadLevel() {} }\n",
+            ),
+            (
+                "Game/Console.cs",
+                "class Console { void Run(Level level) { Invoke(level, \"LoadLevel\"); } }\n",
+            ),
+            (
+                "Game/Menu.cs",
+                "class Menu { void Open(object screen) { Invoke(screen, \"LoadLevel\"); } }\n",
+            ),
+            ("docs/levels.md", "Call LoadLevel first.\n"),
+        ]);
+        // A field that a check reads by reflection, and that a document describes.
+        let answer = ask(&root, "explain _rippleVertices");
+        assert!(
+            answer.contains("Named where no compiler checks (2):"),
+            "{answer}"
+        );
+        let string = answer
+            .find("Tools/Checks/Program.cs:3 in a string:")
+            .expect(&answer);
+        let document = answer
+            .find("docs/ARCHITECTURE.md:1 in documentation:")
+            .expect(&answer);
+        assert!(string < document, "{answer}");
+        // Impact shows the string once, not again as a use by name, and still says that the
+        // file may be a test.
+        let answer = ask(&root, "impact _rippleVertices");
+        assert!(
+            answer.contains("Tools/Checks/Program.cs:3 in a string:")
+                && !answer.contains("Possible uses by name"),
+            "{answer}"
+        );
+        assert!(answer.contains("Name matches in 1 file(s)"), "{answer}");
+        // A setting that data holds, a script in another language reads and a table names.
+        let answer = ask(&root, "impact RainDensity");
+        for expected in [
+            "Scene::Density",
+            "scripts/plot.py:1 code: print(settings.RainDensity)",
+            "settings.json:1 in data:",
+            "docs/ARCHITECTURE.md:2 in documentation:",
+        ] {
+            assert!(answer.contains(expected), "{answer}");
+        }
+        // The parts of one type are one definition.
+        let answer = ask(&root, "explain OrderStore");
+        assert!(
+            answer.contains("Named where no compiler checks (1):\n  docs/stores.md:1"),
+            "{answer}"
+        );
+        // Where other files define the name too, only strings count, in files that name the
+        // definition's type, and they may still mean the other one.
+        let answer = ask(&root, "explain Level.LoadLevel");
+        assert!(
+            answer.contains(
+                "Named in strings, which may mean another definition (1):\n  Game/Console.cs:1 in a string:"
+            ),
+            "{answer}"
+        );
+        assert!(
+            !answer.contains("Game/Menu.cs") && !answer.contains("docs/levels.md"),
             "{answer}"
         );
     }

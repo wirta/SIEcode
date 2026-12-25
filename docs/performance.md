@@ -62,6 +62,43 @@ not that it never helps. A larger project, where a search returns too much to re
 Haiku is the smallest current Claude model, and Codex ran its default. No task ran more than once
 for an agent and an arm, and most ran in one arm only.
 
+### The same places before an edit
+
+In each of those trials the agent read or searched the file that held the place before its first
+edit, so the map now shows such places when asked. `explain` and `impact` list, under "Named where
+no compiler checks", what the edit check would report if the definition were removed. On the
+fixture, 0.13.3 answered `explain _rippleVertices` with its constructor only and `impact
+RainDensity` with no place at all. The candidate adds the reflection string in
+`Tools/Checks/Program.cs:22`, the key in `settings.json` and the lines of the architecture document
+that name them. The control's `OldSplash` gets nothing more.
+
+On Waris, with 1,588 files, 26 symbols were drawn at random from its C# code: 12 names that one file
+defines and that have an inner capital, 6 private fields that one file defines, and 8 names that at
+least 8 files define. Each run drew from the live index, which changed between runs, so the runs
+drew slightly different symbols. A first version listed every string that names a shared name, so
+`ElevationTerrainRepeats.Draw` got 145, nearly all `Call(game, "Draw")` on the game, and `Update`
+and `Title` got 11 and 3 that meant other definitions. A string for such a name now counts only in
+a file that also names the definition's type or module, in the map and in the notice after an
+edit. In the next run `Draw` kept 13 strings from the two check files that name
+`ElevationTerrainRepeats`, one of which creates it by reflection and calls its `Draw`, and `Update`
+and `Title` kept none. In the final run 4 of the 26 had places: `_windIntensityPercent`, which 33
+lines of the checks set by reflection, `_terrainColorStamps` with one such line, `SimulationGroups`
+with four lines of documents, two of them archived, and that `Draw`.
+
+In the final run, 0.13.3 and the candidate, both release builds, answered each question three times
+on the same index. The median includes starting the process and checking the index. The median
+`explain` went from 0.393 s to 0.401 s and `impact` from 0.667 s to 0.674 s. The largest addition
+was 0.19 s. Only the four answers with places grew, by at most 1,326 characters.
+
+While this was built, the notice for an edit of SIECode's own `edit_check::shared` listed five lines
+of `Cargo.lock` such as `"wasm-bindgen-shared"`. Lock files are no longer read, and in a string or
+data a name that a hyphen joins to more of a word is not a binding. A long line is now shown around
+the name: in 10 lines of Waris's checks a reflection string starts after 150 characters.
+
+In a self-test the hidden check once waited 300 s for a hung `dotnet build` and counted the result
+as broken. A hung build is now tried once more, and a trial whose build hangs twice stays unscored
+until the same command checks it again.
+
 ## Search on recorded queries and edit warnings, 25 December 2026
 
 Windows 11 build 26300, Core i5-8250U, Rust 1.100.1, release profile, Claude Code 2.1.334.
@@ -310,6 +347,11 @@ Codex inspected local transcripts and a sibling trial. We discarded that
 pilot and reran all four Codex handoff conditions for three rounds with the
 same instruction in both prompts to stay inside the trial workspace and
 avoid CLI transcripts. The Claude handoff prompts did not have this addition.
+
+Claude Code ran with `--setting-sources ""`, which also skips the snapshot's
+CLAUDE.md, while Codex read AGENTS.md. From 25 December 2026 the runner passes
+`--setting-sources project`, so Claude reads the project's instructions as in
+real use, still without user settings. Compare Claude rows only within one run.
 
 Total tokens count provider-reported input including cache reads and writes,
 plus output. `uncached` subtracts cache reads and is not a billing estimate.

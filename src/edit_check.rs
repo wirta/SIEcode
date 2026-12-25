@@ -114,6 +114,113 @@ struct Place {
     text: String,
 }
 
+impl Place {
+    fn row(&self) -> String {
+        format!(
+            "{}:{} {}: {}",
+            self.path,
+            self.line,
+            self.how.label(),
+            self.text
+        )
+    }
+}
+
+/// Places by kind, and in an archive, which holds what no longer applies, last of their kind.
+fn order(places: &mut [Place]) {
+    places.sort_by_cached_key(|place| {
+        (
+            place.how,
+            code_map::archived(&place.path),
+            place.path.clone(),
+            place.line,
+        )
+    });
+}
+
+/// Whether a file other than `paths` defines `name` too, so that what names it may mean that
+/// one. The map does not read shaders, and effects often declare the same parameter.
+fn shared(
+    db: Option<&Connection>,
+    files: &[project_search::Match],
+    name: &str,
+    paths: &[&str],
+) -> bool {
+    db.is_some_and(|db| defined_elsewhere(db, name, paths))
+        || files.iter().any(|file| {
+            !paths.contains(&file.path.as_str())
+                && shader(&file.path)
+                && shader_names(&file.body).contains(name)
+        })
+}
+
+/// The type or module that a scope ends with, such as `Renderer` in `Drizzle::Renderer`.
+fn owner(scope: &str) -> &str {
+    let last = scope
+        .rsplit(['.', ':', '/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or_default();
+    last.split(['<', '[', '(']).next().unwrap_or_default()
+}
+
+/// Whether a file names one of the owners as a whole word, or none are known. Where other
+/// files define a name too, a string in such a file more likely means this definition.
+fn names_owner(text: &str, owners: &BTreeSet<String>) -> bool {
+    owners.is_empty()
+        || owners
+            .iter()
+            .any(|owner| occurrences(text, owner).next().is_some())
+}
+
+/// Where other files name `name` in ways that no compiler checks: strings that may bind it
+/// by name, data, code in another language, and comments and documents that name a
+/// distinctive name. `definitions` holds the path and scope of each part of the definition.
+/// The map links code in the definition's own language. Each place is its `path:line` and
+/// its row as the notice after an edit reads. The flag says that other files define the name
+/// too; then only strings count, in files that name the definition's type or module, and
+/// they may still mean the other definition.
+pub fn named_outside_code(
+    db: &Connection,
+    name: &str,
+    definitions: &[(&str, &str)],
+) -> (Vec<(String, String)>, bool) {
+    // As after an edit, shorter names are too common to look for.
+    if name.chars().count() < 3 || definitions.is_empty() {
+        return (Vec::new(), false);
+    }
+    let paths: Vec<&str> = definitions.iter().map(|(path, _)| *path).collect();
+    let owners: BTreeSet<String> = definitions
+        .iter()
+        .map(|(_, scope)| owner(scope))
+        .filter(|owner| !owner.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let files = project_search::best_files(db, name, MAX_FILES).unwrap_or_default();
+    let elsewhere = shared(Some(db), &files, name, &paths);
+    let family = code_parser::family(paths[0]);
+    let mut places: Vec<_> = files
+        .iter()
+        .filter(|file| {
+            !paths.contains(&file.path.as_str())
+                && !file.outline
+                && (!elsewhere || names_owner(&file.body, &owners))
+        })
+        .flat_map(|file| scan(&file.path, &file.body, name))
+        .filter(|place| match place.how {
+            How::String => true,
+            _ if elsewhere => false,
+            How::Code => code_parser::family(&place.path) != family,
+            _ => true,
+        })
+        .collect();
+    order(&mut places);
+    let places = places
+        .iter()
+        .map(|place| (format!("{}:{}", place.path, place.line), place.row()))
+        .collect();
+    (places, elsewhere)
+}
+
 /// What other places still name what the edit of `path` removed or changed, as a notice for
 /// the agent. Nothing when nothing does. Other files are searched only in a project that
 /// SIECode already indexes.
@@ -179,7 +286,7 @@ pub fn check_change(
             }
             _ => continue,
         };
-        asked.push((name.as_str(), change));
+        asked.push((name.as_str(), change, &defined.owners));
     }
     if asked.is_empty() || asked.len() > MAX_CHECKED {
         return None;
@@ -190,17 +297,11 @@ pub fn check_change(
         .then(|| project_search::sync(project, &AtomicBool::new(false)).ok())
         .flatten();
     let mut found = Vec::new();
-    for (name, change) in asked {
+    for (name, change, owners) in asked {
         let files = index.as_ref().map_or_else(Vec::new, |index| {
             project_search::best_files(&index.db, name, MAX_FILES).unwrap_or_default()
         });
-        // The map does not read shaders, and effects often declare the same parameter.
-        let elsewhere = index
-            .as_ref()
-            .is_some_and(|index| defined_elsewhere(&index.db, name, path))
-            || files.iter().any(|file| {
-                file.path != path && shader(&file.path) && shader_names(&file.body).contains(name)
-            });
+        let elsewhere = shared(index.as_ref().map(|index| &index.db), &files, name, &[path]);
         // Code elsewhere may name another definition of the same name, and a changed
         // parameter list is the compiler's to check, except where a string names it.
         let strings_only = elsewhere || change == Change::Parameters;
@@ -208,10 +309,9 @@ pub fn check_change(
         if !strings_only {
             places.extend(scan(path, after, name));
         }
-        for file in files
-            .iter()
-            .filter(|file| file.path != path && !file.outline)
-        {
+        for file in files.iter().filter(|file| {
+            file.path != path && !file.outline && (!elsewhere || names_owner(&file.body, owners))
+        }) {
             places.extend(
                 scan(&file.path, &file.body, name)
                     .into_iter()
@@ -222,15 +322,7 @@ pub fn check_change(
             );
         }
         if !places.is_empty() {
-            // An archive holds what no longer applies, so its places come last of their kind.
-            places.sort_by_cached_key(|place| {
-                (
-                    place.how,
-                    code_map::archived(&place.path),
-                    place.path.clone(),
-                    place.line,
-                )
-            });
+            order(&mut places);
             found.push((name, change, elsewhere, places));
         }
     }
@@ -259,14 +351,7 @@ pub fn check_change(
         };
         let _ = writeln!(notice, "{name} {what} {path}{also}:");
         for place in places.iter().take(MAX_PLACES) {
-            let _ = writeln!(
-                notice,
-                "  {}:{} {}: {}",
-                place.path,
-                place.line,
-                place.how.label(),
-                place.text
-            );
+            let _ = writeln!(notice, "  {}", place.row());
         }
         if places.len() > MAX_PLACES {
             let files: BTreeSet<_> = places.iter().map(|place| &place.path).collect();
@@ -309,6 +394,8 @@ struct Defined {
     lists: Option<BTreeSet<String>>,
     /// Where each function's header, up to the end of its parameters, lies in the text.
     headers: Vec<(usize, usize)>,
+    /// The types or modules that hold the definitions, such as `Renderer` for its field.
+    owners: BTreeSet<String>,
 }
 
 /// The names a file defines, with each function's parameter lists.
@@ -324,8 +411,12 @@ fn definitions(path: &str, text: &str) -> BTreeMap<String, Defined> {
                 .entry(definition.name.clone())
                 .or_insert_with(|| Defined {
                     lists: callable.then(BTreeSet::new),
-                    headers: Vec::new(),
+                    ..Defined::default()
                 });
+            let owner = owner(&definition.scope);
+            if !owner.is_empty() {
+                entry.owners.insert(owner.to_owned());
+            }
             if let Some(lists) = &mut entry.lists {
                 lists.insert(parameters(&definition.signature, &definition.name).to_owned());
                 entry
@@ -476,9 +567,25 @@ fn extension(path: &str) -> String {
         .map_or_else(String::new, |(_, extension)| extension.to_ascii_lowercase())
 }
 
+/// A package manager's lock file, which it writes itself and which names packages, not code.
+fn lock_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    extension(name) == "lock"
+        || matches!(
+            name,
+            "package-lock.json" | "npm-shrinkwrap.json" | "pnpm-lock.yaml" | "packages.lock.json"
+        )
+}
+
+/// Whether the name at byte `at` of a line is joined by a hyphen to more of a word, as in a
+/// package's name or a command's option. No identifier holds a hyphen.
+fn hyphenated(line: &str, at: usize, name: &str) -> bool {
+    !name.contains('-') && (line[..at].ends_with('-') || line[at + name.len()..].starts_with('-'))
+}
+
 /// The lines of a file that name `name`, one place per line.
 fn scan(path: &str, text: &str, name: &str) -> Vec<Place> {
-    if !text.contains(name) {
+    if !text.contains(name) || lock_file(path) {
         return Vec::new();
     }
     let extension = extension(path);
@@ -505,30 +612,52 @@ fn scan(path: &str, text: &str, name: &str) -> Vec<Place> {
     );
     let mut places = Vec::new();
     for (index, line) in text.lines().enumerate() {
-        let how = occurrences(line, name).find_map(|at| {
-            if document {
-                return distinctive(name).then_some(How::Document);
-            }
-            match position(&extension, line, at) {
-                // Prose in a string, such as a label, is not a binding.
-                Position::String(literal) if literal.chars().any(char::is_whitespace) => None,
-                Position::String(_) if data => Some(How::Data),
-                Position::String(_) => Some(How::String),
-                Position::Comment => distinctive(name).then_some(How::Comment),
-                Position::Code if data => Some(How::Data),
-                Position::Code => Some(How::Code),
-            }
+        let found = occurrences(line, name).find_map(|at| {
+            let how = if document {
+                distinctive(name).then_some(How::Document)
+            } else {
+                match position(&extension, line, at) {
+                    // Prose in a string, such as a label, is not a binding.
+                    Position::String(literal) if literal.chars().any(char::is_whitespace) => None,
+                    Position::String(_) if hyphenated(line, at, name) => None,
+                    Position::String(_) if data => Some(How::Data),
+                    Position::String(_) => Some(How::String),
+                    Position::Comment => distinctive(name).then_some(How::Comment),
+                    Position::Code if data && hyphenated(line, at, name) => None,
+                    Position::Code if data => Some(How::Data),
+                    Position::Code => Some(How::Code),
+                }
+            };
+            how.map(|how| (how, at))
         });
-        if let Some(how) = how {
+        if let Some((how, at)) = found {
             places.push(Place {
                 how,
                 path: path.to_owned(),
                 line: index + 1,
-                text: short_text(line.trim(), 110),
+                text: excerpt(line, at, name),
             });
         }
     }
     places
+}
+
+/// Characters of a line shown for a place.
+const EXCERPT: usize = 110;
+
+/// The line of a place, short enough for a notice, with `name` at byte `at` in view.
+fn excerpt(line: &str, at: usize, name: &str) -> String {
+    let whole = short_text(line.trim(), EXCERPT);
+    if line[..at + name.len()].trim_start().chars().count() <= EXCERPT || !whole.ends_with('…') {
+        return whole;
+    }
+    // Start a third of the way before the name, so that what follows it shows too.
+    let start = line[..at]
+        .char_indices()
+        .rev()
+        .nth(EXCERPT / 3)
+        .map_or(0, |(start, _)| start);
+    format!("…{}", short_text(&line[start..], EXCERPT))
 }
 
 enum Position<'a> {
@@ -639,15 +768,19 @@ fn char_literal(text: &str) -> Option<usize> {
     (close == '\'' && first != '\'').then_some(end + 1)
 }
 
-/// Whether a file other than `path` defines the name, so code that names it may mean that one.
-fn defined_elsewhere(db: &Connection, name: &str, path: &str) -> bool {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM code_symbols s JOIN source_files f ON f.id = s.file
-         WHERE s.name = ?1 AND f.path <> ?2 AND s.kind <> 'impl')",
-        [name, path],
-        |row| row.get(0),
-    )
-    .unwrap_or(false)
+/// Whether a file other than `paths` defines the name, so code that names it may mean that one.
+fn defined_elsewhere(db: &Connection, name: &str, paths: &[&str]) -> bool {
+    let Ok(mut statement) = db.prepare_cached(
+        "SELECT DISTINCT f.path FROM code_symbols s JOIN source_files f ON f.id = s.file
+         WHERE s.name = ?1 AND s.kind <> 'impl'",
+    ) else {
+        return false;
+    };
+    statement
+        .query_map([name], |row| row.get::<_, String>(0))
+        .is_ok_and(|mut found| {
+            found.any(|path| path.is_ok_and(|path| !paths.contains(&path.as_str())))
+        })
 }
 
 fn shader(path: &str) -> bool {
@@ -1060,6 +1193,82 @@ mod tests {
         assert!(!notice.contains("c.py:2"), "{notice}");
         assert!(!notice.contains("c.py:4"), "{notice}");
         assert!(!notice.contains("guide.md"), "{notice}");
+    }
+
+    #[test]
+    fn package_names_and_options_are_not_bindings() {
+        let root = indexed(&[
+            ("src/store.rs", "pub fn shared() {}\npub fn keep() {}\n"),
+            ("Cargo.lock", "[[package]]\nname = \"shared\"\n"),
+            (
+                "build.rs",
+                "fn main() { link(\"--shared\"); link(\"wasm-bindgen-shared\"); }\n",
+            ),
+            ("deps.json", "{\"foreign-types-shared\": \"1.0\"}\n"),
+            (
+                "src/table.rs",
+                "pub const CALLS: &[&str] = &[\"shared\"];\n",
+            ),
+        ]);
+        let (before, after) = edit(root.path(), "src/store.rs", "pub fn shared() {}\n", "");
+        let notice = check(root.path(), "src/store.rs", &before, &after).unwrap();
+        assert!(notice.contains("src/table.rs:1 in a string:"), "{notice}");
+        // A lock file names packages, and a hyphen joins words that no identifier holds.
+        for other in ["Cargo.lock", "build.rs", "deps.json"] {
+            assert!(!notice.contains(other), "{notice}");
+        }
+    }
+
+    #[test]
+    fn a_shared_name_counts_only_strings_in_files_that_name_its_type() {
+        let root = indexed(&[
+            (
+                "Game/Root.cs",
+                "class Root\n{\n    void Draw(int frame) {}\n}\n",
+            ),
+            (
+                "Game/Terrain.cs",
+                "class Terrain\n{\n    void Draw(int frame) {}\n}\n",
+            ),
+            (
+                "Checks/Frames.cs",
+                "class Frames { void Run(Root root) { Call(root, \"Draw\", 1); } }\n",
+            ),
+            (
+                "Checks/Other.cs",
+                "class Other { void Run(object game) { Call(game, \"Draw\", 1); } }\n",
+            ),
+        ]);
+        let (before, after) = edit(root.path(), "Game/Terrain.cs", "int frame", "");
+        // No file that calls Draw by name names Terrain.
+        assert_eq!(check(root.path(), "Game/Terrain.cs", &before, &after), None);
+        let (before, after) = edit(root.path(), "Game/Root.cs", "int frame", "");
+        let notice = check(root.path(), "Game/Root.cs", &before, &after).unwrap();
+        assert!(
+            notice.contains("Draw has other parameters in Game/Root.cs (other files define it too):\n  Checks/Frames.cs:1 in a string:"),
+            "{notice}"
+        );
+        assert!(!notice.contains("Checks/Other.cs"), "{notice}");
+    }
+
+    #[test]
+    fn a_long_line_is_shown_around_the_name() {
+        let line = format!(
+            "    Check({}, Field<int>(game, \"_terrainColorStamps\"));",
+            "\"_terrainBaseKnown\", ".repeat(8)
+        );
+        let places = scan("Checks.cs", &line, "_terrainColorStamps");
+        let text = &places[0].text;
+        assert!(
+            text.starts_with('…') && text.contains("\"_terrainColorStamps\"));"),
+            "{text}"
+        );
+        assert!(text.chars().count() <= EXCERPT + 2, "{text}");
+        // A short line is shown whole.
+        assert_eq!(
+            scan("Checks.cs", "  Call(game, \"Draw\");", "Draw")[0].text,
+            "Call(game, \"Draw\");"
+        );
     }
 
     #[test]

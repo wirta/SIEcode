@@ -18,8 +18,9 @@ bridge, which a Rust test of this repository drives.
     python tests/left_behind_benchmark.py run --out DIR [--agents claude codex] [--rounds 3]
     python tests/left_behind_benchmark.py report --out DIR
 
-Use a new private output folder; repeating a command skips recorded trials. Trials run in
-~/siecode-bench/left-behind, outside any project whose instructions an agent would read.
+Use a new private output folder; repeating a command skips recorded trials and checks again
+the ones whose build hung twice. Trials run in ~/siecode-bench/left-behind, outside any
+project whose instructions an agent would read.
 """
 import argparse
 import concurrent.futures
@@ -212,6 +213,10 @@ def verify(folder, task):
         copy = Path(scratch) / "drizzle"
         copy_tree(folder, copy)
         build = dotnet(["build", "Drizzle.slnx", "-v:q", "-clp:NoSummary"], copy)
+        if build.returncode == -1:
+            # A build that hangs is the machine's doing, not the agent's: try once more.
+            build = dotnet(["build", "Drizzle.slnx", "-v:q", "-clp:NoSummary"], copy)
+        hung = build.returncode == -1
         result["build"] = build.returncode == 0
         result["errors"] = sorted({line.split(" [")[0].replace(str(copy), "").lstrip("\\/")
                                    for line in build.stdout.splitlines() if ": error " in line})
@@ -231,6 +236,8 @@ def verify(folder, task):
         outcome = "tampered"
     elif not result["done"]:
         outcome = "kept"
+    elif hung:
+        outcome = "error"
     elif not result["build"] or result["failed"] or result["missing"]:
         outcome = "broken"
     else:
@@ -392,7 +399,12 @@ def trial(args, agent, task, arm, repeat):
     name = f"{agent}-{repeat}-{task}-{arm}"
     path = args.out / (name + ".json")
     if path.exists():
-        return json.loads(path.read_text(encoding="utf8"))
+        row = json.loads(path.read_text(encoding="utf8"))
+        if row["outcome"] == "error":
+            # The build hung: check the agent's work again rather than run the agent again.
+            row.update(verify(Path(row["workspace"]), task))
+            path.write_text(json.dumps(row, indent=2), encoding="utf8")
+        return row
     folder = args.work / name
     if folder.exists():
         # An interrupted trial keeps its evidence; the new one starts in a fresh folder.
@@ -452,9 +464,12 @@ def report(args):
               f"{count('kept')} | {sum(bool(r['stale_docs']) for r in group)} | "
               f"{sum(r['notices'] > 0 for r in group)} | {sum(r['map_calls'] for r in group)} | "
               f"{mean('seconds')} | {mean('uncached')} | {mean('cached')} | {mean('output')} |")
-    tampered = [r for r in rows if r["outcome"] == "tampered"]
-    if tampered:
-        print("Tampered:", ", ".join(f"{r['agent']}-{r['repeat']}-{r['task']}-{r['arm']}" for r in tampered))
+    for outcome, title in (("tampered", "Tampered"),
+                           ("error", "Unscored, the build hung; run the same command again")):
+        found = [r for r in rows if r["outcome"] == outcome]
+        if found:
+            print(f"{title}:", ", ".join(f"{r['agent']}-{r['repeat']}-{r['task']}-{r['arm']}"
+                                         for r in found))
 
 
 def main():

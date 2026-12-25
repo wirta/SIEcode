@@ -127,13 +127,19 @@ fn call(project: &Path, params: &Value, client: &str) -> Value {
     let arguments = &params["arguments"];
     let text = |key: &str| arguments[key].as_str().unwrap_or_default();
     // An agent that calls the map before it has read the tool's description guesses the
-    // arguments, such as {"query": "..."}. Words without an operation are a find.
+    // arguments, such as {"query": "..."} or {"action": "explain"}. Words without an
+    // operation are a find.
     let words = ["target", "query", "words", "text"]
         .into_iter()
         .map(text)
         .find(|words| !words.is_empty())
         .unwrap_or_default();
-    let operation = match text("operation") {
+    let named = ["operation", "action"]
+        .into_iter()
+        .map(text)
+        .find(|operation| !operation.is_empty())
+        .unwrap_or_default();
+    let operation = match named {
         "" if !words.is_empty() => "find",
         operation => operation,
     };
@@ -185,6 +191,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#,
             r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"map","arguments":{"query":"saves write"}}}"#,
             "not json",
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"map","arguments":{"action":"explain","target":"save"}}}"#,
         ]
         .join("\n");
         let mut output = Vec::new();
@@ -194,7 +201,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(replies.len(), 7, "{replies:?}");
+        assert_eq!(replies.len(), 8, "{replies:?}");
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(replies[1]["result"]["tools"][0]["name"], "map");
         let explained = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
@@ -208,5 +215,9 @@ mod tests {
         // Words without an operation are a find.
         assert_eq!(replies[5]["result"]["isError"], false, "{:?}", replies[5]);
         assert_eq!(replies[6]["error"]["code"], -32700);
+        // An operation named as an action is still that operation, not a find. Only the first
+        // answer says that it read the project.
+        let again = replies[7]["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(again, explained.split("\n\n[Checked").next().unwrap());
     }
 }

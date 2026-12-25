@@ -99,8 +99,8 @@ answers the questions they actually have:
 | --- | --- |
 | `find stop button` | Ranked locations, matching files, relevant notes and earlier work |
 | `find --more stop button` | A larger set of locations and broader note matches |
-| `explain Journal::compact` | What a definition is, what it uses and what uses it, with file:line for each |
-| `impact project_search::walk` | Known and possible callers, with tests found within four steps |
+| `explain Journal::compact` | What a definition is, what it uses and what uses it, with file:line for each, and the strings, data and documents that name it |
+| `impact project_search::walk` | Known and possible callers, tests found within four steps, and what names it where no compiler checks |
 | `impact [Store.Save, Store.Load]` | Shared results once, with numbers showing which targets they apply to |
 | `notes invoice latency` or `notes #1 #2` | Active claims, evidence and other claims on the same subject |
 | `duplicates invoice` | Possible copies of functions, including simple local renames |
