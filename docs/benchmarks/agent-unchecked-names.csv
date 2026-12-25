@@ -1,0 +1,27 @@
+model,task,arm,repeat,matched,exclusion,passed,input,cached,output,total,uncached,followup,seconds,calls,map_calls,failed_tools,repeated_calls,tool_chars,edits,added,deleted,changed
+gpt-6.2-sol,edit_bug,plain,1,True,,True,145645,133771,561,146206,12435,,45,8,0,2,0,30820,1,1,1,src/file_review.rs
+gpt-6.2-sol,edit_bug,before,1,True,,True,156999,142607,586,157585,14978,,35,8,1,2,0,34490,1,2,2,src/file_review.rs
+gpt-6.2-sol,edit_bug,after,1,True,,True,235549,219655,1127,236676,17021,,68,12,2,6,1,34694,1,2,2,src/file_review.rs
+gpt-6.2-sol,walk_size,plain,1,True,,True,171557,156723,924,172481,15758,,45,8,0,4,0,36510,1,13,10,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,walk_size,before,1,True,,True,220710,200335,1330,222040,21705,,59,15,1,8,1,71709,1,13,10,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,walk_size,after,1,True,,True,168029,141915,974,169003,27088,,41,7,1,3,0,82643,1,15,12,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,callers,plain,1,True,,True,207997,192555,1642,209639,17084,,67,12,0,2,0,40925,2,29,8,src/code_map.rs src/main.rs
+gpt-6.2-sol,callers,before,1,True,,True,240448,212279,1431,241879,29600,,62,10,0,1,0,145076,2,19,8,src/code_map.rs src/main.rs
+gpt-6.2-sol,callers,after,1,True,,True,235079,213977,1721,236800,22823,,68,11,0,2,0,78627,3,23,5,src/code_map.rs src/main.rs
+gpt-6.2-sol,walk_rules,plain,1,True,,False,261012,232477,1236,262248,29771,101928,68,15,0,5,0,74744,1,21,0,src/project_search.rs
+gpt-6.2-sol,walk_rules,before,1,True,,True,316215,287248,1841,318056,30808,145019,90,14,3,5,0,69894,2,55,12,src/project_search.rs
+gpt-6.2-sol,walk_rules,after,1,True,,True,393900,362892,1782,395682,32790,218718,91,16,3,4,0,89901,2,34,12,src/project_search.rs
+gpt-6.2-sol,walk_rules,resume,1,True,,True,310146,290795,1914,312060,21265,147587,85,16,0,3,0,44086,2,50,1,src/project_search.rs
+sonnet,edit_bug,plain,1,True,,True,51847,44549,1282,53129,8580,,16,5,0,0,0,8363,1,2,1,src/file_review.rs
+sonnet,edit_bug,before,1,True,,True,37539,26927,795,38334,11407,,13,3,1,0,0,5244,1,2,1,src/file_review.rs
+sonnet,edit_bug,after,1,True,,True,38162,27249,935,39097,11848,,14,3,1,0,0,5643,1,2,1,src/file_review.rs
+sonnet,walk_size,plain,1,True,,True,38334,29241,2208,40542,11301,,18,7,0,0,0,9882,4,12,9,src/project_search.rs src/source_tools.rs
+sonnet,walk_size,before,1,True,,True,42880,28676,2412,45292,16616,,19,7,0,0,0,10032,4,13,10,src/project_search.rs src/source_tools.rs
+sonnet,walk_size,after,1,True,,True,42376,32910,2325,44701,11791,,18,7,0,0,0,9674,4,18,14,src/project_search.rs src/source_tools.rs
+sonnet,callers,plain,1,True,,True,118804,97601,4323,123127,25526,,32,18,0,0,0,37862,7,37,5,src/code_map.rs src/main.rs
+sonnet,callers,before,1,True,,True,99222,84984,3332,102554,17570,,29,14,1,0,0,19965,5,25,4,src/code_map.rs
+sonnet,callers,after,1,True,,True,63565,50152,2794,66359,16207,,22,11,1,0,0,19206,5,29,4,src/code_map.rs
+sonnet,walk_rules,plain,1,True,,False,182296,153698,4614,186910,33212,137053,39,20,0,1,0,51970,4,28,0,docs/architecture.md src/project_search.rs
+sonnet,walk_rules,before,1,True,,True,89825,77650,2533,92358,14708,53423,27,10,3,0,0,12726,4,16,0,src/project_search.rs
+sonnet,walk_rules,after,1,True,,True,89991,77609,2524,92515,14906,52744,27,10,2,0,0,13190,4,14,0,src/project_search.rs
+sonnet,walk_rules,resume,1,True,,True,87035,76272,3394,90429,14157,53653,34,11,0,0,0,10450,6,16,4,src/project_search.rs

@@ -11,6 +11,63 @@ Measure the differences a user notices with a release build of the native Rust a
 
 Record the test machine, versions, method, number of repeats, and the median and a measure of spread when the sample allows it. Compare before and after when a change touches a critical path. If a result gets worse, find the cause of the cost and record why the trade-off was accepted.
 
+## Agent trials with names where no compiler checks, 25 December 2026
+
+One round of `tests/agent_regression.py` compared the 0.13.3 release with 2fb96ee, which adds to
+`explain` and `impact` the places that name a definition where no compiler checks. GPT-6.2-Sol ran
+in Codex CLI 0.177.4 and Claude Sonnet 5.5 in Claude Code 2.1.334, on the snapshot and hidden checks
+of the [0.13.3 baseline](#live-coding-baseline-before-the-guidance-change-24-december-2026), with
+debug feedback disabled. Claude Code now reads the snapshot's CLAUDE.md, so compare its rows only
+within this run. The [per-trial CSV](benchmarks/agent-unchecked-names.csv) holds all 26 trials. All
+matched, and none was excluded.
+
+| Agent and task group | Condition | Solved | Total tokens | Excluding cache reads | Calls to map | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Codex single session | Plain | 3/3 | 528,326 | 45,277 | 0 | 157 |
+| | 0.13.3 | 3/3 | 621,504 | 66,283 | 2 | 156 |
+| | 2fb96ee | 3/3 | 642,479 | 66,932 | 3 | 177 |
+| Codex two sessions | Plain, fresh | 0/1 | 262,248 | 29,771 | 0 | 68 |
+| | 0.13.3, fresh | 1/1 | 318,056 | 30,808 | 3 | 90 |
+| | 2fb96ee, fresh | 1/1 | 395,682 | 32,790 | 3 | 91 |
+| | Native resume | 1/1 | 312,060 | 21,265 | 0 | 85 |
+| Claude single session | Plain | 3/3 | 216,798 | 45,407 | 0 | 66 |
+| | 0.13.3 | 3/3 | 186,180 | 45,593 | 2 | 61 |
+| | 2fb96ee | 3/3 | 150,157 | 39,846 | 2 | 54 |
+| Claude two sessions | Plain, fresh | 0/1 | 186,910 | 33,212 | 0 | 39 |
+| | 0.13.3, fresh | 1/1 | 92,358 | 14,708 | 3 | 27 |
+| | 2fb96ee, fresh | 1/1 | 92,515 | 14,906 | 2 | 27 |
+| | Native resume | 1/1 | 90,429 | 14,157 | 0 | 34 |
+
+Both versions solved every task, and the fresh plain second sessions again missed the first
+session's requirements. The new section reached an agent in 1 of 10 map calls: Codex's `explain
+file_review::edit` listed a line of `docs/architecture.md` that writes `file_review::edit`. Its
+excerpt showed an earlier "edit" on that 754-character line, so a line is now shown where it writes
+the name after the type or module. The snapshot has no reflection, shader parameter or data that
+names its code, so these tasks cannot show what the section is for. The token differences follow
+the number of turns. With 2fb96ee, Codex took 12 tool calls instead of 8 on the edit bug and used
+50% more tokens for nearly the same tool output, and its handoff used 24% more. Claude took 11 calls
+instead of 14 on the callers task and used 35% fewer. Over the single sessions 2fb96ee used 3.4%
+more tokens than 0.13.3 with Codex and 19.3% fewer with Claude. One round cannot separate the
+change from this variance.
+
+Checking that fix on SIECode's current tree showed lines left out where other files define the
+name. A test helper there defines `edit` too, so only strings counted, and the lines that write
+`file_review::edit` were dropped. Such a line cannot mean another `edit`, so it now counts in the
+map and in the notice after a removal. `explain file_review::edit` lists the five Rust tests that
+the Python benchmarks keep in strings and the lines of documents that write the name, these notes
+among them. On Waris, `ElevationTerrainRepeats.Draw` keeps its 13 strings and gains a line of a
+review document that writes `ElevationTerrainRepeats.Draw`. The answer adds that a string may mean
+the other definition only when it lists a string.
+
+The round started with c13669a. A check on SIECode's own code then showed the noise described in
+[The same places before an edit](#the-same-places-before-an-edit), and the round was stopped. Its
+four plain and 0.13.3 edit-bug trials were kept. Its two edit-bug trials with c13669a were set
+aside; neither got the new section from the map. The two 0.13.3 walk-size trials then running were
+rerun in fresh folders. Verification first failed Codex's plain callers trial in
+`agent_bridge::tests::only_silence_ends_a_long_request`, which expects output every 500 ms and
+stops after 1.5 s of silence, while other builds ran on the machine. The trial changed only
+`src/code_map.rs` and `src/main.rs`, and its check passed when run alone.
+
 ## Whether agents need the edit check, 25 December 2026
 
 Windows 11 build 26300, Core i5-8250U, .NET SDK 10.0.201. The 0.13.3 release build served the map
@@ -100,9 +157,9 @@ On SIECode's own Rust code the candidate listed names that could not mean the de
 `"query"`, the names of tools and JSON fields. Among the 9 places for `explain project_search::walk`
 were Python's `os.walk` and two Rust strings in SIECode's tests. Rust has no reflection, so a Rust
 string no longer counts for a Rust function or macro. Code in another language counts only for a
-distinctive name, or where the line writes the name after the definition's type or module. Now
-`edit` and `query` get no such section. `walk` gets 13 places: five Rust tests kept in Python
-strings, a benchmark task that names it, and seven lines of comments and documents that write
+distinctive name, or where the line writes the name after the definition's type or module. Then
+the strings for `edit` and `query` were gone, and `walk` got five Rust tests kept in Python
+strings, a benchmark task that names it, and the comments and documents that write
 `project_search::walk`. The map also shows at most three places from one file. On Waris,
 `TileGraphic` is a key on 49 lines of `Data/Tiles.json`. Its answer showed eight of them, and now
 shows three and says that 46 more are in that file.

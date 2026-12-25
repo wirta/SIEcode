@@ -1917,9 +1917,9 @@ impl<'a> Map<'a> {
                  name, or in ways that only a compiler sees."
             );
         }
-        let (outside, shared) = self.outside_code(parts);
+        let (outside, ambiguous) = self.outside_code(parts);
         if !outside.is_empty() {
-            let _ = writeln!(text, "\n{} ({}):", outside_title(shared), outside.len());
+            let _ = writeln!(text, "\n{OUTSIDE} ({}):", outside.len());
             let (shown, hidden) = outside_rows(&outside);
             for (_, row) in shown {
                 let _ = writeln!(text, "  {row}");
@@ -1927,12 +1927,16 @@ impl<'a> Map<'a> {
             if !hidden.is_empty() {
                 let _ = writeln!(text, "  … and {}", hidden_places(&hidden));
             }
+            if ambiguous {
+                let _ = writeln!(text, "  {}", shared_note(&parts[0].name));
+            }
         }
         Ok(text)
     }
 
     /// What names a definition where no compiler checks, as the edit check reports it after
-    /// an edit that removes the definition. Each place is its `path:line` and its row. A
+    /// an edit that removes the definition. Each place is its `path:line` and its row, and
+    /// the flag says that a string among them may mean another definition of the name. A
     /// hook is named by its strings, which the map already follows.
     fn outside_code(&self, parts: &[Symbol]) -> (Vec<(String, String)>, bool) {
         if parts[0].kind == "hook" {
@@ -2020,7 +2024,7 @@ impl<'a> Map<'a> {
         }
         report.possible.write(&mut text, "Possibly affected", batch);
         report.tests.write(&mut text, "Tests that reach it", batch);
-        report.outside.write(&mut text, outside_title(false), batch);
+        report.outside.write(&mut text, OUTSIDE, batch);
         report
             .mentions
             .write(&mut text, "Possible uses by name (verify manually)", batch);
@@ -2122,25 +2126,18 @@ impl<'a> Map<'a> {
         for test in tests.keys().take(20) {
             report.tests.add(number, test.clone());
         }
-        let (outside, shared) = self.outside_code(parts);
+        let (outside, ambiguous) = self.outside_code(parts);
         let (shown, hidden) = outside_rows(&outside);
         for (_, row) in &shown {
             report.outside.add(number, (*row).clone());
         }
         if !hidden.is_empty() {
-            report.summary.add(
-                number,
-                format!("Named where no compiler checks: {}", hidden_places(&hidden)),
-            );
+            report
+                .summary
+                .add(number, format!("{OUTSIDE}: {}", hidden_places(&hidden)));
         }
-        if shared && !outside.is_empty() {
-            report.summary.add(
-                number,
-                format!(
-                    "Other files define {} too, so a string may mean theirs.",
-                    symbol.name
-                ),
-            );
+        if ambiguous {
+            report.summary.add(number, shared_note(&symbol.name));
         }
         let listed: HashSet<&str> = shown.iter().map(|(place, _)| place.as_str()).collect();
         if symbol.path.ends_with(".cs") {
@@ -2637,14 +2634,12 @@ fn hidden_places(files: &[&str]) -> String {
     format!("{} more, in {} {within}", files.len(), distinct.len())
 }
 
-/// The title of the places that name a definition where no compiler checks. A string may
-/// mean another definition when other files define the name too.
-fn outside_title(shared: bool) -> &'static str {
-    if shared {
-        "Named in strings, which may mean another definition"
-    } else {
-        "Named where no compiler checks"
-    }
+/// The title of the places that name a definition where no compiler checks.
+const OUTSIDE: &str = "Named where no compiler checks";
+
+/// Where other files define the name too, a string among those places may mean theirs.
+fn shared_note(name: &str) -> String {
+    format!("Other files define {name} too, so a string may mean theirs.")
 }
 
 fn more(text: &mut String, total: usize, shown: usize) {
@@ -3313,7 +3308,10 @@ mod tests {
                 "Game/Menu.cs",
                 "class Menu { void Open(object screen) { Invoke(screen, \"LoadLevel\"); } }\n",
             ),
-            ("docs/levels.md", "Call LoadLevel first.\n"),
+            (
+                "docs/levels.md",
+                "Call LoadLevel first.\n`Level.LoadLevel` reads the file.\n`Editor.LoadLevel` opens it.\n",
+            ),
         ]);
         // A field that a check reads by reflection, and that a document describes.
         let answer = ask(&root, "explain _rippleVertices");
@@ -3354,16 +3352,29 @@ mod tests {
             "{answer}"
         );
         // Where other files define the name too, only strings count, in files that name the
-        // definition's type, and they may still mean the other one.
+        // definition's type, and they may still mean the other one. A line that writes the
+        // type before the name means this one.
         let answer = ask(&root, "explain Level.LoadLevel");
         assert!(
             answer.contains(
-                "Named in strings, which may mean another definition (1):\n  Game/Console.cs:1 in a string:"
+                "Named where no compiler checks (2):\n  Game/Console.cs:1 in a string:"
+            ) && answer.contains(
+                "  docs/levels.md:2 in documentation: `Level.LoadLevel` reads the file.\n  Other files define LoadLevel too, so a string may mean theirs."
             ),
             "{answer}"
         );
         assert!(
-            !answer.contains("Game/Menu.cs") && !answer.contains("docs/levels.md"),
+            !answer.contains("Game/Menu.cs")
+                && !answer.contains("docs/levels.md:1")
+                && !answer.contains("docs/levels.md:3"),
+            "{answer}"
+        );
+        // Without a string among the places, none may mean the other definition.
+        let answer = ask(&root, "explain Editor.LoadLevel");
+        assert!(
+            answer.contains(
+                "Named where no compiler checks (1):\n  docs/levels.md:3 in documentation:"
+            ) && !answer.contains("Other files define"),
             "{answer}"
         );
     }

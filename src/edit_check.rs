@@ -198,10 +198,11 @@ fn may_name(place: &Place, family: &str, name: &str, callable: bool) -> bool {
 /// by name, data, code in another language that names a distinctive name or writes the name
 /// after the definition's type or module, and comments and documents that do. `definitions`
 /// holds the path and scope of each part of the definition, and `callable` says whether it
-/// is a function or a macro. The map links code in the definition's own
-/// language. Each place is its `path:line` and its row as the notice after an edit reads.
-/// The flag says that other files define the name too; then only strings count, in files
-/// that name the definition's type or module, and they may still mean the other definition.
+/// is a function or a macro. The map links code in the definition's own language. Each place
+/// is its `path:line` and its row as the notice after an edit reads. Where other files define
+/// the name too, only strings and lines that write the name after the type or module count,
+/// in files that name the type or module. The flag then says that a string among the places
+/// may still mean the other definition.
 pub fn named_outside_code(
     db: &Connection,
     name: &str,
@@ -232,7 +233,9 @@ pub fn named_outside_code(
         .flat_map(|file| scan(&file.path, &file.body, name, &owners))
         .filter(|place| match place.how {
             How::String => may_name(place, family, name, callable),
-            _ if elsewhere => false,
+            // Where other files define the name, a line that writes it after the type or
+            // module still means this definition.
+            _ if elsewhere && !place.qualified => false,
             How::Code => {
                 code_parser::family(&place.path) != family
                     && may_name(place, family, name, callable)
@@ -241,11 +244,12 @@ pub fn named_outside_code(
         })
         .collect();
     order(&mut places);
+    let ambiguous = elsewhere && places.iter().any(|place| place.how == How::String);
     let places = places
         .iter()
         .map(|place| (format!("{}:{}", place.path, place.line), place.row()))
         .collect();
-    (places, elsewhere)
+    (places, ambiguous)
 }
 
 /// What other places still name what the edit of `path` removed or changed, as a notice for
@@ -346,7 +350,13 @@ pub fn check_change(
             places.extend(
                 scan(&file.path, &file.body, name, &defined.owners)
                     .into_iter()
-                    .filter(|place| !strings_only || place.how == How::String)
+                    .filter(|place| {
+                        // A removed name written after its type or module means this
+                        // definition even where other files define the name.
+                        !strings_only
+                            || place.how == How::String
+                            || (place.qualified && change == Change::Removed)
+                    })
                     .filter(|place| may_name(place, family, name, callable))
                     .filter(|place| {
                         change == Change::Removed || !rewritten(edited, place, &file.body)
@@ -666,9 +676,11 @@ fn scan(path: &str, text: &str, name: &str, owners: &BTreeSet<String>) -> Vec<Pl
     );
     let mut places = Vec::new();
     for (index, line) in text.lines().enumerate() {
-        let qualified = occurrences(line, name).any(|at| after_owner(line, at, owners));
-        let plain = qualified || distinctive(name);
-        let found = occurrences(line, name).find_map(|at| {
+        // Where the line writes the name after its type or module, that shows why it counts.
+        let qualified = occurrences(line, name).find(|&at| after_owner(line, at, owners));
+        let plain = qualified.is_some() || distinctive(name);
+        let mut tried = qualified.into_iter().chain(occurrences(line, name));
+        let found = tried.find_map(|at| {
             let how = if document {
                 plain.then_some(How::Document)
             } else {
@@ -692,7 +704,7 @@ fn scan(path: &str, text: &str, name: &str, owners: &BTreeSet<String>) -> Vec<Pl
                 path: path.to_owned(),
                 line: index + 1,
                 text: excerpt(line, at, name),
-                qualified,
+                qualified: qualified.is_some(),
             });
         }
     }
@@ -1302,6 +1314,11 @@ mod tests {
                 "docs/search.md",
                 "`search::walk` visits each file.\nThen take a walk.\n",
             ),
+            (
+                "docs/index.md",
+                "A walk through the index: it keeps one row for each file that it has read, and \
+                 the map reads those rows to answer. `search::walk` visits each file.\n",
+            ),
         ]);
         let (before, after) = edit(root.path(), "src/search.rs", "pub fn walk() {}\n", "");
         let notice = check(root.path(), "src/search.rs", &before, &after).unwrap();
@@ -1318,6 +1335,12 @@ mod tests {
         assert!(
             notice.contains("docs/search.md:1 in documentation:")
                 && !notice.contains("docs/search.md:2"),
+            "{notice}"
+        );
+        // A long line is shown where it writes the module.
+        assert!(
+            notice.contains("docs/index.md:1 in documentation: …")
+                && notice.contains("`search::walk` visits each file."),
             "{notice}"
         );
     }
@@ -1367,6 +1390,37 @@ mod tests {
             "{notice}"
         );
         assert!(!notice.contains("Checks/Other.cs"), "{notice}");
+    }
+
+    #[test]
+    fn a_line_that_writes_the_type_counts_where_other_files_define_the_name() {
+        let draw = "class Root\n{\n    void Draw(int frame) {}\n}\n";
+        let root = indexed(&[
+            ("Game/Root.cs", draw),
+            (
+                "Game/Terrain.cs",
+                "class Terrain\n{\n    void Draw(int frame) {}\n}\n",
+            ),
+            (
+                "docs/drawing.md",
+                "`Root.Draw` paints the frame.\n`Terrain.Draw` paints the ground.\nDraw once.\n",
+            ),
+        ]);
+        let method = "    void Draw(int frame) {}\n";
+        let (before, after) = edit(root.path(), "Game/Root.cs", method, "");
+        let notice = check(root.path(), "Game/Root.cs", &before, &after).unwrap();
+        assert!(
+            notice.contains("Draw is no longer defined in Game/Root.cs (other files define it too):\n  docs/drawing.md:1 in documentation:"),
+            "{notice}"
+        );
+        assert!(
+            !notice.contains("docs/drawing.md:2") && !notice.contains("docs/drawing.md:3"),
+            "{notice}"
+        );
+        // A changed parameter list is the compiler's to check, so a document does not count.
+        fs::write(root.path().join("Game/Root.cs"), draw).unwrap();
+        let (before, after) = edit(root.path(), "Game/Root.cs", "int frame", "");
+        assert_eq!(check(root.path(), "Game/Root.cs", &before, &after), None);
     }
 
     #[test]
