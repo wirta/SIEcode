@@ -95,6 +95,18 @@ of `Cargo.lock` such as `"wasm-bindgen-shared"`. Lock files are no longer read, 
 data a name that a hyphen joins to more of a word is not a binding. A long line is now shown around
 the name: in 10 lines of Waris's checks a reflection string starts after 150 characters.
 
+On SIECode's own Rust code the candidate listed names that could not mean the definition.
+`explain file_review::edit` listed 9 strings `"edit"` and `impact code_map::query` 10 strings
+`"query"`, the names of tools and JSON fields. Among the 9 places for `explain project_search::walk`
+were Python's `os.walk` and two Rust strings in SIECode's tests. Rust has no reflection, so a Rust
+string no longer counts for a Rust function or macro. Code in another language counts only for a
+distinctive name, or where the line writes the name after the definition's type or module. Now
+`edit` and `query` get no such section. `walk` gets 13 places: five Rust tests kept in Python
+strings, a benchmark task that names it, and seven lines of comments and documents that write
+`project_search::walk`. The map also shows at most three places from one file. On Waris,
+`TileGraphic` is a key on 49 lines of `Data/Tiles.json`. Its answer showed eight of them, and now
+shows three and says that 46 more are in that file.
+
 In a self-test the hidden check once waited 300 s for a hung `dotnet build` and counted the result
 as broken. A hung build is now tried once more, and a trial whose build hangs twice stays unscored
 until the same command checks it again.

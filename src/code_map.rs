@@ -1920,10 +1920,13 @@ impl<'a> Map<'a> {
         let (outside, shared) = self.outside_code(parts);
         if !outside.is_empty() {
             let _ = writeln!(text, "\n{} ({}):", outside_title(shared), outside.len());
-            for (_, row) in outside.iter().take(MAX_OUTSIDE) {
+            let (shown, hidden) = outside_rows(&outside);
+            for (_, row) in shown {
                 let _ = writeln!(text, "  {row}");
             }
-            more(&mut text, outside.len(), MAX_OUTSIDE);
+            if !hidden.is_empty() {
+                let _ = writeln!(text, "  … and {}", hidden_places(&hidden));
+            }
         }
         Ok(text)
     }
@@ -1939,7 +1942,12 @@ impl<'a> Map<'a> {
             .iter()
             .map(|part| (part.path.as_str(), part.scope.as_str()))
             .collect();
-        crate::edit_check::named_outside_code(self.db, &parts[0].name, &definitions)
+        crate::edit_check::named_outside_code(
+            self.db,
+            &parts[0].name,
+            parts[0].is_function(),
+            &definitions,
+        )
     }
 
     fn is_test(&self, user: &User) -> bool {
@@ -2115,16 +2123,14 @@ impl<'a> Map<'a> {
             report.tests.add(number, test.clone());
         }
         let (outside, shared) = self.outside_code(parts);
-        for (_, row) in outside.iter().take(MAX_OUTSIDE) {
-            report.outside.add(number, row.clone());
+        let (shown, hidden) = outside_rows(&outside);
+        for (_, row) in &shown {
+            report.outside.add(number, (*row).clone());
         }
-        if outside.len() > MAX_OUTSIDE {
+        if !hidden.is_empty() {
             report.summary.add(
                 number,
-                format!(
-                    "{} more places named where no compiler checks",
-                    outside.len() - MAX_OUTSIDE
-                ),
+                format!("Named where no compiler checks: {}", hidden_places(&hidden)),
             );
         }
         if shared && !outside.is_empty() {
@@ -2136,11 +2142,7 @@ impl<'a> Map<'a> {
                 ),
             );
         }
-        let listed: HashSet<&str> = outside
-            .iter()
-            .take(MAX_OUTSIDE)
-            .map(|(place, _)| place.as_str())
-            .collect();
+        let listed: HashSet<&str> = shown.iter().map(|(place, _)| place.as_str()).collect();
         if symbol.path.ends_with(".cs") {
             // Reflection can reach private code without a static call. Keep
             // literal and nameof evidence out of the definite call graph.
@@ -2605,6 +2607,35 @@ fn list<'u>(text: &mut String, title: &str, users: impl Iterator<Item = &'u User
 
 /// Places shown for one definition that name it where no compiler checks.
 const MAX_OUTSIDE: usize = 8;
+/// Of those, the places shown from one file.
+const MAX_OUTSIDE_IN_FILE: usize = 3;
+
+/// The places to show, in their order: at most three from one file, so that a key repeated
+/// through a data file leaves room for other files. Then the places left out.
+fn outside_rows(outside: &[(String, String)]) -> (Vec<&(String, String)>, Vec<&str>) {
+    let mut from_file: HashMap<&str, usize> = HashMap::new();
+    let (mut shown, mut hidden) = (Vec::new(), Vec::new());
+    for entry in outside {
+        // Each place is `path:line`.
+        let place = entry.0.as_str();
+        let file = place.rsplit_once(':').map_or(place, |(file, _)| file);
+        let count = from_file.entry(file).or_default();
+        if shown.len() < MAX_OUTSIDE && *count < MAX_OUTSIDE_IN_FILE {
+            *count += 1;
+            shown.push(entry);
+        } else {
+            hidden.push(file);
+        }
+    }
+    (shown, hidden)
+}
+
+/// How many places were left out and the files they are in, such as `2 more, in 1 file`.
+fn hidden_places(files: &[&str]) -> String {
+    let distinct: HashSet<&&str> = files.iter().collect();
+    let within = if distinct.len() == 1 { "file" } else { "files" };
+    format!("{} more, in {} {within}", files.len(), distinct.len())
+}
 
 /// The title of the places that name a definition where no compiler checks. A string may
 /// mean another definition when other files define the name too.
@@ -3174,6 +3205,60 @@ mod tests {
         );
         assert!(
             answer.contains("Verify whether these are tests") && !answer.contains("test files: 0"),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn a_key_repeated_through_a_data_file_leaves_room_for_other_files() {
+        let tiles: String = (0..5).map(|_| "  {\"TileGraphic\": \"\"},\n").collect();
+        let root = project(&[
+            (
+                "World/Store.cs",
+                "class Store\n{\n    public string TileGraphic { get; set; }\n}\n",
+            ),
+            ("Data/Tiles.json", &format!("[\n{tiles}]\n")),
+            ("docs/tiles.md", "`TileGraphic` names the picture.\n"),
+        ]);
+        let answer = ask(&root, "explain Store.TileGraphic");
+        assert!(
+            answer.contains("Named where no compiler checks (6):"),
+            "{answer}"
+        );
+        assert_eq!(answer.matches("Data/Tiles.json:").count(), 3, "{answer}");
+        assert!(
+            answer.contains("docs/tiles.md:1 in documentation:")
+                && answer.contains("  … and 2 more, in 1 file"),
+            "{answer}"
+        );
+        let answer = ask(&root, "impact Store.TileGraphic");
+        assert!(
+            answer.contains("Named where no compiler checks: 2 more, in 1 file"),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn explain_leaves_out_what_cannot_call_a_rust_function() {
+        let root = project(&[
+            ("src/search.rs", "pub fn walk() {}\n"),
+            (
+                "src/main.rs",
+                "mod search;\nfn main() { search::walk(); }\n",
+            ),
+            (
+                "src/tools.rs",
+                "pub fn run(name: &str) { match name { \"walk\" => {} _ => {} } }\n",
+            ),
+            (
+                "tests/bench.py",
+                "for root, dirs, files in os.walk(path):\n    pass\n",
+            ),
+            ("ui/app.js", "invoke(\"walk\");\n"),
+        ]);
+        let answer = ask(&root, "explain search::walk");
+        assert!(
+            answer.contains("Named where no compiler checks (1):\n  ui/app.js:1 in a string:"),
             "{answer}"
         );
     }

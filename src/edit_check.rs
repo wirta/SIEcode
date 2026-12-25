@@ -112,6 +112,9 @@ struct Place {
     path: String,
     line: usize,
     text: String,
+    /// Whether the line writes the name after its type or module, as in
+    /// `project_search::walk`, which names the definition as plainly as a distinctive name.
+    qualified: bool,
 }
 
 impl Place {
@@ -172,16 +175,37 @@ fn names_owner(text: &str, owners: &BTreeSet<String>) -> bool {
             .any(|owner| occurrences(text, owner).next().is_some())
 }
 
+/// Whether a string in the definition's own language may call a function by its name. Rust
+/// has no reflection, so a Rust string that names a Rust function or macro is a tool's or a
+/// key's name.
+fn calls_by_name(family: &str, callable: bool) -> bool {
+    !(callable && family == "crate")
+}
+
+/// Whether a place in another file may name a definition of `family` called `name`, as far
+/// as its language tells. Code in another language that names a common word means its own,
+/// unless it writes the word after the definition's type or module.
+fn may_name(place: &Place, family: &str, name: &str, callable: bool) -> bool {
+    let same = code_parser::family(&place.path) == family;
+    match place.how {
+        How::String => place.qualified || !same || calls_by_name(family, callable),
+        How::Code => place.qualified || same || distinctive(name),
+        _ => true,
+    }
+}
+
 /// Where other files name `name` in ways that no compiler checks: strings that may bind it
-/// by name, data, code in another language, and comments and documents that name a
-/// distinctive name. `definitions` holds the path and scope of each part of the definition.
-/// The map links code in the definition's own language. Each place is its `path:line` and
-/// its row as the notice after an edit reads. The flag says that other files define the name
-/// too; then only strings count, in files that name the definition's type or module, and
-/// they may still mean the other definition.
+/// by name, data, code in another language that names a distinctive name or writes the name
+/// after the definition's type or module, and comments and documents that do. `definitions`
+/// holds the path and scope of each part of the definition, and `callable` says whether it
+/// is a function or a macro. The map links code in the definition's own
+/// language. Each place is its `path:line` and its row as the notice after an edit reads.
+/// The flag says that other files define the name too; then only strings count, in files
+/// that name the definition's type or module, and they may still mean the other definition.
 pub fn named_outside_code(
     db: &Connection,
     name: &str,
+    callable: bool,
     definitions: &[(&str, &str)],
 ) -> (Vec<(String, String)>, bool) {
     // As after an edit, shorter names are too common to look for.
@@ -205,11 +229,14 @@ pub fn named_outside_code(
                 && !file.outline
                 && (!elsewhere || names_owner(&file.body, &owners))
         })
-        .flat_map(|file| scan(&file.path, &file.body, name))
+        .flat_map(|file| scan(&file.path, &file.body, name, &owners))
         .filter(|place| match place.how {
-            How::String => true,
+            How::String => may_name(place, family, name, callable),
             _ if elsewhere => false,
-            How::Code => code_parser::family(&place.path) != family,
+            How::Code => {
+                code_parser::family(&place.path) != family
+                    && may_name(place, family, name, callable)
+            }
             _ => true,
         })
         .collect();
@@ -286,7 +313,7 @@ pub fn check_change(
             }
             _ => continue,
         };
-        asked.push((name.as_str(), change, &defined.owners));
+        asked.push((name.as_str(), change, defined));
     }
     if asked.is_empty() || asked.len() > MAX_CHECKED {
         return None;
@@ -296,8 +323,10 @@ pub fn check_change(
         .is_file()
         .then(|| project_search::sync(project, &AtomicBool::new(false)).ok())
         .flatten();
+    let family = code_parser::family(path);
     let mut found = Vec::new();
-    for (name, change, owners) in asked {
+    for (name, change, defined) in asked {
+        let callable = defined.callable;
         let files = index.as_ref().map_or_else(Vec::new, |index| {
             project_search::best_files(&index.db, name, MAX_FILES).unwrap_or_default()
         });
@@ -307,15 +336,18 @@ pub fn check_change(
         let strings_only = elsewhere || change == Change::Parameters;
         let mut places = Vec::new();
         if !strings_only {
-            places.extend(scan(path, after, name));
+            places.extend(scan(path, after, name, &defined.owners));
         }
         for file in files.iter().filter(|file| {
-            file.path != path && !file.outline && (!elsewhere || names_owner(&file.body, owners))
+            file.path != path
+                && !file.outline
+                && (!elsewhere || names_owner(&file.body, &defined.owners))
         }) {
             places.extend(
-                scan(&file.path, &file.body, name)
+                scan(&file.path, &file.body, name, &defined.owners)
                     .into_iter()
                     .filter(|place| !strings_only || place.how == How::String)
+                    .filter(|place| may_name(place, family, name, callable))
                     .filter(|place| {
                         change == Change::Removed || !rewritten(edited, place, &file.body)
                     }),
@@ -396,6 +428,8 @@ struct Defined {
     headers: Vec<(usize, usize)>,
     /// The types or modules that hold the definitions, such as `Renderer` for its field.
     owners: BTreeSet<String>,
+    /// Whether one of the definitions is a function or a macro.
+    callable: bool,
 }
 
 /// The names a file defines, with each function's parameter lists.
@@ -406,13 +440,14 @@ fn definitions(path: &str, text: &str) -> BTreeMap<String, Defined> {
             if definition.test || definition.kind == "impl" || definition.name.chars().count() < 3 {
                 continue;
             }
-            let callable = matches!(definition.kind, "fn" | "method");
+            let function = matches!(definition.kind, "fn" | "method");
             let entry = found
                 .entry(definition.name.clone())
                 .or_insert_with(|| Defined {
-                    lists: callable.then(BTreeSet::new),
+                    lists: function.then(BTreeSet::new),
                     ..Defined::default()
                 });
+            entry.callable |= function || definition.kind == "macro";
             let owner = owner(&definition.scope);
             if !owner.is_empty() {
                 entry.owners.insert(owner.to_owned());
@@ -583,8 +618,27 @@ fn hyphenated(line: &str, at: usize, name: &str) -> bool {
     !name.contains('-') && (line[..at].ends_with('-') || line[at + name.len()..].starts_with('-'))
 }
 
-/// The lines of a file that name `name`, one place per line.
-fn scan(path: &str, text: &str, name: &str) -> Vec<Place> {
+/// Whether the name at byte `at` of a line follows one of `owners` and `::` or `.`, as in
+/// `crate::project_search::walk`.
+fn after_owner(line: &str, at: usize, owners: &BTreeSet<String>) -> bool {
+    let before = &line[..at];
+    let Some(before) = before
+        .strip_suffix("::")
+        .or_else(|| before.strip_suffix('.'))
+    else {
+        return false;
+    };
+    owners.iter().any(|owner| {
+        before
+            .strip_suffix(owner.as_str())
+            .is_some_and(|rest| !rest.chars().next_back().is_some_and(word_char))
+    })
+}
+
+/// The lines of a file that name `name`, one place per line. `owners` are the types or
+/// modules of the definition: a comment or document that writes the name after one counts
+/// as if the name were distinctive.
+fn scan(path: &str, text: &str, name: &str, owners: &BTreeSet<String>) -> Vec<Place> {
     if !text.contains(name) || lock_file(path) {
         return Vec::new();
     }
@@ -612,9 +666,11 @@ fn scan(path: &str, text: &str, name: &str) -> Vec<Place> {
     );
     let mut places = Vec::new();
     for (index, line) in text.lines().enumerate() {
+        let qualified = occurrences(line, name).any(|at| after_owner(line, at, owners));
+        let plain = qualified || distinctive(name);
         let found = occurrences(line, name).find_map(|at| {
             let how = if document {
-                distinctive(name).then_some(How::Document)
+                plain.then_some(How::Document)
             } else {
                 match position(&extension, line, at) {
                     // Prose in a string, such as a label, is not a binding.
@@ -622,7 +678,7 @@ fn scan(path: &str, text: &str, name: &str) -> Vec<Place> {
                     Position::String(_) if hyphenated(line, at, name) => None,
                     Position::String(_) if data => Some(How::Data),
                     Position::String(_) => Some(How::String),
-                    Position::Comment => distinctive(name).then_some(How::Comment),
+                    Position::Comment => plain.then_some(How::Comment),
                     Position::Code if data && hyphenated(line, at, name) => None,
                     Position::Code if data => Some(How::Data),
                     Position::Code => Some(How::Code),
@@ -636,6 +692,7 @@ fn scan(path: &str, text: &str, name: &str) -> Vec<Place> {
                 path: path.to_owned(),
                 line: index + 1,
                 text: excerpt(line, at, name),
+                qualified,
             });
         }
     }
@@ -1065,9 +1122,10 @@ mod tests {
         );
         // A signature leaves out the comma that ends a list split over lines, so a parameter
         // added on the line of the closing parenthesis still reaches the header.
+        // A script that calls the function by name hears of it; Rust itself cannot.
         let rust = "pub fn check_all(\n    project: &str,\n    path: &str,\n) {\n}\n";
-        let registry = "fn register() {\n    table.insert(\"check_all\", check_all);\n}\n";
-        let root = indexed(&[("src/lib.rs", rust), ("src/registry.rs", registry)]);
+        let registry = "def register(table):\n    table.call(\"check_all\", PROJECT, PATH)\n";
+        let root = indexed(&[("src/lib.rs", rust), ("tools/registry.py", registry)]);
         let added = rust.replace(") {", "    strict: bool,\n) {");
         let notice = check(root.path(), "src/lib.rs", rust, &added).unwrap();
         assert!(
@@ -1075,7 +1133,7 @@ mod tests {
             "{notice}"
         );
         assert!(
-            notice.contains("src/registry.rs:2 in a string:"),
+            notice.contains("tools/registry.py:2 in a string:"),
             "{notice}"
         );
         let body = rust.replace("{\n}", "{\n    let _ = path;\n}");
@@ -1205,18 +1263,78 @@ mod tests {
                 "fn main() { link(\"--shared\"); link(\"wasm-bindgen-shared\"); }\n",
             ),
             ("deps.json", "{\"foreign-types-shared\": \"1.0\"}\n"),
-            (
-                "src/table.rs",
-                "pub const CALLS: &[&str] = &[\"shared\"];\n",
-            ),
+            ("scripts/calls.py", "CALLS = [\"shared\"]\n"),
         ]);
         let (before, after) = edit(root.path(), "src/store.rs", "pub fn shared() {}\n", "");
         let notice = check(root.path(), "src/store.rs", &before, &after).unwrap();
-        assert!(notice.contains("src/table.rs:1 in a string:"), "{notice}");
+        assert!(
+            notice.contains("scripts/calls.py:1 in a string:"),
+            "{notice}"
+        );
         // A lock file names packages, and a hyphen joins words that no identifier holds.
         for other in ["Cargo.lock", "build.rs", "deps.json"] {
             assert!(!notice.contains(other), "{notice}");
         }
+    }
+
+    #[test]
+    fn a_rust_string_or_a_common_word_in_another_language_does_not_call_a_rust_function() {
+        let root = indexed(&[
+            ("src/search.rs", "pub fn walk() {}\npub fn keep() {}\n"),
+            (
+                "src/main.rs",
+                "mod search;\nfn main() { search::walk(); }\n",
+            ),
+            (
+                "src/tools.rs",
+                "pub fn run(name: &str) { match name { \"walk\" => {} _ => {} } }\n",
+            ),
+            (
+                "tests/bench.py",
+                "for root, dirs, files in os.walk(path):\n    pass\n",
+            ),
+            ("ui/app.js", "invoke(\"walk\");\n"),
+            (
+                "tests/checks.py",
+                "CHECK = r'''\nfn walks() { crate::search::walk(); }\n'''\n",
+            ),
+            (
+                "docs/search.md",
+                "`search::walk` visits each file.\nThen take a walk.\n",
+            ),
+        ]);
+        let (before, after) = edit(root.path(), "src/search.rs", "pub fn walk() {}\n", "");
+        let notice = check(root.path(), "src/search.rs", &before, &after).unwrap();
+        // Code in the same language still counts, and so does a call by name from another.
+        assert!(notice.contains("src/main.rs:2 code:"), "{notice}");
+        assert!(notice.contains("ui/app.js:1 in a string:"), "{notice}");
+        // The Rust string names a tool, and Python's os.walk is its own.
+        assert!(
+            !notice.contains("src/tools.rs") && !notice.contains("tests/bench.py"),
+            "{notice}"
+        );
+        // Written after its module, the common word names this function.
+        assert!(notice.contains("tests/checks.py:2 code:"), "{notice}");
+        assert!(
+            notice.contains("docs/search.md:1 in documentation:")
+                && !notice.contains("docs/search.md:2"),
+            "{notice}"
+        );
+    }
+
+    #[test]
+    fn a_rust_string_does_not_call_a_rust_macro() {
+        let rule = "macro_rules! ensure { () => {} }\n";
+        let root = indexed(&[
+            ("src/check.rs", rule),
+            (
+                "src/tools.rs",
+                "pub fn run(name: &str) { match name { \"ensure\" => {} _ => {} } }\n",
+            ),
+        ]);
+        let (before, after) = edit(root.path(), "src/check.rs", rule, "");
+        let notice = check(root.path(), "src/check.rs", &before, &after);
+        assert!(notice.is_none(), "{notice:?}");
     }
 
     #[test]
@@ -1257,7 +1375,8 @@ mod tests {
             "    Check({}, Field<int>(game, \"_terrainColorStamps\"));",
             "\"_terrainBaseKnown\", ".repeat(8)
         );
-        let places = scan("Checks.cs", &line, "_terrainColorStamps");
+        let none = BTreeSet::new();
+        let places = scan("Checks.cs", &line, "_terrainColorStamps", &none);
         let text = &places[0].text;
         assert!(
             text.starts_with('…') && text.contains("\"_terrainColorStamps\"));"),
@@ -1266,7 +1385,7 @@ mod tests {
         assert!(text.chars().count() <= EXCERPT + 2, "{text}");
         // A short line is shown whole.
         assert_eq!(
-            scan("Checks.cs", "  Call(game, \"Draw\");", "Draw")[0].text,
+            scan("Checks.cs", "  Call(game, \"Draw\");", "Draw", &none)[0].text,
             "Call(game, \"Draw\");"
         );
     }
