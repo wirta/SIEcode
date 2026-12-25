@@ -11,6 +11,7 @@ mod code_parser;
 mod data_outline;
 #[cfg(windows)]
 mod desktop;
+mod edit_check;
 mod file_review;
 mod friction;
 mod journal;
@@ -51,6 +52,7 @@ Usage:
   siecode history [--project DIR] [-- SEARCH]
   siecode map [--project DIR] [-- QUESTION]
   siecode mcp [--project DIR]
+  siecode hook
   siecode model
   siecode source-search [--project DIR] -- QUERY
   siecode reindex [--project DIR]
@@ -65,6 +67,8 @@ A map question is one quoted argument: 'overview', 'overview FOLDER', 'explain N
 'impact NAME', 'path FROM TO', 'find WORDS', 'history [WORDS]' or 'message NUMBER'.
 History covers this project's Claude Code sessions and the local agent's archive.
 mcp offers the map to Claude Code, Codex and other MCP clients on standard input and output.
+hook is Claude Code's PostToolUse hook: after an edit it tells the agent which places still
+name a definition the edit removed. SIECode sets it up for the Claude Code it starts.
 Install and authenticate Codex or Claude Code separately.
 The local command uses the local model configured in Codex.
 The ask command runs the local agent with llama-server on loopback, and starts the model from
@@ -143,6 +147,24 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         Some("preview") => Action::Preview,
         Some("approve") => Action::Decide(file_review::Decision::Approve),
         Some("revert") => Action::Decide(file_review::Decision::Revert),
+        Some("hook") => {
+            // Claude Code waits for the answer after each edit, so a failure, even a panic,
+            // stays silent.
+            let mut event = String::new();
+            let started = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|dir| !dir.is_empty());
+            if args.next().is_none()
+                && std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut event).is_ok()
+            {
+                std::panic::set_hook(Box::new(|_| {}));
+                let started = started.as_deref().map(Path::new);
+                if let Ok(Some(answer)) =
+                    std::panic::catch_unwind(|| edit_check::hook(&event, started))
+                {
+                    println!("{answer}");
+                }
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         #[cfg(windows)]
         Some("model") => {
             if args.next().is_some() {

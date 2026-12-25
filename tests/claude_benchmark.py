@@ -87,11 +87,10 @@ def run(out, model, condition, key):
     if condition == "plain":
         command += ['--mcp-config={"mcpServers":{}}', "--allowedTools=Read,Glob,Grep"]
     else:
-        servers = {"mcpServers": {"siecode": {"type": "stdio", "command": str(SIECODE),
-                                              "args": ["mcp", "--project", str(PROJECT)]}}}
+        servers = codex_agent.claude_servers(SIECODE, PROJECT, condition == "map")
         command += [f"--mcp-config={json.dumps(servers)}", "--allowedTools=Read,Glob,Grep,mcp__siecode__map"]
         if condition == "map":
-            command.append(f"--append-system-prompt={codex_agent.instructions()}")
+            command.append(f"--append-system-prompt={codex_agent.instructions(SIECODE, PROJECT)}")
     command.append(QUESTIONS[key][0] + SUFFIX)
     start = time.time()
     result = subprocess.run(command, cwd=PROJECT, capture_output=True, text=True, encoding="utf8",

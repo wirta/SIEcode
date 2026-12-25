@@ -2,6 +2,7 @@
 Run with --before path/to/old.exe --after path/to/new.exe to compare warm requests.
 """
 import argparse
+import re
 from contextlib import closing
 from pathlib import Path
 import shutil
@@ -22,7 +23,34 @@ CASES = [
     ("combat attack target selection body part strength menu", ["COMBAT.md"]),
     ("equipment slot cape back worn item rendering body part slot list",
      ["OrderedEquipmentSlots", "OrderedStatusEquipmentSlots", "DescribeEquipmentSlots"]),
+    ("snow accumulation tiles snowy melt weather", ["AdvanceSeasonCoverage"]),
 ]
+# Smoke checks for one rule: a function whose code uses several of the words ranks even
+# when its name has none of them. Unrelated labels repeat the words in data. These were
+# written for the rule, so they show that it works, not that it finds the right code in a
+# real project; tests/find_history_benchmark.py replays real queries for that.
+DISCOVERY = [
+    ("inventory.py", "warehouse stock reserve shipping", "allocate",
+     "def allocate(warehouse, shipping):\n    stock = warehouse.available\n    return shipping.reserve(stock)\n"),
+    ("stream.rs", "network packet retry delay", "tick",
+     "fn tick(network: &mut Network) {\n    let packet = network.next();\n    let delay = packet.timeout();\n    network.retry(packet, delay);\n}\n"),
+]
+
+
+def implementing(row, name):
+    # Neither a file match nor a caller mentioning the symbol is a definition.
+    label = row.split("  ", 1)[0].split()
+    return (len(label) == 2 and label[0] in ("fn", "method")
+            and label[1].split("::")[-1] == name and re.search(r":\d+", row))
+
+
+def discovery(exe, base, label, repeats):
+    for path, query, name, source in DISCOVERY:
+        project = base / (label + "-" + path)
+        project.mkdir()
+        (project / path).write_text(source, encoding="utf8")
+        (project / "labels.json").write_text('["' + query + '"]', encoding="utf8")
+        replay(exe, project, [(query, [name])], repeats, label + "-" + path, None, strict=True)
 SHOP = [
     ("invoice overdue payment schedule", ["schedule_overdue_payment"]),
     ("refund_receipt", ["refund_receipt"]),
@@ -63,7 +91,7 @@ def shop(root):
         f"def invoice_number_{i}():\n    return {i}\n" for i in range(60)), encoding="utf-8")
 
 
-def replay(exe, root, cases, repeats, name, output, impact=False):
+def replay(exe, root, cases, repeats, name, output, impact=False, strict=False):
     with client(exe, root) as call:
         if cases is SHOP:
             for i in range(8):
@@ -89,11 +117,14 @@ def replay(exe, root, cases, repeats, name, output, impact=False):
                 label = row.split("  ", 1)[0]
                 if ":" not in label or "::" in label:
                     label = row.split("  //", 1)[0]
-                hits = {key for key in keys if key.lower() in label.lower()}
+                if strict:
+                    hits = {key for key in keys if implementing(row, key)}
+                else:
+                    hits = {key for key in keys if key.lower() in label.lower()}
                 if hits:
                     seen.update(hits)
                     matches.append(rank)
-            if cases is SHOP and name.startswith("after"):
+            if (cases is SHOP or strict) and name.startswith("after"):
                 assert matches and matches[0] <= 3, answer
             if output:
                 (output / f"{name}-{index}.txt").write_text(answer, encoding="utf8")
@@ -144,3 +175,4 @@ if __name__ == "__main__":
             sample.mkdir()
             shop(sample)
             replay(binary.resolve(), sample, SHOP, opts.repeats, sample.name, opts.output)
+            discovery(binary.resolve(), base, label, opts.repeats)

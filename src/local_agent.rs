@@ -831,6 +831,18 @@ fn arguments(call: &Value) -> Result<Map<String, Value>, String> {
     Ok(arguments)
 }
 
+/// An edit's result with what still names a definition the edit removed, if anything does.
+fn left_behind(project: &Path, path: &str, before: Option<String>, mut result: Value) -> Value {
+    if let Some(before) = before
+        && let Ok(after) = file_review::read_lossy(project, path)
+        && let Some(notice) = crate::edit_check::check(project, path, &before, &after)
+        && let Some(fields) = result.as_object_mut()
+    {
+        fields.insert("left_behind".into(), Value::String(notice));
+    }
+    result
+}
+
 fn execute(
     project: &Path,
     journal: &Journal,
@@ -902,9 +914,17 @@ fn execute(
                 .collect::<Option<Vec<_>>>()
                 .filter(|edits| !edits.is_empty())
                 .ok_or("edits must be a nonempty list of old/new strings")?;
-            file_review::edit(project, &path()?, &edits)
+            let path = path()?;
+            let before = file_review::read_lossy(project, &path).ok();
+            let result = file_review::edit(project, &path, &edits)?;
+            Ok(left_behind(project, &path, before, result))
         }
-        "write" => file_review::write(project, &path()?, required("content")),
+        "write" => {
+            let path = path()?;
+            let before = file_review::read_lossy(project, &path).ok();
+            let result = file_review::write(project, &path, required("content"))?;
+            Ok(left_behind(project, &path, before, result))
+        }
         "run" => {
             let (process, command, title, single) = match (text("command"), text("script")) {
                 (Some(command), None) => {

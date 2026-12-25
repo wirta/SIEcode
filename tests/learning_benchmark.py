@@ -142,10 +142,9 @@ def session(folder, model, prompt, with_map, keep, siecode=coding.SIECODE):
                    "--tools", tools, "--strict-mcp-config", "--setting-sources", "",
                    "--permission-mode", "acceptEdits"]
         if with_map:
-            servers = {"mcpServers": {"siecode": {"type": "stdio", "command": str(siecode),
-                                                  "args": ["mcp", "--project", str(folder)]}}}
+            servers = codex_agent.claude_servers(siecode, folder)
             command += [f"--mcp-config={json.dumps(servers)}", f"--allowedTools={tools},mcp__siecode__map",
-                        f"--append-system-prompt={codex_agent.instructions()}"]
+                        f"--append-system-prompt={codex_agent.instructions(siecode, folder)}"]
         else:
             command += ['--mcp-config={"mcpServers":{}}', f"--allowedTools={tools}"]
         start = time.time()

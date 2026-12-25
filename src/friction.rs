@@ -22,21 +22,9 @@ pub(crate) const READ_PROGRAMS: &[&str] = &["cat", "head", "tail", "sed", "get-c
 static SEARCH: LazyLock<Regex> = LazyLock::new(|| {
     let programs = SEARCH_PROGRAMS.join("|");
     Regex::new(&format!(
-        r#"(?i)(?:^|[;&\n'"(])\s*(?:{programs}|git grep)\s"#
+        r#"(?i)(?:^|[;&\n'"(])\s*(?:(?:get-content|gc|cat)\s+[^|;&\n]+\|\s*)?(?:{programs}|git grep)\s"#
     ))
     .expect("search pattern")
-});
-static READ: LazyLock<Regex> = LazyLock::new(|| {
-    let programs = READ_PROGRAMS
-        .iter()
-        .map(|&name| match name {
-            "cat" => r"cat\s+[^<>\s]".to_owned(),
-            "sed" => r"sed\s+-n\s".to_owned(),
-            _ => format!(r"{name}\s"),
-        })
-        .collect::<Vec<_>>()
-        .join("|");
-    Regex::new(&format!(r#"(?i)(?:^|[;&\n'"(])\s*(?:{programs})"#)).expect("read pattern")
 });
 /// A command that ends with a search, whose exit code is then the command's.
 static ENDS_WITH_SEARCH: LazyLock<Regex> = LazyLock::new(|| {
@@ -77,21 +65,34 @@ fn measure(calls: &[Call], context: Option<usize>) -> Option<String> {
         return None;
     }
     let mut lines = Vec::new();
-    // The same call made again with the same input.
-    let mut seen: Vec<(&str, &str, usize)> = Vec::new();
+    // Keep the first occurrence order and compare only the recorded text.
+    let mut groups = BTreeMap::new();
+    let mut seen: Vec<Vec<&Call>> = Vec::new();
     for call in calls {
-        match seen
-            .iter_mut()
-            .find(|(name, arguments, _)| *name == call.name && *arguments == call.arguments)
-        {
-            Some(entry) => entry.2 += 1,
-            None => seen.push((&call.name, &call.arguments, 1)),
-        }
+        let index = groups
+            .entry((&call.name, &call.arguments))
+            .or_insert_with(|| {
+                seen.push(Vec::new());
+                seen.len() - 1
+            });
+        seen[*index].push(call);
     }
-    for (name, arguments, times) in seen.iter().filter(|(_, _, times)| *times > 1).take(3) {
+    for group in seen.iter().filter(|group| group.len() > 1).take(3) {
+        let first = group[0];
+        let comparison = if image_read(first) {
+            "image contents unverified"
+        } else if group.iter().any(|call| call.result.trim().is_empty()) {
+            "result unavailable"
+        } else if group.iter().all(|call| call.result == first.result) {
+            "same recorded text"
+        } else {
+            "changed recorded text"
+        };
         lines.push(format!(
-            "repeated {times} times: {name} {}",
-            short_text(arguments, 100)
+            "repeated {} times: {} {} ({comparison})",
+            group.len(),
+            first.name,
+            short_text(&first.arguments, 100)
         ));
     }
     let failed: Vec<&Call> = calls.iter().filter(|call| failed(call)).collect();
@@ -101,7 +102,7 @@ fn measure(calls: &[Call], context: Option<usize>) -> Option<String> {
             failed.len(),
             first.name,
             short_text(&first.arguments, 80),
-            short_text(&first.result, 160)
+            failure_summary(&first.result)
         ));
     }
     let mut chain = 0;
@@ -193,6 +194,65 @@ fn failed(call: &Call) -> bool {
     })
 }
 
+/// Prefer the diagnostic to a command envelope or the build progress preceding it.
+fn failure_summary(result: &str) -> String {
+    let json = serde_json::from_str::<serde_json::Value>(result).ok();
+    if let Some(message) = json.as_ref().and_then(|v| {
+        v["error"]["message"]
+            .as_str()
+            .or_else(|| v["error"].as_str())
+    }) && !message.trim().is_empty()
+    {
+        return short_text(message, 160);
+    }
+    let fields = ["/stderr", "/aggregatedOutput", "/output", "/stdout"];
+    let mut fallback = None;
+    let outputs = fields
+        .iter()
+        .filter_map(|path| json.as_ref()?.pointer(path)?.as_str())
+        .chain(json.is_none().then_some(result));
+    for output in outputs {
+        let mut previous = None;
+        for line in output.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            if line.starts_with("At line:")
+                && let Some(message) = previous
+            {
+                return short_text(message, 160);
+            }
+            previous = Some(line);
+            fallback.get_or_insert(line);
+            let lower = line.to_ascii_lowercase();
+            if [
+                "error:",
+                "error[",
+                "error cs",
+                "fatal:",
+                "cannot be loaded",
+                "exception",
+                "refusing to",
+                "denied",
+                "not found",
+            ]
+            .iter()
+            .any(|marker| lower.contains(marker))
+                || lower.contains("failed")
+                    && !lower.contains(" 0 failed")
+                    && !lower.starts_with("0 failed")
+            {
+                return short_text(line, 160);
+            }
+        }
+    }
+    if let Some(value) = &json
+        && let Some(code) = value["exitCode"]
+            .as_i64()
+            .or_else(|| value["exit_code"].as_i64())
+    {
+        return format!("exit code {code}");
+    }
+    short_text(fallback.unwrap_or("no diagnostic recorded"), 160)
+}
+
 /// The map's operation of a call to it, if it is one.
 fn map_operation(call: &Call) -> Option<String> {
     if !is_map(call) {
@@ -223,8 +283,7 @@ fn reads_history(call: &Call) -> bool {
     call.name == "history_get" || map_operation(call).as_deref() == Some("message")
 }
 
-/// Words a find was asked for that a later text search looked for again: the map's answer did
-/// not give what the agent needed.
+/// Shared terms are a signal for inspection. A later search may be intentional.
 fn searched_after_find(calls: &[Call]) -> Vec<String> {
     let mut asked: Vec<String> = Vec::new();
     let mut again: Vec<String> = Vec::new();
@@ -262,21 +321,26 @@ fn searches(call: &Call) -> bool {
     !elsewhere && (name.contains("grep") || name.contains("search") || name == "glob")
 }
 
-/// Whether a call reads a file's text: a read tool, or a command that starts with one. Looking
-/// at an image is not reading, and a command that also searches counts as a search.
+/// Mixed commands can contribute to both totals, once per category.
 fn reads_file(call: &Call) -> bool {
     if let Some(command) = command(call) {
-        return READ.is_match(&command) && !SEARCH.is_match(&command);
+        return shell_reads(&command).is_some();
+    }
+    call.name.eq_ignore_ascii_case("read") && !image_read(call)
+}
+
+fn image_read(call: &Call) -> bool {
+    if !call.name.eq_ignore_ascii_case("read") {
+        return false;
     }
     let path = ["file_path", "path"]
         .iter()
         .find_map(|key| field(call, key))
         .unwrap_or_default()
         .to_lowercase();
-    let image = [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"]
+    [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"]
         .iter()
-        .any(|extension| path.ends_with(extension));
-    call.name.eq_ignore_ascii_case("read") && !image
+        .any(|extension| path.ends_with(extension))
 }
 
 /// A path alone is weaker evidence than reading the area the map pointed to.
@@ -324,6 +388,18 @@ impl Location {
     }
 }
 
+fn consecutive_lines(mut numbers: impl Iterator<Item = usize>) -> Option<(usize, usize)> {
+    let first = numbers.next()?;
+    let mut last = first;
+    for number in numbers {
+        if last.checked_add(1) != Some(number) {
+            break;
+        }
+        last = number;
+    }
+    Some((first, last))
+}
+
 fn structured_read(call: &Call) -> Option<Location> {
     let path = field(call, "file_path").or_else(|| field(call, "path"))?;
     let input: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
@@ -331,100 +407,237 @@ fn structured_read(call: &Call) -> Option<Location> {
     let output = serde_json::from_str::<serde_json::Value>(&call.result).ok();
     // The local reader counts characters for offset. Claude counts lines.
     let lines = if let Some(numbered) = output.as_ref().and_then(|v| v["lines"].as_str()) {
-        let mut numbers = numbered
-            .lines()
-            .filter_map(|s| s.split_once(": ")?.0.parse::<usize>().ok());
-        numbers
-            .next()
-            .map(|start| (start, numbers.next_back().unwrap_or(start)))
-    } else if args["file_path"].is_string() {
-        let start = (args["offset"].as_u64().unwrap_or(1) as usize).max(1);
-        let count = args["limit"].as_u64().map(|n| n as usize);
-        let actual = call
-            .result
-            .lines()
-            .take_while(|line| {
-                line.trim_start().starts_with(|c: char| c.is_ascii_digit()) && line.contains('→')
+        consecutive_lines(
+            numbered
+                .lines()
+                .map_while(|s| s.split_once(": ")?.0.parse().ok()),
+        )
+    } else if args["file_path"].is_string() && !call.result.trim().is_empty() {
+        // Prefer delivered lines to the requested offset and limit.
+        let numbers = call.result.lines().map_while(|line| {
+            line.trim_start()
+                .split_once(['\t', '→'])?
+                .0
+                .trim()
+                .parse()
+                .ok()
+        });
+        consecutive_lines(numbers).or_else(|| {
+            let start = usize::try_from(args["offset"].as_u64().unwrap_or(1))
+                .ok()?
+                .max(1);
+            args["limit"].as_u64().and_then(|count| {
+                Some((
+                    start,
+                    start.checked_add(usize::try_from(count).ok()?.checked_sub(1)?)?,
+                ))
             })
-            .count();
-        let size = if actual > 0 { Some(actual) } else { count };
-        size.and_then(|n| Some((start, start.checked_add(n.checked_sub(1)?)?)))
+        })
     } else {
         None
     };
     Some(Location::new(&path, lines))
 }
 
-/// Recognize common literal reads only. Never run or expand a command from a transcript.
-fn shell_reads(command: &str) -> Vec<Location> {
+/// Split literal statements, keeping quoted paths and search patterns intact.
+fn statements(command: &str) -> impl Iterator<Item = &str> {
+    static WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)^.*?(?:powershell|pwsh)(?:\.exe)?['"]?\s+[^;]*?-command\s+"#).unwrap()
+    });
+    let command = command.trim();
+    let script = WRAPPER.find(command).map_or(command, |prefix| {
+        let body = &command[prefix.end()..];
+        unquote(body)
+    });
+    let mut quote = None;
+    script
+        .split(move |c| {
+            if let Some(q) = quote {
+                if c == q {
+                    quote = None;
+                }
+            } else if matches!(c, '\'' | '"') {
+                quote = Some(c);
+            } else {
+                return matches!(c, ';' | '\n' | '&');
+            }
+            false
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn unquote(text: &str) -> &str {
+    for q in ['\'', '"'] {
+        if let Some(inner) = text.strip_prefix(q).and_then(|s| s.strip_suffix(q)) {
+            return inner;
+        }
+    }
+    text
+}
+
+type LineRange = (usize, usize);
+
+fn index_range(text: &str) -> Option<LineRange> {
+    static SELECT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^\|\s*select(?:-object)?\s+-index\s+\(([^)]+)\)$").unwrap()
+    });
+    let text = text.trim();
+    let indices = text
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .or_else(|| Some(SELECT.captures(text)?.get(1)?.as_str()))?;
+    let (a, b) = indices.split_once("..").unwrap_or((indices, indices));
+    let start = a.trim().parse::<usize>().ok()?.checked_add(1)?;
+    let end = b.trim().parse::<usize>().ok()?.checked_add(1)?;
+    (start <= end).then_some((start, end))
+}
+
+/// Recognize a read statement even if the paths must be resolved at runtime.
+fn read_statement(statement: &str, binding: bool) -> Option<(Vec<&str>, Option<LineRange>)> {
     static READER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"(?i)^\(?\s*({})\s+(.+)$",
+            READ_PROGRAMS.join("|")
+        ))
+        .unwrap()
+    });
+    static OPTIONS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r#"(?ix)(?:^|[;&\n'"(])\s*(?:
-        sed\s+-n\s+['"]?(\d+)(?:,(\d+))?p['"]? |
-        (head|tail)(?:\s+-(?:n\s*)?(\d+))? |
-        (?:get-content|gc|cat)(?:\s+-(?:literalpath|path))?
-        )\s+("[^"]+"|'[^']+'|[^'"$<>\s;|&)]+)([^\n;&]*)"#,
+            r#"(?i)^(?:-n\s+['"]?(\d+)(?:,(\d+))?p['"]?|-(?:n\s*)?(\d+)|-(?:literalpath|path))\s+"#,
         )
         .unwrap()
     });
-    static INDEX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\s*\)\s*\[\s*(\d+)\s*\.\.\s*(\d+)\s*\]").unwrap());
+    static PATH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"^("[^"]+"|'[^']+'|[^'"<>\s,;|&)]+)\s*(,?)\s*"#).unwrap());
+    static RAW: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^-raw\s+(?:-encoding\s+\w+\s+)?").unwrap());
     static PAGE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r"(?i)^\s*(?:\|\s*(?:select-object|select)\s+(?:-skip\s+(\d+)\s+)?-first|-(?:totalcount|first|head))\s+(\d+)\b"
+        r"(?i)^(?:\|\s*(?:select-object|select)\s+(?:-skip\s+(\d+)\s+)?-first|-(?:totalcount|first|head))\s+(\d+)\s*$"
     ).unwrap()
     });
-    READER
-        .captures_iter(command)
-        .filter_map(|c| {
-            let path = c[5].trim_matches(['\'', '"']);
-            if path.starts_with('-') || path.contains(['$', '*', '?']) {
-                return None;
-            }
-            let after = &c[6];
-            let lines = if let Some(first) = c.get(1) {
-                let start = first.as_str().parse().ok()?;
-                Some((start, c.get(2).unwrap_or(first).as_str().parse().ok()?))
-            } else if let Some(tool) = c.get(3) {
-                let n = c.get(4).map_or("10", |n| n.as_str()).parse().ok()?;
-                tool.as_str().eq_ignore_ascii_case("head").then_some((1, n))
-            } else if let Some(page) = INDEX.captures(after) {
-                Some((
-                    page[1].parse::<usize>().ok()?.checked_add(1)?,
-                    page[2].parse::<usize>().ok()?.checked_add(1)?,
-                ))
-            } else if let Some(page) = PAGE.captures(after) {
-                let skip = page
-                    .get(1)
-                    .map_or("0", |n| n.as_str())
-                    .parse::<usize>()
-                    .ok()?;
-                Some((
-                    skip.checked_add(1)?,
-                    skip.checked_add(page[2].parse().ok()?)?,
-                ))
-            } else {
-                None
-            };
-            Some(Location::new(path, lines))
-        })
-        .collect()
-}
-
-fn read_locations(call: &Call) -> Vec<Location> {
-    if !reads_file(call) || failed(call) {
-        return Vec::new();
+    let reader = READER.captures(statement)?;
+    let tool = reader[1].to_ascii_lowercase();
+    let mut args = reader.get(2).unwrap().as_str();
+    let raw = RAW.find(args);
+    if let Some(prefix) = raw {
+        args = &args[prefix.end()..];
     }
-    if let Some(command) = command(call) {
-        shell_reads(&command)
+    let options = OPTIONS.captures(args);
+    if let Some(opts) = &options {
+        args = &args[opts.get(0).unwrap().end()..];
+    }
+    let number = |i| options.as_ref()?.get(i)?.as_str().parse::<usize>().ok();
+    let mut paths = Vec::new();
+    while let Some(file) = PATH.captures(args) {
+        let path = unquote(file.get(1).unwrap().as_str());
+        if path.starts_with('-') {
+            return None;
+        }
+        paths.push(path);
+        args = &args[file.get(0).unwrap().end()..];
+        if file[2].is_empty() {
+            break;
+        }
+    }
+
+    if paths.is_empty()
+        || binding
+            && (paths.len() != 1
+                || raw.is_some()
+                || !args.is_empty()
+                || number(3).is_some()
+                || !matches!(tool.as_str(), "get-content" | "gc" | "cat"))
+    {
+        return None;
+    }
+    let lines = if raw.is_some() || args.to_ascii_lowercase().starts_with("-raw") {
+        None
+    } else if tool == "sed" {
+        let start = number(1)?;
+        Some((start, number(2).unwrap_or(start)))
+    } else if tool == "head" {
+        Some((1, number(3).unwrap_or(10)))
+    } else if let Some(index) = args.strip_prefix(')') {
+        index_range(index)
+    } else if let Some(page) = PAGE.captures(args) {
+        let skip = page
+            .get(1)
+            .map_or("0", |n| n.as_str())
+            .parse::<usize>()
+            .ok();
+        skip.and_then(|n| Some((n.checked_add(1)?, n.checked_add(page[2].parse().ok()?)?)))
+    } else if let Some(range) = index_range(args) {
+        Some(range)
+    } else if args.starts_with('|') {
+        return None;
     } else {
+        None
+    };
+
+    // A selection on combined output cannot establish per-file ranges.
+    let lines = lines.filter(|_| paths.len() == 1);
+    Some((paths, lines))
+}
+
+/// None means no read. An empty list means the command reads dynamic paths only.
+/// Never execute a command or expand variables from a transcript.
+fn shell_reads(command: &str) -> Option<Vec<Location>> {
+    static VARIABLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\$(\w+)\s*(.*)$").unwrap());
+    let mut reads = None;
+    let literal = |path: &str| !path.contains(['$', '*', '?']);
+    let mut bindings: BTreeMap<String, &str> = BTreeMap::new();
+    for mut statement in statements(command) {
+        let mut assign = None;
+        if let Some(var) = VARIABLE.captures(statement) {
+            let name = var[1].to_ascii_lowercase();
+            let rest = var.get(2).unwrap().as_str();
+            if let Some(lines) = index_range(rest) {
+                if let Some(path) = bindings.get(&name) {
+                    let locations = reads.get_or_insert_with(Vec::new);
+                    if literal(path) {
+                        locations.push(Location::new(path, Some(lines)));
+                    }
+                }
+                continue;
+            }
+            bindings.remove(&name);
+            let Some(rhs) = rest.strip_prefix('=') else {
+                continue;
+            };
+            assign = Some(name);
+            statement = rhs.trim();
+        }
+        let Some((paths, lines)) = read_statement(statement, assign.is_some()) else {
+            continue;
+        };
+        if let Some(name) = assign {
+            // Storing a file in a variable alone displays no lines.
+            bindings.insert(name, paths[0]);
+        } else {
+            reads.get_or_insert_with(Vec::new).extend(
+                paths
+                    .into_iter()
+                    .filter(|path| literal(path))
+                    .map(|path| Location::new(path, lines)),
+            );
+        }
+    }
+    reads
+}
+
+fn requested_reads(call: &Call) -> Vec<Location> {
+    if let Some(command) = command(call) {
+        shell_reads(&command).unwrap_or_default()
+    } else if reads_file(call) {
         structured_read(call).into_iter().collect()
+    } else {
+        Vec::new()
     }
 }
 
-/// A later read is evidence of navigation, not proof the answer helped.
-/// Stop attributing actions when the next search of the map begins.
-fn navigation(call: &Call, later: &[Call]) -> String {
+fn ranked_locations(call: &Call) -> (usize, Vec<(usize, Location)>) {
     let wrapped = serde_json::from_str::<serde_json::Value>(&call.result).ok();
     let answer = wrapped
         .as_ref()
@@ -434,8 +647,7 @@ fn navigation(call: &Call, later: &[Call]) -> String {
                 .find_map(|path| v.pointer(path)?.as_str())
         })
         .unwrap_or(&call.result);
-    let query = short_text(&field(call, "target").unwrap_or_default(), 160);
-    let rows: Vec<_> = answer
+    let rows = answer
         .lines()
         .skip_while(|line| *line != "Best matches:")
         .skip(1)
@@ -444,6 +656,58 @@ fn navigation(call: &Call, later: &[Call]) -> String {
         .enumerate()
         .filter_map(|(i, row)| Some((i + 1, Location::result(row)?)))
         .collect();
+    (answer.chars().count(), rows)
+}
+
+fn edit_call(call: &Call) -> bool {
+    matches!(
+        call.name.as_str(),
+        "Edit" | "Write" | "edit" | "write" | "apply_patch"
+    )
+}
+
+fn read_ranks(read: &Location, rows: &[(usize, Location)]) -> (Option<usize>, Option<usize>) {
+    let mut first = None;
+    for (rank, location) in rows {
+        if read.matches(location) {
+            first.get_or_insert(*rank);
+            if let (Some((a, b)), Some((x, y))) = (read.lines, location.lines)
+                && a <= y
+                && b >= x
+            {
+                return (first, Some(*rank));
+            }
+        }
+    }
+    (first, None)
+}
+
+/// Keep delayed evidence separate. A file in both answers is ambiguous.
+/// Look across one more find, for at most twelve calls in the same turn.
+fn delayed_overlap(rows: &[(usize, Location)], next: &Call, later: &[Call]) -> Option<usize> {
+    let (_, newer) = ranked_locations(next);
+    for call in later.iter().take(12) {
+        if edit_call(call) || map_operation(call).as_deref() == Some("find") {
+            break;
+        }
+        if failed(call) {
+            continue;
+        }
+        for read in requested_reads(call) {
+            if !newer.iter().any(|(_, loc)| read.matches(loc))
+                && let (_, Some(rank)) = read_ranks(&read, rows)
+            {
+                return Some(rank);
+            }
+        }
+    }
+    None
+}
+
+/// A later read is evidence of navigation, not proof the answer helped.
+fn navigation(call: &Call, later: &[Call]) -> String {
+    let query = short_text(&field(call, "target").unwrap_or_default(), 160);
+    let (length, rows) = ranked_locations(call);
     let ranked = rows
         .iter()
         .map(|(i, loc)| format!("#{i} {}{}", short_text(&loc.path, 140), loc.range()))
@@ -454,14 +718,18 @@ fn navigation(call: &Call, later: &[Call]) -> String {
     let mut overlap = None;
     let mut actions = Vec::new();
     let mut edit = false;
-    for next in later {
+    let mut delayed = String::new();
+    for (index, next) in later.iter().enumerate() {
         if map_operation(next).as_deref() == Some("find") {
+            if overlap.is_none()
+                && !rows.is_empty()
+                && let Some(rank) = delayed_overlap(&rows, next, &later[index + 1..])
+            {
+                delayed = format!(", delayed overlap rank {rank} after next find");
+            }
             break;
         }
-        if matches!(
-            next.name.as_str(),
-            "Edit" | "Write" | "edit" | "write" | "apply_patch"
-        ) {
+        if edit_call(next) {
             edit = true;
             break;
         }
@@ -471,22 +739,19 @@ fn navigation(call: &Call, later: &[Call]) -> String {
         } else if let Some(operation) = map_operation(next) {
             actions.push(short_text(&operation, 24));
         }
-        for read in read_locations(next) {
-            let mut first = None;
-            let mut hit = None;
-            for (rank, location) in &rows {
-                if !read.matches(location) {
-                    continue;
-                }
-                first.get_or_insert(*rank);
-                if let (Some((a, b)), Some((x, y))) = (read.lines, location.lines)
-                    && a <= y
-                    && b >= x
-                {
-                    hit = Some(*rank);
-                    break;
+        let reads = requested_reads(next);
+        if !reads.is_empty() && failed(next) {
+            // A later statement may have failed after printing earlier ranges.
+            // Record the attempted selection without crediting a successful read.
+            for read in reads {
+                if let (_, Some(i)) = read_ranks(&read, &rows) {
+                    actions.push(format!("attempted #{i}{} (call failed)", read.range()));
                 }
             }
+            continue;
+        }
+        for read in reads {
+            let (first, hit) = read_ranks(&read, &rows);
             opened = opened.or(first);
             overlap = overlap.or(hit);
             let action = match (hit, first) {
@@ -509,8 +774,7 @@ fn navigation(call: &Call, later: &[Call]) -> String {
         "next find or turn end (no edit observed)"
     };
     format!(
-        "find {query:?} returned {} characters, results [{ranked}], actions [{}], first overlapping read rank {}, first matching file read rank {}, {count} text searches before {end}",
-        answer.chars().count(),
+        "find {query:?} returned {length} characters, results [{ranked}], actions [{}], first overlapping read rank {}, first matching file read rank {}, {count} text searches before {end}{delayed}",
         actions.join(", "),
         rank(overlap),
         rank(opened)
@@ -590,13 +854,15 @@ mod tests {
             r#"{"command":"head -200 src/view.rs"}"#,
             "Exit code 2",
         );
-        assert!(read_locations(&failed).is_empty());
+        let report = navigation(&find, &[failed]);
+        assert!(report.contains("first matching file read rank unobserved"));
+        assert!(report.contains("first overlapping read rank unobserved"));
         let local = call(
             "read",
             r#"{"path":"src/view.rs","offset":600}"#,
             r#"{"lines":"182: a\n183: b"}"#,
         );
-        assert_eq!(read_locations(&local)[0].lines, Some((182, 183)));
+        assert_eq!(requested_reads(&local)[0].lines, Some((182, 183)));
     }
 
     #[test]
@@ -614,10 +880,214 @@ mod tests {
             ("cat src/view.rs", None),
             ("tail -10 src/view.rs", None),
         ] {
-            let reads = shell_reads(command);
+            let reads = shell_reads(command).unwrap();
             assert_eq!(reads.len(), 1, "{command}");
             assert_eq!(reads[0].path, "src/view.rs", "{command}");
             assert_eq!(reads[0].lines, lines, "{command}");
+        }
+    }
+
+    #[test]
+    fn shell_bindings_are_local_literal_and_one_based() {
+        let reads = shell_reads(
+            r#"powershell.exe -Command "$m = Get-Content -LiteralPath 'a file.rs'; $M[0..4]; $m[15]; $m=gc b.rs; $m[2..6]; Select-String 'x; cat fake.rs' c.rs""#,
+        );
+        let reads = reads.unwrap();
+        let observed: Vec<_> = reads.iter().map(|r| (r.path.as_str(), r.lines)).collect();
+        assert_eq!(
+            observed,
+            [
+                ("a file.rs", Some((1, 5))),
+                ("a file.rs", Some((16, 16))),
+                ("b.rs", Some((3, 7))),
+            ]
+        );
+        for command in [
+            "$m[1..3]",
+            "$m=gc a.rs",
+            "$m=gc a.rs; $m=other; $m[1..3]",
+            "$m=gc a.rs -Raw; $m[1..3]",
+            "$m=gc -Raw a.rs; $m[1..3]",
+            "$m=gc a.rs,b.rs; $m[1..3]",
+            "$m=gc a.rs | Select-Object -Skip 10; $m[1..3]",
+            "$m=gc a.rs; $m[2..1]",
+            "$m=gc a.rs; $m[18446744073709551615]",
+            "echo 'ignore; Get-Content a.rs'",
+        ] {
+            assert!(shell_reads(command).is_none(), "{command}");
+        }
+    }
+
+    #[test]
+    fn mixed_commands_count_once_in_each_category_and_keep_each_file() {
+        let run = call(
+            "run",
+            r#"{"command":"git grep build; Get-Content -Path 'a,b.md', b.md,c.md; gc d.rs | Select-Object -Index (6..9)"}"#,
+            "ok",
+        );
+        let locations = requested_reads(&run);
+        let observed: Vec<_> = locations
+            .iter()
+            .map(|r| (r.path.as_str(), r.lines))
+            .collect();
+        assert_eq!(
+            observed,
+            [
+                ("a,b.md", None),
+                ("b.md", None),
+                ("c.md", None),
+                ("d.rs", Some((7, 10)))
+            ]
+        );
+        assert!(
+            measure(&[run], None)
+                .unwrap()
+                .contains("1 text searches, 1 file reads")
+        );
+        assert!(
+            shell_reads("Get-Content a,b | Select-Object -First 2")
+                .unwrap()
+                .iter()
+                .all(|r| r.lines.is_none())
+        );
+    }
+
+    #[test]
+    fn dynamic_reads_count_without_attributing_a_file() {
+        for command in [
+            r#"Get-Content "$archive.sha256""#,
+            "$m=gc $path; $m[0..3]",
+            "head -20 */a.rs",
+        ] {
+            let run = call(
+                "run",
+                &serde_json::json!({"command":command}).to_string(),
+                "ok",
+            );
+            assert!(reads_file(&run));
+            assert!(requested_reads(&run).is_empty());
+        }
+    }
+
+    #[test]
+    fn failed_command_reports_only_an_attempt_even_with_output() {
+        let find = call("map", r#"{"operation":"find"}"#, "Best matches:\n  a:7");
+        let failed = call(
+            "run",
+            r#"{"command":"$a=gc a; $a[1..9]; Get-Process missing"}"#,
+            r#"{"exitCode":1,"aggregatedOutput":"some output"}"#,
+        );
+        let report = navigation(&find, &[failed]);
+        assert!(report.contains("attempted #1:2-10 (call failed)"));
+        assert!(report.contains("first overlapping read rank unobserved"));
+        assert!(report.contains("first matching file read rank unobserved"));
+    }
+
+    #[test]
+    fn numbered_results_take_priority_over_requested_limits() {
+        for (result, lines) in [
+            ("1\tfirst\n2\tsecond", Some((1, 2))),
+            ("  9→foo\n  10→bar", Some((9, 10))),
+            ("20\tfirst\n22\tgap", Some((20, 20))),
+            ("7\tfirst\n... truncated", Some((7, 7))),
+            ("", None),
+        ] {
+            let read = call(
+                "Read",
+                r#"{"file_path":"a.rs","offset":50,"limit":100}"#,
+                result,
+            );
+            assert_eq!(structured_read(&read).unwrap().lines, lines);
+        }
+    }
+
+    #[test]
+    fn delayed_overlaps_are_bounded_and_exclude_shared_files() {
+        let find = |path| {
+            call(
+                "map",
+                r#"{"operation":"find"}"#,
+                &format!("Best matches:\n  {path}:2"),
+            )
+        };
+        let read = || call("Read", r#"{"file_path":"a.rs"}"#, "1\tfoo\n2\tbar");
+        let first = find("a.rs");
+        let report = navigation(&first, &[find("b.rs"), call("Grep", "{}", ""), read()]);
+        assert!(
+            report.contains("delayed overlap rank 1 after next find"),
+            "{report}"
+        );
+        assert!(report.contains("first overlapping read rank unobserved"));
+        assert!(report.contains("0 text searches"));
+        let mut late = vec![find("b.rs")];
+        late.extend((0..12).map(|_| call("Grep", "{}", "")));
+        late.push(read());
+        for later in [
+            vec![find("a.rs"), read()],
+            vec![find("b.rs"), find("c.rs"), read()],
+            vec![find("b.rs"), call("Edit", "{}", ""), read()],
+            vec![call("apply_patch", "{}", ""), find("b.rs"), read()],
+            late,
+        ] {
+            assert!(!navigation(&first, &later).contains("delayed overlap"));
+        }
+    }
+
+    #[test]
+    fn repeated_inputs_only_compare_available_text() {
+        for (path, result, label) in [
+            ("a.rs", "first", "same recorded text"),
+            ("a.rs", "second", "changed recorded text"),
+            ("a.rs", "", "result unavailable"),
+            ("a.png", "first", "image contents unverified"),
+        ] {
+            let args = serde_json::json!({"file_path":path}).to_string();
+            let text = measure(
+                &[call("Read", &args, "first"), call("Read", &args, result)],
+                None,
+            )
+            .unwrap();
+            assert!(text.contains(label), "{text}");
+            assert!(!text.contains("first") && !text.contains("second"));
+        }
+    }
+
+    #[test]
+    fn failures_show_a_diagnostic_instead_of_build_progress() {
+        for (result, expected) in [
+            (
+                r#"{"exitCode":1,"stderr":"warning","aggregatedOutput":"running...\nerror[E0308]: mismatched types\nstopped"}"#,
+                "error[E0308]: mismatched types",
+            ),
+            (r#"{"error":{"message":"no such tool"}}"#, "no such tool"),
+            (
+                "Exit code 82\nOK\nUnhandled exception: broken\n at line 12",
+                "Unhandled exception: broken",
+            ),
+            (
+                "Exit code 1\nFinished\nRefusing to package this build.\n stack",
+                "Refusing to package this build.",
+            ),
+            (r#"{"exit_code":7,"command":"hidden"}"#, "exit code 7"),
+            (
+                "Exit code 1\ntest result: ok. 9 passed; 0 failed\nScript cannot be loaded",
+                "Script cannot be loaded",
+            ),
+            (
+                r#"{"exitCode":1,"aggregatedOutput":"some unrelated code"}"#,
+                "exit code 1",
+            ),
+            (
+                "Exit code 82\nBuild succeeded.\nOK last check",
+                "Exit code 82",
+            ),
+            (
+                "Exit code 1\nNo window\nAt line:22 char:10\nRuntimeException",
+                "No window",
+            ),
+        ] {
+            let text = measure(&[call("run", "{}", result)], None).unwrap();
+            assert!(text.ends_with(expected), "{text}");
         }
     }
 
@@ -731,7 +1201,8 @@ mod tests {
             ("cd src && sed -n 1,20p a.rs", false, true),
             ("cat > a.rs <<'EOF'", false, false),
             ("Get-Content a.rs", false, true),
-            ("cat a.rs; grep x b.rs", true, false),
+            ("cat a.rs; grep x b.rs", true, true),
+            ("Get-Content a.rs | Select-String name", true, false),
         ] {
             let call = bash(command, "");
             assert_eq!(

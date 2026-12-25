@@ -154,11 +154,15 @@ impl Running {
 pub struct Codex {
     reset: Option<i64>,
     wire: Wire,
+    limits_file: Option<std::path::PathBuf>,
     project: std::path::PathBuf,
     thread: String,
     /// The id of the next request SIECode sends.
     next: u64,
     backups: std::collections::BTreeMap<String, Vec<String>>,
+    /// The text of each file an approved change is about to edit, by the change's id. The
+    /// review backup holds the text from before the first edit, which is older.
+    before_edit: std::collections::BTreeMap<String, Vec<(String, String)>>,
     compactions: usize,
 }
 
@@ -181,12 +185,25 @@ impl Codex {
     }
 
     /// Introduce SIECode and open the thread, new when `session` is empty.
-    fn over(mut wire: Wire, project: &Path, session: &str) -> Result<Self, String> {
+    fn over(wire: Wire, project: &Path, session: &str) -> Result<Self, String> {
+        let mut codex = Self {
+            wire,
+            limits_file: crate::usage_limits::codex_file(),
+            project: project.to_owned(),
+            thread: String::new(),
+            reset: None,
+            next: 1,
+            backups: Default::default(),
+            before_edit: Default::default(),
+            compactions: 0,
+        };
         let client =
             json!({"name":"siecode","title":"SIECode","version":env!("CARGO_PKG_VERSION")});
-        rpc(&mut wire, 1, "initialize", json!({ "clientInfo": client }))?;
-        Self::reply(&wire, 1)?;
-        wire.send(&json!({"method":"initialized", "params":{}}))?;
+        let init = codex.request("initialize", json!({ "clientInfo": client }))?;
+        codex.reply(init)?;
+        codex
+            .wire
+            .send(&json!({"method":"initialized", "params":{}}))?;
         let mut params =
             json!({"cwd":project, "approvalPolicy":"on-request", "sandbox":"read-only"});
         let method = if session.is_empty() {
@@ -196,27 +213,31 @@ impl Codex {
             params["excludeTurns"] = json!(true);
             "thread/resume"
         };
-        rpc(&mut wire, 2, method, params)?;
-        let thread = Self::reply(&wire, 2)?["thread"]["id"]
+        let open = codex.request(method, params)?;
+        codex.thread = codex.reply(open)?["thread"]["id"]
             .as_str()
             .ok_or("Codex returned no thread ID")?
             .to_owned();
-        Ok(Self {
-            wire,
-            project: project.to_owned(),
-            thread,
-            reset: None,
-            next: 3,
-            backups: Default::default(),
-            compactions: 0,
-        })
+        Ok(codex)
+    }
+
+    /// Account updates can arrive while awaiting a reply as well as during a turn.
+    fn next_event(&self) -> Result<Option<Value>, String> {
+        let message = self.wire.next(Duration::from_millis(100))?;
+        if let Some(event) = &message
+            && event["method"] == "account/rateLimits/updated"
+            && let Some(path) = &self.limits_file
+        {
+            crate::usage_limits::record_codex(path, &event["params"]["rateLimits"]);
+        }
+        Ok(message)
     }
 
     /// Wait for the answer to request `id` while Codex starts.
-    fn reply(wire: &Wire, id: u64) -> Result<Value, String> {
+    fn reply(&self, id: u64) -> Result<Value, String> {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(60) {
-            let Some(message) = wire.next(Duration::from_millis(100))? else {
+            let Some(message) = self.next_event()? else {
                 continue;
             };
             if message["id"].as_u64() != Some(id) || message.get("method").is_some() {
@@ -271,7 +292,7 @@ impl Codex {
     /// The models Codex offers. Only the first page is asked for; it holds the current ones.
     fn models(&mut self) -> Result<Vec<Model>, String> {
         let id = self.request("model/list", json!({}))?;
-        let listed = Self::reply(&self.wire, id)?;
+        let listed = self.reply(id)?;
         Ok(codex_models(&listed))
     }
 
@@ -289,6 +310,10 @@ impl Codex {
         // Instructions not yet given to Codex, and those it is being given, by request.
         let mut pending: Vec<String> = Vec::new();
         let mut steering = std::collections::BTreeMap::<u64, String>::new();
+        // What SIECode found after an edit, for the running turn only.
+        let mut notices: Vec<String> = Vec::new();
+        // A change that an interrupted turn left unfinished never completes.
+        self.before_edit.clear();
         let mut answer = String::new();
         let mut changes = std::collections::BTreeMap::new();
         let mut heard = Instant::now();
@@ -300,6 +325,11 @@ impl Codex {
                     let request = self.request("turn/steer", params)?;
                     steering.insert(request, text);
                 }
+                // A notice the turn no longer takes is dropped: it must not start a turn.
+                for text in notices.drain(..) {
+                    let params = json!({"threadId":self.thread,"expectedTurnId":id,"input":Self::input(&text)});
+                    self.request("turn/steer", params)?;
+                }
             }
             if turn.cancelled.load(Ordering::Acquire) {
                 if let Some(id) = &current {
@@ -307,7 +337,7 @@ impl Codex {
                 }
                 return Err("Agent request cancelled.".into());
             }
-            let Some(message) = self.wire.next(Duration::from_millis(100))? else {
+            let Some(message) = self.next_event()? else {
                 if heard.elapsed() > self.wire.silence {
                     return Err("The agent stopped responding.".into());
                 }
@@ -390,6 +420,27 @@ impl Codex {
                             let applied = item["status"] == "completed";
                             finish_protected(&self.project, id, applied, &mut self.backups, turn);
                             changes.remove(id);
+                            let edited = self.before_edit.remove(id).unwrap_or_default();
+                            for (name, before) in edited.iter().filter(|_| applied) {
+                                if let Ok(after) = file_review::read_lossy(&self.project, name)
+                                    && let Some(notice) = crate::edit_check::check(
+                                        &self.project,
+                                        name,
+                                        before,
+                                        &after,
+                                    )
+                                {
+                                    (turn.activity)(
+                                        "SIECode told Codex what its edit left behind",
+                                        &notice,
+                                    );
+                                    // Codex records it as the user's message; a tag keeps it
+                                    // out of the requests that the history divides tasks by.
+                                    notices.push(format!(
+                                        "<siecode_edit_check>\n{notice}</siecode_edit_check>"
+                                    ));
+                                }
+                            }
                         }
                         "fileChange" => {
                             changes.insert(id.to_owned(), item["changes"].clone());
@@ -438,6 +489,7 @@ impl Codex {
                             .into());
                     }
                     pending.extend(std::mem::take(&mut steering).into_values());
+                    notices.clear();
                     if pending.is_empty() {
                         return Ok(Inspection {
                             answer,
@@ -530,6 +582,17 @@ impl Codex {
                     accepted =
                         capture_protected(&self.project, item, &paths, &mut self.backups, turn)
                             .is_ok();
+                    // A new file has no text yet, and nothing can name what it defines.
+                    if accepted && let Some(names) = self.backups.get(item) {
+                        let before = names
+                            .iter()
+                            .filter_map(|name| {
+                                let text = file_review::read_lossy(&self.project, name).ok()?;
+                                Some((name.clone(), text))
+                            })
+                            .collect();
+                        self.before_edit.insert(item.to_owned(), before);
+                    }
                 }
                 json!({"id":id, "result":{"decision":if accepted {"accept"} else {"decline"}}})
             }
@@ -553,7 +616,7 @@ impl Codex {
         }
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(10) {
-            match self.wire.next(Duration::from_millis(100)) {
+            match self.next_event() {
                 Ok(Some(message)) if message["method"] == "turn/completed" => return,
                 Ok(Some(message)) if message["method"].is_string() && message["id"].is_number() => {
                     let decline = json!({"id":message["id"],"result":{"decision":"decline"}});
@@ -1067,7 +1130,9 @@ fn capture_protected(
             backups.insert(id.into(), captured.paths);
             Ok(())
         }
-        Err(error) => refused(format!("its review backup could not be made: {error}")),
+        Err(error) => refused(format!(
+            "its review backup could not be made: {error}. For reports use .siecode/reports/name.md and for temporary files use .siecode/scratch/name.ext inside this project."
+        )),
     }
 }
 
@@ -1482,6 +1547,8 @@ mod tests {
             effort: "",
         };
         let mut codex = Codex::over(wire, root.path(), "existing").unwrap();
+        let limits = root.path().join("codex-limits.json");
+        codex.limits_file = Some(limits.clone());
         let result = codex.turn("status", &turn).unwrap();
         assert_eq!(streamed.take(), "hello");
         assert_eq!(result.answer, "hello");
@@ -1492,10 +1559,89 @@ mod tests {
         let result = codex.turn("next", &turn).unwrap();
         assert_eq!(result.answer, "steered");
         assert!(codex.turn("more", &turn).is_err());
+        let report: crate::usage_limits::Limits =
+            serde_json::from_slice(&std::fs::read(limits).unwrap()).unwrap();
+        let window = report.five_hours.unwrap();
+        assert_eq!(window.used, 100.0);
+        assert_eq!(Some(window.resets_at), codex.reset);
         assert!(
             codex
                 .reset
                 .is_some_and(|time| time > crate::usage_limits::now())
+        );
+    }
+
+    #[test]
+    fn codex_hears_what_its_edit_left_behind_while_the_turn_runs() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("Renderer.cs"),
+            "class Renderer\n{\n    private int _rippleVertices;\n    public void Draw() { }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("Checks.cs"),
+            "class Checks\n{\n    void Run(Renderer r)\n    {\n        var n = Field<int>(r, \"_rippleVertices\");\n    }\n}\n",
+        )
+        .unwrap();
+        crate::project_search::sync(root.path(), &AtomicBool::new(false)).unwrap();
+        // Codex asks to change Renderer.cs, applies the change once allowed, and must then be
+        // told in the same turn that a string still names the field it removed.
+        let wire = fixture(
+            r#"
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"id":1,"result":{}}')
+            $null = [Console]::ReadLine()
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"id":2,"result":{"thread":{"id":"existing"}}}')
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"id":3,"result":{"turn":{"id":"t1"}}}')
+            [Console]::WriteLine('{"method":"item/started","params":{"item":{"type":"fileChange","id":"c1","changes":[{"path":"Renderer.cs","kind":{"type":"update"}}]}}}')
+            [Console]::WriteLine('{"method":"item/fileChange/requestApproval","id":9,"params":{"threadId":"existing","itemId":"c1"}}')
+            $approval = [Console]::ReadLine() | ConvertFrom-Json
+            if ($approval.result.decision -ne 'accept') { exit 2 }
+            $path = Join-Path (Get-Location) 'Renderer.cs'
+            $text = [IO.File]::ReadAllText($path)
+            [IO.File]::WriteAllText($path, $text.Replace("    private int _rippleVertices;`n", ""))
+            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"fileChange","id":"c1","status":"completed","changes":[]}}}')
+            $steer = [Console]::ReadLine() | ConvertFrom-Json
+            if ($steer.method -ne 'turn/steer' -or $steer.params.expectedTurnId -ne 't1') { exit 3 }
+            $notice = $steer.params.input[0].text
+            if (-not $notice.StartsWith('<siecode_edit_check>') -or -not $notice.Contains('Checks.cs:5 in a string')) { exit 4 }
+            [Console]::WriteLine('{"id":' + $steer.id + ',"result":{"turnId":"t1"}}')
+            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"noted"}}}')
+            [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}')
+            Start-Sleep -Seconds 5
+        "#,
+            root.path(),
+        );
+        let activity = std::cell::RefCell::new(Vec::new());
+        let turn = Turn {
+            cancelled: &AtomicBool::new(false),
+            delta: &|_| {},
+            activity: &|title, text| activity.borrow_mut().push(format!("{title}: {text}")),
+            call: &|_, _, _, _| {},
+            result: &|_, _| {},
+            output: &|_, _| {},
+            approval: &|request| matches!(request.kind, Kind::Edit),
+            message: &|_| {},
+            context: &|_, _, _| {},
+            tasks: &|_| {},
+            steer: &Vec::new,
+            warning: &|_| {},
+            images: &[],
+            model: "",
+            effort: "",
+        };
+        let mut codex = Codex::over(wire, root.path(), "existing").unwrap();
+        codex.limits_file = None;
+        let result = codex.turn("remove the field", &turn).unwrap();
+        assert_eq!(result.answer, "noted");
+        let activity = activity.borrow();
+        assert!(
+            activity.iter().any(|entry| entry
+                .contains("_rippleVertices is no longer defined in Renderer.cs:")),
+            "{activity:?}"
         );
     }
 

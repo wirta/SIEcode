@@ -250,8 +250,8 @@ fn sessions(db: &Connection) -> Result<String, String> {
         return Ok("No earlier conversation is recorded for this project.\n".into());
     }
     let mut answer = format!(
-        "{LATEST} Read any message exactly by its number (map message NUMBER, or history_get); \
-         search them with history WORDS.\n"
+        "{LATEST} Previews collapse whitespace. For omitted text (…) or exact formatting use \
+         message NUMBER. Search earlier work with history WORDS.\n"
     );
     for (session, agent, start, end, count) in found {
         let _ = writeln!(
@@ -259,34 +259,28 @@ fn sessions(db: &Connection) -> Result<String, String> {
             "\n{agent} session {} from {start} to {end}, {count} messages",
             short(&session)
         );
-        let pick = |sql: &str| -> Result<Vec<String>, String> {
-            let mut statement = db.prepare_cached(sql).map_err(error)?;
-            statement
-                .query_map([&session], |row| {
-                    Ok(format!(
-                        "  #{} {}: {}",
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        preview(&row.get::<_, String>(2)?, 300)
-                    ))
-                })
-                .map_err(error)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(error)
-        };
-        let first = pick(
-            "SELECT id, 'began', text FROM history_entries WHERE session = ?1 AND role = 'user' \
-             ORDER BY id LIMIT 1",
-        )?;
-        let last = pick(
-            "SELECT * FROM (SELECT id, role, text FROM history_entries WHERE session = ?1 \
-             AND role IN ('user', 'assistant', 'summary') ORDER BY id DESC LIMIT 3) ORDER BY id",
-        )?;
-        for line in first
-            .iter()
-            .chain(last.iter().filter(|line| !first.contains(line)))
-        {
-            let _ = writeln!(answer, "{line}");
+        // A short session often has its first request in the tail. Compare IDs before
+        // labelling it "began" and spend the duplicate preview on the rest of the request.
+        let mut messages = db.prepare_cached(
+            "WITH opening AS (
+                 SELECT id FROM history_entries WHERE session = ?1 AND role = 'user' ORDER BY id LIMIT 1
+             ), tail AS (
+                 SELECT id FROM history_entries WHERE session = ?1 AND role IN ('user','assistant','summary')
+                 ORDER BY id DESC LIMIT 3
+             )
+             SELECT id, role, text, id IN opening, id IN tail FROM history_entries
+             WHERE id IN (SELECT id FROM opening UNION SELECT id FROM tail) ORDER BY id",
+        ).map_err(error)?;
+        let mut rows = messages.query([&session]).map_err(error)?;
+        while let Some(row) = rows.next().map_err(error)? {
+            let id: i64 = row.get(0).map_err(error)?;
+            let role: String = row.get(1).map_err(error)?;
+            let text: String = row.get(2).map_err(error)?;
+            let opening: bool = row.get(3).map_err(error)?;
+            let recent: bool = row.get(4).map_err(error)?;
+            let label = if opening { "began" } else { &role };
+            let limit = if opening && recent { 600 } else { 300 };
+            let _ = writeln!(answer, "  #{id} {label}: {}", preview(&text, limit));
         }
     }
     Ok(answer)
@@ -362,9 +356,32 @@ pub fn worked_in(project: &Path, words: &str) -> Result<EarlierWork, String> {
 }
 
 fn places(db: &Connection, project: &Path, words: &str) -> Result<EarlierWork, String> {
-    let Ok(query) = project_search::match_any(words) else {
+    let Ok(mut query) = project_search::match_any(words) else {
         return Ok(EarlierWork::default());
     };
+    // Implicit suggestions need stronger evidence than an explicit history search.
+    // Require two distinct terms in the same message before ranking and limiting tasks.
+    let mut asked: Vec<_> = words
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 3)
+        .map(str::to_lowercase)
+        .take(12)
+        .collect();
+    asked.sort_unstable();
+    asked.dedup();
+    if asked.len() > 1 {
+        let mut pairs = Vec::new();
+        for (i, a) in asked.iter().enumerate() {
+            for b in &asked[..i] {
+                pairs.push(format!(
+                    "(\"{}\" AND \"{}\")",
+                    a.replace('"', "\"\""),
+                    b.replace('"', "\"\"")
+                ));
+            }
+        }
+        query = pairs.join(" OR ");
+    }
     // A task is a request and the work that followed it until the next request. It is found by
     // what was said in it, the agent's words included: "yes, start that" says nothing by itself.
     // Agents also record their own notes as user messages; those start with a tag.
@@ -439,15 +456,14 @@ fn places(db: &Connection, project: &Path, words: &str) -> Result<EarlierWork, S
         return Ok(EarlierWork::default());
     }
     // A file named after what is asked about is likely the place itself.
-    let asked: Vec<String> = words
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| word.len() >= 3)
-        .map(str::to_lowercase)
-        .collect();
     let matches_name = |path: &str| {
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
         asked.iter().any(|word| name.contains(word.as_str()))
     };
+    found.retain(|path, (edits, reads, _)| *edits > 0 || (*reads >= 2 && matches_name(path)));
+    if found.is_empty() {
+        return Ok(EarlierWork::default());
+    }
     for (path, (_, _, weight)) in &mut found {
         if matches_name(path) {
             *weight += 1.0;
@@ -652,8 +668,30 @@ pub(crate) fn codex_home() -> Option<PathBuf> {
         })
 }
 
-/// This project's Codex sessions. Codex keeps every project's sessions by date and names the
-/// working folder on each file's first line, so each new file is opened once to see whose it is.
+/// Codex groups sessions by creation date. A resumed session stays in its original folder.
+pub(crate) fn codex_files(sessions: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut folders = vec![sessions.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+/// This project's Codex sessions. Each new file is opened once to see whose it is.
 /// The sessions in which Codex reviews its own actions are left out.
 fn codex_sessions(tx: &Transaction, project: &Path) -> Result<Vec<PathBuf>, String> {
     let Some(home) = codex_home() else {
@@ -663,23 +701,8 @@ fn codex_sessions(tx: &Transaction, project: &Path) -> Result<Vec<PathBuf>, Stri
     if let Ok(canonical) = project.canonicalize() {
         ours.push(same_folder(&canonical.to_string_lossy()));
     }
-    let mut files = Vec::new();
-    let mut folders = vec![home.join("sessions")];
-    while let Some(folder) = folders.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                folders.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "jsonl") {
-                files.push(path);
-            }
-        }
-    }
     let mut found = Vec::new();
-    for path in files {
+    for path in codex_files(&home.join("sessions")) {
         let source = path.to_string_lossy().to_string();
         let known: Option<i64> = tx
             .query_row(
@@ -1153,7 +1176,25 @@ mod tests {
             "Why does the Swedish article page lose its category?".into(),
         );
         say("c", "call", "shell {\"command\":[\"bash\",\"-lc\",\"sed -n 1,80p wp-content/plugins/site/articles.php\"]}".into());
+        say("e", "user", "Translate a Swedish menu".into());
+        say(
+            "e",
+            "call",
+            r#"Edit {"file_path":"wp-content/plugins/site/site.css"}"#.into(),
+        );
+        say("f", "user", "Check Swedish article copy".into());
+        say(
+            "f",
+            "call",
+            r#"Read {"file_path":"wp-content/plugins/site/site.css"}"#.into(),
+        );
         tx.commit().unwrap();
+        assert!(
+            places(&db, project.path(), "article menu")
+                .unwrap()
+                .summary
+                .is_empty()
+        );
         let found = places(&db, project.path(), "swedish article").unwrap();
         assert_eq!(
             found.familiar.as_deref(),
@@ -1161,7 +1202,7 @@ mod tests {
         );
         assert_eq!(
             found.summary,
-            "Earlier tasks about this worked in (3 tasks):\n  \
+            "Earlier tasks about this worked in (4 tasks):\n  \
              wp-content/plugins/site/articles.php  edited in 1, read in 1\n  \
              wp-content/plugins/site/vaula-site.php  edited in 1, read in 1\n"
         );
@@ -1171,6 +1212,34 @@ mod tests {
                 .summary,
             ""
         );
+    }
+
+    #[test]
+    fn recent_sessions_show_the_opening_request_once_and_keep_the_tail() {
+        let project = tempfile::tempdir().unwrap();
+        let mut db = memory::database(project.path()).unwrap();
+        schema(&db).unwrap();
+        let tx = db.transaction().unwrap();
+        let request = format!("{}keep the boundary", "detail ".repeat(65));
+        let add = |role, text: &str| {
+            insert(&tx, "agent", "claude", "s1", "2026-01-01", role, text).unwrap();
+        };
+        add("user", &request);
+        add("assistant", "Started");
+        let short = sessions(&tx).unwrap();
+        assert_eq!(short.matches("#1 ").count(), 1);
+        assert!(short.contains(&format!("began: {request}")));
+        assert!(short.contains("#2 assistant: Started"));
+
+        add("user", "Second request");
+        add("assistant", "Working");
+        add("summary", "Remaining work");
+        let long = sessions(&tx).unwrap();
+        assert!(long.contains("#1 began:") && !long.contains("keep the boundary"));
+        assert!(!long.contains("#2 "));
+        assert!(long.contains("#3 user: Second request"));
+        assert!(long.contains("#4 assistant: Working"));
+        assert!(long.contains("#5 summary: Remaining work"));
     }
 
     #[test]

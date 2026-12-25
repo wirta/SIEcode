@@ -1,0 +1,1162 @@
+// Copyright (C) 2026 Pursi Media Oy
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! What an edit leaves behind: a definition it removed, or a function whose parameters it
+//! changed, that other places still name. A compiler sees the code that names it, but not a
+//! member named in a string for reflection, a shader parameter set by name, data or a
+//! document. The agent hears it without asking: Claude Code runs `siecode hook` after each
+//! edit, Codex is told while its turn runs and the local agent finds it in the edit's result.
+
+use crate::{code_map, code_parser, file_review, project_search, short_text};
+use regex::Regex;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::LazyLock;
+use std::sync::atomic::AtomicBool;
+
+/// Names reported for one edit.
+const MAX_NAMES: usize = 4;
+/// Names looked up for one edit. An edit that removes more is a rewrite.
+const MAX_CHECKED: usize = 64;
+/// Places shown for one name.
+const MAX_PLACES: usize = 5;
+/// Files searched for one name, best matches first.
+const MAX_FILES: usize = 200;
+
+/// Claude Code's PostToolUse hook. `event` is what Claude Code sends on standard input; the
+/// answer, for standard output, adds the notice to the agent's context. `started` is the
+/// folder Claude Code started in, which it names in `CLAUDE_PROJECT_DIR`: the event names
+/// only the current folder, which a `cd` may have moved into the project's subfolder. Any
+/// failure says nothing, so the hook never stands in the way of an edit.
+pub fn hook(event: &str, started: Option<&Path>) -> Option<String> {
+    let event: Value = serde_json::from_str(event).ok()?;
+    let tool = event["tool_name"].as_str()?;
+    if event["hook_event_name"] != "PostToolUse" || !matches!(tool, "Edit" | "MultiEdit" | "Write")
+    {
+        return None;
+    }
+    let project = match started {
+        Some(started) => started,
+        None => Path::new(event["cwd"].as_str()?),
+    };
+    let file = event["tool_input"]["file_path"].as_str()?;
+    let name = file_review::project_relative(project, file).ok()?;
+    let after = file_review::read_lossy(project, &name).ok()?;
+    let original = event["tool_response"]["originalFile"].as_str();
+    // Claude Code reports the text with "\n" line ends where the file keeps "\r\n". Unless
+    // both texts end lines alike, every line would differ. Line numbers stay the same.
+    let after = if original.is_none_or(|text| !text.contains('\r')) && after.contains("\r\n") {
+        after.replace("\r\n", "\n")
+    } else {
+        after
+    };
+    // A new file has no earlier text, and nothing can have named it yet.
+    let before = match original {
+        Some(before) => before.to_owned(),
+        None => undo(&after, &event["tool_input"])?,
+    };
+    let notice = check(project, &name, &before, &after)?;
+    Some(
+        json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": notice}})
+            .to_string(),
+    )
+}
+
+/// The text before one replacement, for a client that sends only the replaced text.
+fn undo(after: &str, input: &Value) -> Option<String> {
+    let (old, new) = (input["old_string"].as_str()?, input["new_string"].as_str()?);
+    if new.is_empty() || !after.contains(new) {
+        return None;
+    }
+    Some(if input["replace_all"] == true {
+        after.replace(new, old)
+    } else {
+        after.replacen(new, old, 1)
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    Removed,
+    Parameters,
+}
+
+/// How a place names something, in the order the notice lists them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum How {
+    Code,
+    String,
+    Data,
+    Comment,
+    Document,
+}
+
+impl How {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Code => "code",
+            Self::String => "in a string",
+            Self::Data => "in data",
+            Self::Comment => "in a comment",
+            Self::Document => "in documentation",
+        }
+    }
+}
+
+struct Place {
+    how: How,
+    path: String,
+    line: usize,
+    text: String,
+}
+
+/// What other places still name what the edit of `path` removed or changed, as a notice for
+/// the agent. Nothing when nothing does. Other files are searched only in a project that
+/// SIECode already indexes.
+pub fn check(project: &Path, path: &str, before: &str, after: &str) -> Option<String> {
+    let old = definitions(path, before);
+    if old.is_empty() {
+        return None;
+    }
+    // Most edits change only a body, and a large file takes long to read again. A definition
+    // can go only where its name is written less often, and parameters change only where
+    // a function's header or its overloads do.
+    let (old_lines, new_lines) = changed_lines(before, after);
+    let (was, is) = (&before[old_lines.clone()], &after[new_lines]);
+    // How often the changed lines name `name` before and after the edit. Words are counted
+    // once, since a rewrite changes every line of a file that defines thousands of names.
+    let (was_words, is_words) = (words(was), words(is));
+    let times = |name: &str| {
+        if name.chars().all(word_char) {
+            let times = |words: &HashMap<&str, usize>| words.get(name).copied().unwrap_or(0);
+            (times(&was_words), times(&is_words))
+        } else {
+            (count(was, name), count(is, name))
+        }
+    };
+    let reached = old.iter().any(|(name, defined)| {
+        let (gone, added) = times(name);
+        let header =
+            |&(start, end): &(usize, usize)| start <= old_lines.end && end >= old_lines.start;
+        gone > added
+            || (defined.lists.is_some() && (gone != added || defined.headers.iter().any(header)))
+    });
+    if !reached {
+        return None;
+    }
+    let new = definitions(path, after);
+    let mut asked = Vec::new();
+    for (name, defined) in &old {
+        let change = match new.get(name) {
+            // A parser that lost its place in a broken edit forgets definitions it still
+            // reads, so the name itself must have gone from the text too.
+            None if {
+                let (gone, added) = times(name);
+                added < gone
+            } =>
+            {
+                Change::Removed
+            }
+            Some(now) if defined.lists.is_some() && now.lists != defined.lists => {
+                Change::Parameters
+            }
+            _ => continue,
+        };
+        asked.push((name.as_str(), change));
+    }
+    if asked.is_empty() || asked.len() > MAX_CHECKED {
+        return None;
+    }
+    let index = project
+        .join(".siecode/local.sqlite")
+        .is_file()
+        .then(|| project_search::sync(project, &AtomicBool::new(false)).ok())
+        .flatten();
+    let mut found = Vec::new();
+    for (name, change) in asked {
+        let files = index.as_ref().map_or_else(Vec::new, |index| {
+            project_search::best_files(&index.db, name, MAX_FILES).unwrap_or_default()
+        });
+        // The map does not read shaders, and effects often declare the same parameter.
+        let elsewhere = index
+            .as_ref()
+            .is_some_and(|index| defined_elsewhere(&index.db, name, path))
+            || files.iter().any(|file| {
+                file.path != path && shader(&file.path) && shader_names(&file.body).contains(name)
+            });
+        // Code elsewhere may name another definition of the same name, and a changed
+        // parameter list is the compiler's to check, except where a string names it.
+        let strings_only = elsewhere || change == Change::Parameters;
+        let mut places = Vec::new();
+        if !strings_only {
+            places.extend(scan(path, after, name));
+        }
+        for file in files
+            .iter()
+            .filter(|file| file.path != path && !file.outline)
+        {
+            places.extend(
+                scan(&file.path, &file.body, name)
+                    .into_iter()
+                    .filter(|place| !strings_only || place.how == How::String),
+            );
+        }
+        if !places.is_empty() {
+            // An archive holds what no longer applies, so its places come last of their kind.
+            places.sort_by_cached_key(|place| {
+                (
+                    place.how,
+                    code_map::archived(&place.path),
+                    place.path.clone(),
+                    place.line,
+                )
+            });
+            found.push((name, change, elsewhere, places));
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    // What no compiler would catch first, then the names that reach the most files.
+    found.sort_by_cached_key(|(name, _, _, places)| {
+        let files: BTreeSet<_> = places.iter().map(|place| &place.path).collect();
+        let strings = places.iter().any(|place| place.how == How::String);
+        (!strings, std::cmp::Reverse(files.len()), *name)
+    });
+    let mut notice = String::from(
+        "SIECode checked this edit. Other places still name what it removed or changed:\n",
+    );
+    for (name, change, elsewhere, places) in found.iter().take(MAX_NAMES) {
+        let what = match change {
+            Change::Removed => "is no longer defined in",
+            Change::Parameters => "has other parameters in",
+        };
+        // A string may then mean the other definition.
+        let also = if *elsewhere {
+            " (other files define it too)"
+        } else {
+            ""
+        };
+        let _ = writeln!(notice, "{name} {what} {path}{also}:");
+        for place in places.iter().take(MAX_PLACES) {
+            let _ = writeln!(
+                notice,
+                "  {}:{} {}: {}",
+                place.path,
+                place.line,
+                place.how.label(),
+                place.text
+            );
+        }
+        if places.len() > MAX_PLACES {
+            let files: BTreeSet<_> = places.iter().map(|place| &place.path).collect();
+            let _ = writeln!(
+                notice,
+                "  and {} more places, in {} files in all",
+                places.len() - MAX_PLACES,
+                files.len()
+            );
+        }
+    }
+    if found.len() > MAX_NAMES {
+        let _ = writeln!(notice, "and {} more names", found.len() - MAX_NAMES);
+    }
+    if found
+        .iter()
+        .any(|(_, _, _, places)| places.iter().any(|place| place.how == How::String))
+    {
+        notice.push_str(
+            "A name in a string is often reflection or a binding by name, which no compiler checks.\n",
+        );
+    }
+    Some(notice)
+}
+
+/// What a file defines under one name.
+#[derive(Default)]
+struct Defined {
+    /// Each function's parameter lists; none for other kinds.
+    lists: Option<BTreeSet<String>>,
+    /// Where each function's header, up to the end of its parameters, lies in the text.
+    headers: Vec<(usize, usize)>,
+}
+
+/// The names a file defines, with each function's parameter lists.
+fn definitions(path: &str, text: &str) -> BTreeMap<String, Defined> {
+    let mut found = BTreeMap::new();
+    if code_parser::supports(path) {
+        for definition in code_parser::parse(path, text).definitions {
+            if definition.test || definition.kind == "impl" || definition.name.chars().count() < 3 {
+                continue;
+            }
+            let callable = matches!(definition.kind, "fn" | "method");
+            let entry = found
+                .entry(definition.name.clone())
+                .or_insert_with(|| Defined {
+                    lists: callable.then(BTreeSet::new),
+                    headers: Vec::new(),
+                });
+            if let Some(lists) = &mut entry.lists {
+                lists.insert(parameters(&definition.signature, &definition.name).to_owned());
+                entry
+                    .headers
+                    .push((definition.start, header_end(text, &definition)));
+            }
+        }
+    } else if shader(path) {
+        for name in shader_names(text) {
+            if name.chars().count() >= 3 {
+                found.entry(name).or_default();
+            }
+        }
+    }
+    found
+}
+
+/// Where a definition's header ends in the text. The signature is the header with its
+/// whitespace collapsed and the comma that ends a list split over lines left out, so the
+/// header ends where the text has matched the signature's last other character. A shortened
+/// signature, or one the text does not match, gives the whole definition.
+fn header_end(text: &str, definition: &code_parser::Definition) -> usize {
+    let start = definition.start;
+    let whole = definition.end.max(start);
+    if definition.signature.ends_with('…') || !text.is_char_boundary(start) {
+        return whole;
+    }
+    let mut expected = definition
+        .signature
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .peekable();
+    for (at, c) in text[start..]
+        .char_indices()
+        .filter(|(_, c)| !c.is_whitespace())
+    {
+        match expected.peek() {
+            Some(&next) if next == c => {
+                expected.next();
+                if expected.peek().is_none() {
+                    return start + at + c.len_utf8();
+                }
+            }
+            Some(')') if c == ',' => {}
+            _ => return whole,
+        }
+    }
+    whole
+}
+
+/// The whole lines that differ between two texts: where they lie in the first and in the
+/// second. Text outside them is the same in both, and a word never crosses a line.
+fn changed_lines(before: &str, after: &str) -> (Range<usize>, Range<usize>) {
+    let (old, new) = (before.as_bytes(), after.as_bytes());
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(old.len().min(new.len()) - prefix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let start = old[..prefix]
+        .iter()
+        .rposition(|&c| c == b'\n')
+        .map_or(0, |at| at + 1);
+    let end = |text: &[u8]| {
+        let from = text.len() - suffix;
+        text[from..]
+            .iter()
+            .position(|&c| c == b'\n')
+            .map_or(text.len(), |at| from + at)
+    };
+    (start..end(old), start..end(new))
+}
+
+/// The parameter list of a signature, or the whole signature when it has none.
+fn parameters<'a>(signature: &'a str, name: &str) -> &'a str {
+    let Some(at) = signature.find(name) else {
+        return signature;
+    };
+    let rest = &signature[at + name.len()..];
+    let Some(open) = rest.find('(') else {
+        return signature;
+    };
+    let mut depth = 0;
+    for (index, c) in rest[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &rest[open..=open + index];
+                }
+            }
+            _ => {}
+        }
+    }
+    signature
+}
+
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Where `name` stands as a whole word in `line`, matching case.
+fn occurrences<'a>(line: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    line.match_indices(name)
+        .map(|(at, _)| at)
+        .filter(move |&at| {
+            !line[..at].chars().next_back().is_some_and(word_char)
+                && !line[at + name.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(word_char)
+        })
+}
+
+fn count(text: &str, name: &str) -> usize {
+    text.lines()
+        .map(|line| occurrences(line, name).count())
+        .sum()
+}
+
+/// How often each word stands whole in a text: for a name of word characters, the same as
+/// `count`.
+fn words(text: &str) -> HashMap<&str, usize> {
+    let mut found = HashMap::new();
+    for word in text
+        .split(|c: char| !word_char(c))
+        .filter(|word| !word.is_empty())
+    {
+        *found.entry(word).or_insert(0) += 1;
+    }
+    found
+}
+
+/// A name that a word of prose rarely is: it has an inner capital, a digit or an underscore.
+fn distinctive(name: &str) -> bool {
+    name.contains('_')
+        || name.chars().any(|c| c.is_ascii_digit())
+        || name.chars().skip(1).any(char::is_uppercase)
+}
+
+fn extension(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.')
+        .map_or_else(String::new, |(_, extension)| extension.to_ascii_lowercase())
+}
+
+/// The lines of a file that name `name`, one place per line.
+fn scan(path: &str, text: &str, name: &str) -> Vec<Place> {
+    if !text.contains(name) {
+        return Vec::new();
+    }
+    let extension = extension(path);
+    let document = matches!(
+        extension.as_str(),
+        "md" | "markdown" | "txt" | "rst" | "adoc"
+    );
+    let data = matches!(
+        extension.as_str(),
+        "json"
+            | "jsonc"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "xml"
+            | "csv"
+            | "tsv"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "xaml"
+            | "resx"
+            | "plist"
+    );
+    let mut places = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let how = occurrences(line, name).find_map(|at| {
+            if document {
+                return distinctive(name).then_some(How::Document);
+            }
+            match position(&extension, line, at) {
+                // Prose in a string, such as a label, is not a binding.
+                Position::String(literal) if literal.chars().any(char::is_whitespace) => None,
+                Position::String(_) if data => Some(How::Data),
+                Position::String(_) => Some(How::String),
+                Position::Comment => distinctive(name).then_some(How::Comment),
+                Position::Code if data => Some(How::Data),
+                Position::Code => Some(How::Code),
+            }
+        });
+        if let Some(how) = how {
+            places.push(Place {
+                how,
+                path: path.to_owned(),
+                line: index + 1,
+                text: short_text(line.trim(), 110),
+            });
+        }
+    }
+    places
+}
+
+enum Position<'a> {
+    Code,
+    Comment,
+    /// Inside a string literal, with the literal's text.
+    String(&'a str),
+}
+
+/// Whether the text at byte `at` of a line is code, a comment or inside a string. Only the
+/// line itself is read, so this is a guess, and good enough for a notice.
+fn position<'a>(extension: &str, line: &'a str, at: usize) -> Position<'a> {
+    let hash_comments = matches!(
+        extension,
+        "py" | "sh" | "bash" | "ps1" | "psm1" | "rb" | "pl" | "toml" | "yaml" | "yml" | "r"
+    );
+    let single_quotes = matches!(
+        extension,
+        "py" | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "ts"
+            | "tsx"
+            | "php"
+            | "rb"
+            | "sh"
+            | "bash"
+            | "ps1"
+            | "psm1"
+            | "lua"
+            | "sql"
+            | "pl"
+            | "yaml"
+            | "yml"
+            | "toml"
+    );
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("//")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with("* ")
+        || trimmed == "*"
+        || hash_comments && trimmed.starts_with('#')
+        || matches!(extension, "sql" | "lua") && trimmed.starts_with("--")
+    {
+        return Position::Comment;
+    }
+    // Delimiters are ASCII, so stepping by byte never mistakes part of another character.
+    let bytes = line.as_bytes();
+    let mut quote: Option<(u8, usize)> = None;
+    let mut index = 0;
+    while index < at {
+        let c = bytes[index];
+        if let Some((open, _)) = quote {
+            if c == b'\\' {
+                index += 1;
+            } else if c == open {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match c {
+            b'"' | b'`' => quote = Some((c, index + 1)),
+            b'\'' if single_quotes => quote = Some((c, index + 1)),
+            // A character such as '"' where strings take double quotes.
+            b'\'' => {
+                if let Some(length) = char_literal(&line[index..]) {
+                    index += length;
+                    continue;
+                }
+            }
+            b'/' if line[index..].starts_with("//") => return Position::Comment,
+            b'/' if line[index..].starts_with("/*") && !line[index..at].contains("*/") => {
+                return Position::Comment;
+            }
+            b'#' if hash_comments => return Position::Comment,
+            _ => {}
+        }
+        index += 1;
+    }
+    match quote {
+        Some((open, start)) => {
+            let end = line[at..]
+                .find(char::from(open))
+                .map_or(line.len(), |end| at + end);
+            Position::String(&line[start..end])
+        }
+        None => Position::Code,
+    }
+}
+
+/// The length of the character literal `text` begins with, such as `'"'` or `'\n'`. A Rust
+/// lifetime has no closing quote, so it is none.
+fn char_literal(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices().skip(1);
+    let (_, first) = chars.next()?;
+    if first == '\\' {
+        let escaped = text[2..].chars().next()?;
+        let from = 2 + escaped.len_utf8();
+        return text[from..]
+            .char_indices()
+            .take(10)
+            .find(|(_, c)| *c == '\'')
+            .map(|(at, _)| from + at + 1);
+    }
+    let (end, close) = chars.next()?;
+    (close == '\'' && first != '\'').then_some(end + 1)
+}
+
+/// Whether a file other than `path` defines the name, so code that names it may mean that one.
+fn defined_elsewhere(db: &Connection, name: &str, path: &str) -> bool {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM code_symbols s JOIN source_files f ON f.id = s.file
+         WHERE s.name = ?1 AND f.path <> ?2 AND s.kind <> 'impl')",
+        [name, path],
+        |row| row.get(0),
+    )
+    .unwrap_or(false)
+}
+
+fn shader(path: &str) -> bool {
+    matches!(
+        extension(path).as_str(),
+        "fx" | "fxh"
+            | "hlsl"
+            | "hlsli"
+            | "glsl"
+            | "vert"
+            | "frag"
+            | "geom"
+            | "comp"
+            | "tesc"
+            | "tese"
+            | "cginc"
+            | "compute"
+            | "shader"
+            | "usf"
+            | "ush"
+    )
+}
+
+/// The names a shader declares where code can reach them: parameters, textures, samplers,
+/// structures, functions, macros, techniques and passes, at the top level or in a constant
+/// buffer. Code elsewhere sets many of them by name.
+fn shader_names(text: &str) -> BTreeSet<String> {
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?:#\s*define|technique\d*|pass|struct|cbuffer|tbuffer)\s+([A-Za-z_]\w*)")
+            .expect("shader block pattern")
+    });
+    static DECLARED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^\s*(?:(?:uniform|static|extern|shared|const|volatile|row_major|column_major|",
+            r"precise|groupshared|nointerpolation|in|out|inout|attribute|varying|flat|smooth|",
+            r"noperspective|highp|mediump|lowp|readonly|writeonly|coherent|restrict|buffer|",
+            r"layout\s*\([^)]*\))\s+)*",
+            r"[A-Za-z_]\w*(?:\s*<[^>]*>)?\s+([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?(?:[:=;<({,]|$)"
+        ))
+        .expect("shader declaration pattern")
+    });
+    let mut names = BTreeSet::new();
+    let mut depth = 0usize;
+    // The depths at which a constant buffer's members are declared.
+    let mut buffers = Vec::new();
+    // A buffer whose opening brace is still to come.
+    let mut buffer = false;
+    for line in uncommented(text).lines() {
+        if depth == 0 || buffers.last() == Some(&depth) {
+            if let Some(name) = NAMED.captures(line).and_then(|found| found.get(1)) {
+                names.insert(name.as_str().to_owned());
+            } else if let Some(name) = DECLARED.captures(line).and_then(|found| found.get(1)) {
+                names.insert(name.as_str().to_owned());
+                names.extend(declared_with(&line[name.end()..]));
+            }
+        }
+        buffer |= NAMED
+            .captures(line)
+            .is_some_and(|found| found[0].contains("buffer"));
+        for c in line.chars() {
+            match c {
+                '{' => {
+                    depth += 1;
+                    if std::mem::take(&mut buffer) {
+                        buffers.push(depth);
+                    }
+                }
+                '}' => {
+                    if buffers.last() == Some(&depth) {
+                        buffers.pop();
+                    }
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+        }
+    }
+    names
+}
+
+/// The names a declaration such as `float a, b = 1, c[2];` declares after its first, from the
+/// text that follows the first name. A function's parameters are not among them.
+fn declared_with(rest: &str) -> Vec<String> {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?(?:[:=]|$)")
+            .expect("declarator pattern")
+    });
+    if rest.trim_start().starts_with('(') {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    let mut depth = 0usize;
+    let mut start = None;
+    for (at, c) in rest.char_indices().chain([(rest.len(), ';')]) {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' | ';' if depth == 0 => {
+                if let Some(from) = start
+                    && let Some(name) = NAME
+                        .captures(&rest[from..at])
+                        .and_then(|found| found.get(1))
+                {
+                    names.push(name.as_str().to_owned());
+                }
+                if c == ';' {
+                    break;
+                }
+                start = Some(at + 1);
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+/// The text without `//` and `/* */` comments, keeping its lines.
+fn uncommented(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let line = rest.find("//");
+        let block = rest.find("/*");
+        match (line, block) {
+            (Some(at), block) if block.is_none_or(|block| at < block) => {
+                out.push_str(&rest[..at]);
+                rest = &rest[at..];
+                rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            }
+            (_, Some(at)) => {
+                out.push_str(&rest[..at]);
+                let end = rest[at + 2..]
+                    .find("*/")
+                    .map_or(rest.len(), |end| at + 2 + end + 2);
+                out.extend(rest[at..end].chars().filter(|c| *c == '\n'));
+                rest = &rest[end..];
+            }
+            _ => {
+                out.push_str(rest);
+                rest = "";
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    const RENDERER: &str = "class Renderer\n{\n    private int _rippleVertices;\n    public void Rain(float time, int wind) { _rippleVertices = wind; }\n    public void Draw() { Rain(1, 2); }\n}\n";
+    const CHECKS: &str = "class Checks\n{\n    void Run(Renderer renderer)\n    {\n        var count = Field<int>(renderer, \"_rippleVertices\");\n        Call(renderer, \"Rain\", 1f, 2);\n        Log(\"Rain falls on _rippleVertices\");\n    }\n}\n";
+
+    /// A project with an index, as SIECode keeps it, and the edited file's text before.
+    fn indexed(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        project_search::sync(root.path(), &AtomicBool::new(false)).unwrap();
+        root
+    }
+
+    fn edit(root: &Path, path: &str, old: &str, new: &str) -> (String, String) {
+        let before = fs::read_to_string(root.join(path)).unwrap();
+        let after = before.replacen(old, new, 1);
+        assert_ne!(before, after, "the edit must change {path}");
+        fs::write(root.join(path), &after).unwrap();
+        (before, after)
+    }
+
+    #[test]
+    fn a_removed_field_still_named_by_reflection_is_reported() {
+        let root = indexed(&[("Renderer.cs", RENDERER), ("Checks.cs", CHECKS)]);
+        let (before, after) = edit(
+            root.path(),
+            "Renderer.cs",
+            "    private int _rippleVertices;\n",
+            "",
+        );
+        let notice = check(root.path(), "Renderer.cs", &before, &after).unwrap();
+        assert!(
+            notice.contains("_rippleVertices is no longer defined in Renderer.cs:"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains(
+                "Checks.cs:5 in a string: var count = Field<int>(renderer, \"_rippleVertices\");"
+            ),
+            "{notice}"
+        );
+        // The rest of the edited file still assigns it, which only a compiler would catch.
+        assert!(notice.contains("Renderer.cs:3 code:"), "{notice}");
+        // A sentence that mentions the name is not a binding.
+        assert!(!notice.contains("Checks.cs:7"), "{notice}");
+        assert!(notice.contains("no compiler checks"), "{notice}");
+    }
+
+    #[test]
+    fn changed_parameters_report_only_strings_that_name_the_function() {
+        let root = indexed(&[("Renderer.cs", RENDERER), ("Checks.cs", CHECKS)]);
+        let (before, after) = edit(
+            root.path(),
+            "Renderer.cs",
+            "Rain(float time, int wind)",
+            "Rain(float time)",
+        );
+        let notice = check(root.path(), "Renderer.cs", &before, &after).unwrap();
+        assert!(
+            notice.contains("Rain has other parameters in Renderer.cs:"),
+            "{notice}"
+        );
+        assert!(notice.contains("Checks.cs:6 in a string:"), "{notice}");
+        // The call in code is the compiler's to check.
+        assert!(!notice.contains("Renderer.cs:5"), "{notice}");
+        assert!(!notice.contains("_rippleVertices"), "{notice}");
+    }
+
+    #[test]
+    fn a_later_line_of_a_signature_and_a_new_overload_count_but_a_body_edit_is_quiet() {
+        let lib = "class Lib\n{\n    public static bool Check(\n        string path,\n        int depth)\n    {\n        return true;\n    }\n}\n";
+        let calls =
+            "class Calls\n{\n    void Run() { var m = typeof(Lib).GetMethod(\"Check\"); }\n}\n";
+        let root = indexed(&[("Lib.cs", lib), ("Calls.cs", calls)]);
+        // A body edit reaches no header and takes no name away, so the text after it is
+        // never parsed.
+        let body = lib.replace("return true;", "return depth > 0;");
+        assert_eq!(check(root.path(), "Lib.cs", lib, &body), None);
+        // Only the last line of the signature changes.
+        let later = lib.replace("int depth)", "long depth)");
+        let notice = check(root.path(), "Lib.cs", lib, &later).unwrap();
+        assert!(
+            notice.contains("Check has other parameters in Lib.cs:"),
+            "{notice}"
+        );
+        assert!(notice.contains("Calls.cs:3 in a string:"), "{notice}");
+        // A new overload makes a lookup by name ambiguous.
+        let overload = lib.replace(
+            "        return true;\n    }\n",
+            "        return true;\n    }\n\n    public static bool Check(string path) { return true; }\n",
+        );
+        let notice = check(root.path(), "Lib.cs", lib, &overload).unwrap();
+        assert!(
+            notice.contains("Check has other parameters in Lib.cs:"),
+            "{notice}"
+        );
+        // A signature leaves out the comma that ends a list split over lines, so a parameter
+        // added on the line of the closing parenthesis still reaches the header.
+        let rust = "pub fn check_all(\n    project: &str,\n    path: &str,\n) {\n}\n";
+        let registry = "fn register() {\n    table.insert(\"check_all\", check_all);\n}\n";
+        let root = indexed(&[("src/lib.rs", rust), ("src/registry.rs", registry)]);
+        let added = rust.replace(") {", "    strict: bool,\n) {");
+        let notice = check(root.path(), "src/lib.rs", rust, &added).unwrap();
+        assert!(
+            notice.contains("check_all has other parameters in src/lib.rs:"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("src/registry.rs:2 in a string:"),
+            "{notice}"
+        );
+        let body = rust.replace("{\n}", "{\n    let _ = path;\n}");
+        assert_eq!(check(root.path(), "src/lib.rs", rust, &body), None);
+        // The changed lines are whole lines in both texts.
+        assert_eq!(changed_lines("a\nb\nc\n", "a\nx\nc\n"), (2..3, 2..3));
+        assert_eq!(changed_lines("a\nb\n", "a\nx\nb\n"), (2..3, 2..5));
+        assert_eq!(changed_lines("ab", "ab ✓"), (0..2, 0..6));
+    }
+
+    #[test]
+    fn a_shader_parameter_removed_while_code_sets_it_by_name_is_reported() {
+        let effect = "// Rain streaks\nfloat2 Wind;\nfloat Streak = 1;\ncbuffer Frame\n{\n    float4x4 ViewProjection;\n};\nfloat4 Shade(float2 uv : TEXCOORD0) : COLOR0\n{\n    float2 local = uv * Wind;\n    return float4(local, Streak, 1);\n}\ntechnique Precipitation { pass Fall { PixelShader = compile ps_3_0 Shade(); } }\n";
+        assert_eq!(
+            shader_names(effect).into_iter().collect::<Vec<_>>(),
+            [
+                "Frame",
+                "Precipitation",
+                "Shade",
+                "Streak",
+                "ViewProjection",
+                "Wind"
+            ]
+        );
+        let code = "class Rain\n{\n    void Apply(Effect effect, Vector2 wind)\n    {\n        var p = effect.Parameters;\n        p[\"Wind\"].SetValue(wind);\n        p[\"ViewProjection\"].SetValue(Matrix.Identity);\n    }\n}\n";
+        let root = indexed(&[("Effects/Rain.fx", effect), ("Rain.cs", code)]);
+        let (before, after) = edit(root.path(), "Effects/Rain.fx", "float2 Wind;\n", "");
+        let notice = check(root.path(), "Effects/Rain.fx", &before, &after).unwrap();
+        assert!(
+            notice.contains("Wind is no longer defined in Effects/Rain.fx:"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("Rain.cs:6 in a string: p[\"Wind\"].SetValue(wind);"),
+            "{notice}"
+        );
+        assert!(notice.contains("Effects/Rain.fx:9 code:"), "{notice}");
+        assert!(!notice.contains("ViewProjection"), "{notice}");
+
+        // One declaration can name several parameters; a function's parameters are not among them.
+        assert_eq!(
+            shader_names("float HasLocalDepth,RevealRadiusTiles = 2,Offsets[4] : register(c4);\nfloat4 Blend(float a, float b) { return a; }\n")
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["Blend", "HasLocalDepth", "Offsets", "RevealRadiusTiles"]
+        );
+        // Another effect that declares the parameter too uses its own, so only the strings
+        // that set it by name are reported, and the notice says that it is defined elsewhere.
+        let snow = "float Depth,Wind;\nfloat4 Drift(float2 uv : TEXCOORD0) : COLOR0 { return float4(uv * Wind, Depth, 1); }\n";
+        let root = indexed(&[
+            ("Effects/Rain.fx", effect),
+            ("Effects/Snow.fx", snow),
+            ("Rain.cs", code),
+        ]);
+        let (before, after) = edit(root.path(), "Effects/Rain.fx", "float2 Wind;\n", "");
+        let notice = check(root.path(), "Effects/Rain.fx", &before, &after).unwrap();
+        assert!(
+            notice.contains(
+                "Wind is no longer defined in Effects/Rain.fx (other files define it too):"
+            ),
+            "{notice}"
+        );
+        assert!(notice.contains("Rain.cs:6 in a string:"), "{notice}");
+        assert!(
+            !notice.contains("Snow.fx") && !notice.contains("Rain.fx:9"),
+            "{notice}"
+        );
+    }
+
+    #[test]
+    fn nothing_is_reported_when_the_edit_takes_every_use_with_it() {
+        let root = indexed(&[
+            (
+                "lib.py",
+                "def area(width, height):\n    return width * height\n\nprint(area(2, 3))\n",
+            ),
+            ("notes.md", "Area is width times height.\n"),
+        ]);
+        let (before, after) = edit(
+            root.path(),
+            "lib.py",
+            "def area(width, height):\n    return width * height\n\nprint(area(2, 3))\n",
+            "print(6)\n",
+        );
+        assert_eq!(check(root.path(), "lib.py", &before, &after), None);
+        // A broken edit that hides a definition from the parser, but not its text, is quiet.
+        let broken = "def ok():\n    pass\n\ndef area(width, height:\n    return width * height\n";
+        assert_eq!(
+            check(
+                root.path(),
+                "lib.py",
+                "def ok():\n    pass\n\ndef area(width, height):\n    return width * height\n",
+                broken
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_name_defined_elsewhere_reports_only_strings_that_bind_it() {
+        let root = indexed(&[
+            ("a.py", "def refresh():\n    pass\n"),
+            ("b.py", "def refresh():\n    pass\n"),
+            (
+                "c.py",
+                "from a import refresh\nrefresh()\nhandlers = {'refresh': refresh}\nlabel = 'refresh the page'\n",
+            ),
+            ("guide.md", "Call refresh after loading.\n"),
+        ]);
+        let (before, after) = edit(root.path(), "a.py", "def refresh():\n    pass\n", "");
+        let notice = check(root.path(), "a.py", &before, &after).unwrap();
+        assert!(notice.contains("c.py:3 in a string:"), "{notice}");
+        // Code may mean the other definition, a label is prose and an ordinary word in
+        // documentation is not a reference.
+        assert!(!notice.contains("c.py:2"), "{notice}");
+        assert!(!notice.contains("c.py:4"), "{notice}");
+        assert!(!notice.contains("guide.md"), "{notice}");
+    }
+
+    #[test]
+    fn a_distinctive_name_in_documentation_and_data_is_reported() {
+        let root = indexed(&[
+            (
+                "src/weather.rs",
+                "pub fn advance_season_coverage() {}\npub fn keep() {}\n",
+            ),
+            ("docs/weather.md", "`advance_season_coverage` melts snow.\n"),
+            (
+                "data/hooks.json",
+                "{\"after_turn\": \"advance_season_coverage\"}\n",
+            ),
+        ]);
+        let (before, after) = edit(
+            root.path(),
+            "src/weather.rs",
+            "pub fn advance_season_coverage() {}\n",
+            "",
+        );
+        let notice = check(root.path(), "src/weather.rs", &before, &after).unwrap();
+        assert!(notice.contains("data/hooks.json:1 in data:"), "{notice}");
+        assert!(
+            notice.contains("docs/weather.md:1 in documentation:"),
+            "{notice}"
+        );
+        let data = notice.find("in data").unwrap();
+        assert!(data < notice.find("in documentation").unwrap(), "{notice}");
+    }
+
+    #[test]
+    fn without_an_index_only_the_edited_file_is_read() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("Checks.cs"), CHECKS).unwrap();
+        let after = RENDERER.replacen("    private int _rippleVertices;\n", "", 1);
+        let notice = check(root.path(), "Renderer.cs", RENDERER, &after).unwrap();
+        assert!(notice.contains("Renderer.cs:3 code:"), "{notice}");
+        assert!(!notice.contains("Checks.cs"), "{notice}");
+        assert!(!root.path().join(".siecode").exists());
+    }
+
+    #[test]
+    fn the_hook_answers_claude_code_with_context_for_the_agent() {
+        let root = indexed(&[("Renderer.cs", RENDERER), ("Checks.cs", CHECKS)]);
+        let (before, _) = edit(
+            root.path(),
+            "Renderer.cs",
+            "    private int _rippleVertices;\n",
+            "",
+        );
+        let file = root.path().join("Renderer.cs");
+        let event = json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Edit",
+            "cwd": root.path(),
+            "tool_input": {"file_path": file, "old_string": "    private int _rippleVertices;\n", "new_string": ""},
+            "tool_response": {"originalFile": before},
+        });
+        let notice = |event: &Value, started: Option<&Path>| {
+            let answer: Value = serde_json::from_str(&hook(&event.to_string(), started)?).unwrap();
+            assert_eq!(answer["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+            Some(
+                answer["hookSpecificOutput"]["additionalContext"]
+                    .as_str()?
+                    .to_owned(),
+            )
+        };
+        assert!(
+            notice(&event, None)
+                .unwrap()
+                .contains("Checks.cs:5 in a string:")
+        );
+        // The file keeps "\r\n" line ends, which Claude Code reports as "\n".
+        let after = fs::read_to_string(&file).unwrap();
+        fs::write(&file, after.replace('\n', "\r\n")).unwrap();
+        let crlf = notice(&event, None).unwrap();
+        assert!(crlf.contains("Checks.cs:5 in a string:"), "{crlf}");
+        assert!(crlf.contains("Renderer.cs:3 code:"), "{crlf}");
+        // After a cd into a subfolder the project is still where Claude Code started.
+        let mut moved = event.clone();
+        fs::create_dir(root.path().join("docs")).unwrap();
+        moved["cwd"] = json!(root.path().join("docs"));
+        assert_eq!(notice(&moved, None), None);
+        assert!(
+            notice(&moved, Some(root.path()))
+                .unwrap()
+                .contains("Checks.cs:5 in a string:")
+        );
+        // Another event, a new file or a file outside the project says nothing.
+        let mut other = event.clone();
+        other["hook_event_name"] = json!("PreToolUse");
+        assert_eq!(hook(&other.to_string(), None), None);
+        let mut created = event.clone();
+        created["tool_name"] = json!("Write");
+        created["tool_response"] = json!({"originalFile": null});
+        created["tool_input"] = json!({"file_path": file, "content": "class Renderer {}"});
+        assert_eq!(hook(&created.to_string(), None), None);
+        let mut outside = event;
+        outside["tool_input"]["file_path"] = json!(r"C:\elsewhere\Renderer.cs");
+        assert_eq!(hook(&outside.to_string(), None), None);
+        assert_eq!(hook("not json", None), None);
+    }
+
+    #[test]
+    fn an_older_client_without_the_original_file_is_undone_once() {
+        let input = json!({"old_string": "fn a() {}", "new_string": "fn b() {}"});
+        assert_eq!(
+            undo("fn b() {}\nfn b() {}\n", &input).as_deref(),
+            Some("fn a() {}\nfn b() {}\n")
+        );
+        let all = json!({"old_string": "x", "new_string": "y", "replace_all": true});
+        assert_eq!(undo("y y", &all).as_deref(), Some("x x"));
+        let deleted = json!({"old_string": "fn a() {}", "new_string": ""});
+        assert_eq!(undo("", &deleted), None);
+    }
+
+    #[test]
+    fn positions_tell_code_comments_and_strings_apart() {
+        let at = |line: &str, name: &str| line.find(name).unwrap();
+        let line = "let a = call(\"name\"); // name";
+        assert!(matches!(
+            position("rs", line, at(line, "name")),
+            Position::String("name")
+        ));
+        assert!(matches!(
+            position("rs", line, line.rfind("name").unwrap()),
+            Position::Comment
+        ));
+        let line = "x = 'name' # name";
+        assert!(matches!(
+            position("py", line, at(line, "name")),
+            Position::String("name")
+        ));
+        assert!(matches!(
+            position("py", line, line.rfind("name").unwrap()),
+            Position::Comment
+        ));
+        // A C# character literal is not a string.
+        let line = "if (c == '\"') name();";
+        assert!(matches!(
+            position("cs", line, at(line, "name")),
+            Position::Code
+        ));
+        let line = "/* name */ call();";
+        assert!(matches!(
+            position("rs", line, at(line, "name")),
+            Position::Comment
+        ));
+        assert_eq!(
+            parameters("public void Rain(float time, int wind)", "Rain"),
+            "(float time, int wind)"
+        );
+        assert_eq!(parameters("int Count", "Count"), "int Count");
+        assert_eq!(count("a_b ab a_b2 a_b", "a_b"), 2);
+        assert_eq!(words("a_b ab a_b2 a_b\n(a_b)")["a_b"], 3);
+        assert_eq!(count("a_b ab a_b2 a_b\n(a_b)", "a_b"), 3);
+    }
+}

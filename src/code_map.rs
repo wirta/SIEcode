@@ -173,7 +173,17 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
 }
 
 /// How an agent should use the map. Every agent that is offered the map gets this text.
-pub const DESCRIPTION: &str = "Ask how the project fits together instead of reading whole files. The map matches the files on disk at every call and covers Rust, C#, JavaScript, TypeScript, Python and PHP, where WordPress hooks are definitions named after the hook that lead from where it runs to its callbacks. operation=find: from words to code; target is words, such as stop button or settings, and the answer lists matching definitions, files of any kind so named, and the functions whose source mentions them. Prefix words with --more for a larger set. explain: what a definition is, uses and is used by, with file:line for each. impact: what a change to it could affect, and the tests that reach it. Batch up to 8 related targets as [Name, OtherName]. path: how target leads to to. overview: files, what they are for and which files they use (target: folder or file, optional); use it only when the question is about the whole project. duplicates: possible copied functions with renamed locals, filtered by name, path or docs. notes: active findings by keywords or IDs (#1 #2). history: earlier conversations of every agent in this project, this one included from before it was compacted; target is words with optional filters agent=codex, session=ID_PREFIX, since=YYYY-MM-DD or role=assistant, or empty for the latest sessions and where each stopped. message: one of them exactly; target is its number, optionally followed by an offset. learn: keep what you established that a later task will need and the code does not say by itself, such as where data lives, how a feature flows through files or systems, a convention, a pitfall or the state of long work; target is what it is about (a name, file or topic), to is the fact, citing its places as file:line or file:first-last. find shows the best locations, related notes and earlier work, and explain and impact show the facts about their target; each fact has its state; CHECK means its cited lines changed since, so verify before relying on it. forget: target is a fact's number, to is why; use it for a fact that is wrong or no longer holds, after learning the correct one. feedback: only when SIECode's instructions ask for it; target is the part of SIECode, to is the report. terminal: what the user's terminals in SIECode show: the commands the user ran, their output and the exit code of each that failed; target is a terminal's name, or empty for all. Read it when the user refers to something they ran or to an error they see, instead of asking them to copy it. A target is a name such as Journal::append, a file, or file:line. 'Possible' connections are not certain, and no connection found does not prove there is none.";
+pub const DESCRIPTION: &str = "Live project map for Rust, C#, JS/TS, Python and PHP including \
+WordPress hooks. find WORDS searches definitions, files and text (--more for more). explain shows \
+uses and callers. impact traces affected code and tests. Batch up to 8 targets as [A, B]. \
+Use names, file or file:line. Possible links are uncertain and missing links do not prove absence. \
+path traces target → destination (to). overview summarizes a project or folder. duplicates finds similar \
+functions by name, path or docs. history searches all agents' sessions including compacted turns \
+(empty for recent, or words with agent=codex, session=PREFIX, since=YYYY-MM-DD, role=assistant). \
+message NUMBER [OFFSET] reads one. notes takes keywords or #IDs. CHECK means cited lines changed. \
+learn takes target=topic and to=claim with file:line and Measured:, Tested: or Inferred:. \
+After correcting a claim, forget takes its number and reason. feedback only when requested. \
+Use terminal for user commands, output and failures (optional terminal name).";
 
 /// What explain, impact and path can read in this project, for the agents' instructions: how
 /// many of its text files are code the map understands, and the most common other kinds.
@@ -350,7 +360,7 @@ pub fn query(
             "\n[The project has more files than the map looks through, so some are missing here.]",
         );
     }
-    if index.updated + index.removed > 0 {
+    if operation != "find" && index.updated + index.removed > 0 {
         let _ = write!(
             answer,
             "\n[Checked {} files: {} read again, {} removed since the last question.]",
@@ -1533,6 +1543,7 @@ impl<'a> Map<'a> {
             candidates.push((score, 0, symbol.path, symbol.line, row));
         }
         let files = project_search::best_files(self.db, &words.join(" "), 40)?;
+        let mut implementations = Vec::new();
         for (rank, found) in files.iter().enumerate() {
             let (file, path, body) = (&found.id, &found.path, &found.body);
             if self.test_files.contains(file) {
@@ -1555,19 +1566,61 @@ impl<'a> Map<'a> {
                 [file],
             )?;
             let mut lines = Vec::new();
+            let mut evidence = Vec::new();
+            let inspect = words.len() >= 2 && symbols.iter().any(Symbol::is_function);
             for (index, line) in body.lines().enumerate() {
                 let lower = line.to_lowercase();
-                let mut score: usize = words
-                    .iter()
-                    .zip(&weights)
-                    .filter(|(word, _)| lower.contains(word.as_str()))
-                    .map(|(_, weight)| weight * 2)
-                    .sum();
+                let mut score = 0;
+                let mut mask = 0u16;
+                let mut last_match = 0;
+                for (i, (word, weight)) in words.iter().zip(&weights).enumerate() {
+                    if let Some(position) = lower.find(word.as_str()) {
+                        score += weight * 2;
+                        mask |= 1 << i;
+                        last_match = last_match.max(position + word.len());
+                    }
+                }
                 // Terms scattered through long serialized records are weak evidence.
                 score /= 1 + line.len() / 360;
                 if score > 0 {
                     lines.push((score, index + 1, line));
                 }
+                if inspect && score > 0 {
+                    // This is a ranking hint, not a parser. Don't let a quoted example
+                    // or comment supply all the evidence for an implementation.
+                    let code = line.split(['"', '\'', '`', '#']).next().unwrap_or_default();
+                    let code = code.split("//").next().unwrap_or_default();
+                    if last_match > code.len() || !line.is_ascii() {
+                        let prefix = code.to_lowercase();
+                        for (i, word) in words.iter().enumerate() {
+                            if mask & (1 << i) != 0 && !prefix.contains(word.as_str()) {
+                                mask &= !(1 << i);
+                            }
+                        }
+                    }
+                    if mask != 0 {
+                        evidence.push((index + 1, mask));
+                    }
+                }
+            }
+            for symbol in symbols.iter().filter(|s| s.is_function() && !s.test) {
+                let start = evidence.partition_point(|e| e.0 < symbol.line);
+                let terms = evidence[start..]
+                    .iter()
+                    .take_while(|e| e.0 <= symbol.end_line)
+                    .fold(0u16, |terms, (_, mask)| terms | mask);
+                if terms.count_ones() < 2 {
+                    continue;
+                }
+                let score: usize = weights
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| terms & (1 << i) != 0)
+                    .map(|(_, weight)| weight * 3)
+                    .sum();
+                let row = format!("{} {}  {}", symbol.kind, symbol.label(), symbol.place());
+                let score = score.min(160) * 100 / (100 + (symbol.end_line - symbol.line) / 2);
+                implementations.push((score, rank + 1, path.clone(), symbol.line, row));
             }
             // Resolve enclosing functions only for lines that could be displayed.
             lines.sort_by_key(|row| std::cmp::Reverse(row.0));
@@ -1609,13 +1662,19 @@ impl<'a> Map<'a> {
                 }
             }
         }
-        for row in &mut candidates {
-            if row.2.split('/').any(|part| {
-                part.eq_ignore_ascii_case("archive") || part.eq_ignore_ascii_case("archives")
-            }) {
+        for row in candidates.iter_mut().chain(&mut implementations) {
+            if archived(&row.2) {
                 row.0 /= 2;
             }
         }
+        // A broad description can match the bodies of many callers. Reserve
+        // at most one new spot among name, line and documentation hits.
+        implementations.sort_by_key(|row| (std::cmp::Reverse(row.0), row.1, row.3));
+        candidates.extend(
+            implementations
+                .into_iter()
+                .take(if expanded { 12 } else { 1 }),
+        );
         candidates.sort_by(|a, b| {
             b.0.cmp(&a.0)
                 .then_with(|| a.1.cmp(&b.1))
@@ -2533,6 +2592,12 @@ fn outline_place(outline: &str, words: &[String]) -> Option<(usize, String)> {
     best
 }
 
+/// Whether a path is in an archive folder, which holds what no longer applies.
+pub(crate) fn archived(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part.eq_ignore_ascii_case("archive") || part.eq_ignore_ascii_case("archives"))
+}
+
 fn is_document(path: &str) -> bool {
     matches!(path.rsplit('.').next(), Some("md" | "rst" | "txt" | "adoc"))
 }
@@ -2960,6 +3025,21 @@ mod tests {
         )
         .unwrap();
         assert!(ask(&root, "find overdue payment").contains("CHECK: src/pay.py:2"));
+    }
+
+    #[test]
+    fn find_names_the_function_whose_code_uses_the_words_not_a_quote_or_comment() {
+        let root = project(&[
+            (
+                "stock.py",
+                "def allocate(warehouse, shipping):\n    stock = warehouse.available\n    return shipping.reserve(stock)\n\ndef describe():\n    # warehouse shipping notes\n    return \"warehouse shipping\"\n",
+            ),
+            ("labels.json", "[\"warehouse shipping\"]"),
+        ]);
+        let answer = ask(&root, "find warehouse stock shipping");
+        let best = answer.lines().nth(1).unwrap_or_default();
+        assert!(best.contains("::allocate  stock.py:1"), "{answer}");
+        assert!(!answer.contains("fn stock::describe"), "{answer}");
     }
 
     #[test]

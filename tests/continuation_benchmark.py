@@ -158,14 +158,13 @@ def claude_folder(path):
 def claude(folder, model, prompt, *, resume=None, stop_after=None, siecode=coding.SIECODE):
     # Claude Code's shell tool is PowerShell on Windows and Bash elsewhere; it keeps the one it has.
     tools = "Read,Edit,Write,Glob,Grep,Bash,PowerShell"
-    servers = {"mcpServers": {"siecode": {"type": "stdio", "command": str(siecode),
-                                          "args": ["mcp", "--project", str(folder)]}}}
+    servers = codex_agent.claude_servers(siecode, folder)
     command = ["claude", "--print", "--output-format", "json", "--verbose", "--model", model,
                "--tools", tools, "--strict-mcp-config", "--setting-sources", "", "--permission-mode",
                "acceptEdits"]
     if resume is not False:
         command += [f"--mcp-config={json.dumps(servers)}", f"--allowedTools={tools},mcp__siecode__map",
-                    f"--append-system-prompt={codex_agent.instructions()}"]
+                    f"--append-system-prompt={codex_agent.instructions(siecode, folder)}"]
     else:
         command += ['--mcp-config={"mcpServers":{}}', f"--allowedTools={tools}"]
     if resume:

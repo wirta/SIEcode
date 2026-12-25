@@ -138,7 +138,7 @@ impl Agent {
     }
 
     /// Set the agent up for SIECode: offer it the project map as an MCP server, which only
-    /// reads, so the agent may use it without asking. Claude Code also gets [`CLAUDE_SETTINGS`].
+    /// reads, so the agent may use it without asking. Claude Code also gets [`claude_settings`].
     pub(crate) fn prepare(&self, command: &mut Command, project: &Path) -> Result<(), String> {
         let program = std::env::current_exe()
             .map_err(|error| format!("Cannot find SIECode itself: {error}"))?;
@@ -150,9 +150,10 @@ impl Agent {
                     "type": "stdio",
                     "command": program,
                     "args": ["mcp", "--project", project],
+                    "env": {"SIECODE_PROMPT_ATTACHED": "1"},
                 }}});
                 command
-                    .arg(format!("--settings={CLAUDE_SETTINGS}"))
+                    .arg(format!("--settings={}", claude_settings(&program)))
                     .arg(format!("--mcp-config={servers}"))
                     .arg("--allowedTools=mcp__siecode__map")
                     .arg(format!("--append-system-prompt={instructions}"));
@@ -173,6 +174,8 @@ impl Agent {
                     .arg(format!(
                         "mcp_servers.siecode.args=['mcp', '--project', '{project}']"
                     ))
+                    .arg("-c")
+                    .arg("mcp_servers.siecode.env.SIECODE_PROMPT_ATTACHED='1'")
                     .arg("-c")
                     .arg(format!("developer_instructions={instructions}"));
             }
@@ -460,10 +463,25 @@ impl Agent {
 }
 
 /// Settings every Claude Code session gets from SIECode: no credit for Claude in commits and
-/// pull requests. SIECode starts it without the user's own settings files, so a preference
-/// kept there does not reach it. `includeCoAuthoredBy` is the older name of the setting.
-pub const CLAUDE_SETTINGS: &str =
-    r#"{"attribution":{"commit":"","pr":""},"includeCoAuthoredBy":false}"#;
+/// pull requests, and `siecode hook` after each edit, which tells the agent what still names a
+/// definition it removed. SIECode starts Claude Code without the user's own settings files, so
+/// a preference kept there does not reach it. `includeCoAuthoredBy` is the older name of the
+/// setting.
+pub fn claude_settings(program: &str) -> String {
+    let mut settings = serde_json::json!({
+        "attribution": {"commit": "", "pr": ""},
+        "includeCoAuthoredBy": false,
+    });
+    // Claude Code runs a hook through a shell, which would expand these characters.
+    if !program.contains(['"', '$', '`', '%', '!']) {
+        let command = format!("\"{}\" hook", program.replace('\\', "/"));
+        settings["hooks"] = serde_json::json!({"PostToolUse": [{
+            "matcher": "Edit|MultiEdit|Write",
+            "hooks": [{"type": "command", "command": command, "timeout": 30}],
+        }]});
+    }
+    settings.to_string()
+}
 
 #[cfg(test)]
 mod tests {
@@ -483,6 +501,21 @@ mod tests {
         assert_eq!(settings["attribution"]["commit"], "");
         assert_eq!(settings["attribution"]["pr"], "");
         assert_eq!(settings["includeCoAuthoredBy"], false);
+        // After each edit Claude Code asks this program what the edit left behind.
+        let hook = &settings["hooks"]["PostToolUse"][0];
+        assert_eq!(hook["matcher"], "Edit|MultiEdit|Write");
+        let program = std::env::current_exe().unwrap();
+        assert_eq!(
+            hook["hooks"][0]["command"],
+            format!("\"{}\" hook", program.to_string_lossy().replace('\\', "/"))
+        );
+        let shell = claude_settings(r"C:\Users\$me\siecode.exe");
+        assert!(!shell.contains("hooks"), "{shell}");
+        assert!(
+            command
+                .get_args()
+                .any(|arg| arg.to_string_lossy().contains("SIECODE_PROMPT_ATTACHED"))
+        );
     }
 
     #[test]
@@ -502,6 +535,7 @@ mod tests {
             .iter()
             .find_map(|arg| arg.strip_prefix("developer_instructions="))
             .unwrap();
+        assert!(args.contains(&"mcp_servers.siecode.env.SIECODE_PROMPT_ATTACHED='1'".into()));
         // The value is quoted and escaped, so Codex reads it back as the same text.
         let text: String = serde_json::from_str(instructions).unwrap();
         assert!(text.starts_with(crate::mcp::INSTRUCTIONS), "{text}");

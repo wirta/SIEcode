@@ -221,27 +221,38 @@ def run(out, model, condition, task):
                                         timeout=TIMEOUT)
         (out / f"{folder.name}.json").write_text(text, encoding="utf8")
         return codex_agent.usage(text, seconds)
+    text, seconds = run_claude(folder, model, TASKS[task]["prompt"] + SUFFIX,
+                               siecode=None if condition == "plain" else SIECODE)
+    path = out / f"{folder.name}.json"
+    path.write_text(text, encoding="utf8")
+    return usage(path, seconds)
+
+
+def run_claude(folder, model, prompt, *, siecode=None, resume=None):
     tools = "Read,Edit,Write,Glob,Grep"
     command = ["claude", "--print", "--output-format", "json", "--verbose", "--model", model,
                "--tools", tools, "--strict-mcp-config", "--setting-sources", "",
                "--permission-mode", "acceptEdits"]
-    if condition == "plain":
+    if siecode is None:
         command += ['--mcp-config={"mcpServers":{}}', f"--allowedTools={tools}"]
     else:
-        servers = {"mcpServers": {"siecode": {"type": "stdio", "command": str(SIECODE),
-                                              "args": ["mcp", "--project", str(folder)]}}}
+        servers = codex_agent.claude_servers(siecode, folder)
         command += [f"--mcp-config={json.dumps(servers)}", f"--allowedTools={tools},mcp__siecode__map",
-                    f"--append-system-prompt={codex_agent.instructions()}"]
-    command.append(TASKS[task]["prompt"] + SUFFIX)
+                    f"--append-system-prompt={codex_agent.instructions(siecode, folder)}"]
+    if resume:
+        command.extend(["--resume", resume])
+    command.append(prompt)
     start = time.time()
     result = subprocess.run(command, cwd=folder, capture_output=True, text=True, encoding="utf8",
                             stdin=subprocess.DEVNULL, timeout=TIMEOUT)
-    (out / f"{folder.name}.json").write_text(result.stdout or result.stderr, encoding="utf8")
-    return usage(out / f"{folder.name}.json", time.time() - start)
+    return result.stdout or result.stderr, time.time() - start
 
 
 def usage(path, seconds):
-    events = json.loads(path.read_text(encoding="utf8"))
+    return claude_usage(json.loads(path.read_text(encoding="utf8")), seconds)
+
+
+def claude_usage(events, seconds):
     calls = [c for e in events if e.get("type") == "assistant" for c in e["message"]["content"]
              if c.get("type") == "tool_use"]
     results = [c for e in events if e.get("type") == "user" and isinstance(e["message"]["content"], list)
@@ -250,7 +261,7 @@ def usage(path, seconds):
     tokens = final["usage"]
     return {
         "calls": len(calls),
-        "map_calls": sum(c["name"].startswith("mcp__") for c in calls),
+        "map_calls": sum(c["name"] == "mcp__siecode__map" for c in calls),
         "edits": sum(c["name"] in ("Edit", "Write") for c in calls),
         "tool_chars": sum(len(json.dumps(c.get("content"))) for c in results),
         "input": tokens["input_tokens"] + tokens.get("cache_creation_input_tokens", 0)

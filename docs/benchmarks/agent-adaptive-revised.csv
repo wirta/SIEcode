@@ -1,0 +1,79 @@
+model,task,arm,repeat,matched,exclusion,passed,input,cached,output,total,uncached,followup,seconds,calls,map_calls,failed_tools,repeated_calls,tool_chars,edits,added,deleted,changed
+gpt-6.2-sol,edit_bug,plain,1,True,,True,204385,190687,970,205355,14668,,53,14,0,7,1,37116,1,1,1,src/file_review.rs
+gpt-6.2-sol,edit_bug,plain,2,True,,True,150977,137111,597,151574,14463,,44,7,0,1,0,38671,1,2,2,src/file_review.rs
+gpt-6.2-sol,edit_bug,plain,3,True,,True,124151,111380,546,124697,13317,,34,7,0,1,0,35751,1,2,2,src/file_review.rs
+gpt-6.2-sol,edit_bug,before,1,True,,True,260616,243944,1102,261718,17774,,60,13,3,6,1,36397,1,1,1,src/file_review.rs
+gpt-6.2-sol,edit_bug,before,2,True,,True,151428,138094,764,152192,14098,,47,8,2,1,0,28026,1,2,2,src/file_review.rs
+gpt-6.2-sol,edit_bug,before,3,True,,True,191489,172926,635,192124,19198,,40,8,2,1,0,48412,1,2,2,src/file_review.rs
+gpt-6.2-sol,edit_bug,after,1,True,,True,142461,125379,580,143041,17662,,38,8,1,2,0,43241,1,2,2,src/file_review.rs
+gpt-6.2-sol,edit_bug,after,2,True,,True,155791,142105,514,156305,14200,,36,7,0,1,0,35938,1,1,1,src/file_review.rs
+gpt-6.2-sol,edit_bug,after,3,True,,True,178360,159959,513,178873,18914,,36,8,0,2,0,47779,1,1,1,src/file_review.rs
+gpt-6.2-sol,walk_size,plain,1,True,,True,107891,93624,730,108621,14997,,34,5,0,3,0,37323,1,14,10,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,walk_size,plain,2,True,,True,126644,113465,834,127478,14013,,47,7,0,2,0,34627,1,13,10,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,walk_size,plain,3,True,,True,130024,108992,951,130975,21983,,45,6,0,4,0,67241,1,13,10,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,walk_size,before,1,True,,True,178049,152826,921,178970,26144,,45,7,2,2,0,78874,1,13,10,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,walk_size,before,2,True,,True,142340,117136,931,143271,26135,,47,8,2,3,0,79306,1,13,10,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,walk_size,before,3,True,,True,178321,152883,854,179175,26292,,45,6,1,2,0,79910,1,15,12,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,walk_size,after,1,True,,True,202573,177539,990,203563,26024,,56,9,0,2,0,78221,1,15,12,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,walk_size,after,2,True,,True,112032,90871,754,112786,21915,,36,7,0,4,0,68501,1,13,10,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,walk_size,after,3,True,,True,156386,140628,891,157277,16649,,42,6,0,2,0,41577,1,15,12,src/project_search.rs src/source_tools.rs
+gpt-6.2-sol,callers,plain,1,True,,True,222623,202254,1343,223966,21712,,66,14,0,3,0,62053,2,21,7,src/code_map.rs
+gpt-6.2-sol,callers,plain,2,True,,True,264747,237531,1650,266397,28866,,83,11,0,3,0,143541,3,21,8,src/code_map.rs src/main.rs
+gpt-6.2-sol,callers,plain,3,True,,True,235165,219454,1559,236724,17270,,82,11,0,2,0,44712,2,21,8,src/code_map.rs src/main.rs
+gpt-6.2-sol,callers,before,1,True,,True,319992,295519,1769,321761,26242,,77,13,3,3,0,64615,2,26,5,src/code_map.rs src/main.rs
+gpt-6.2-sol,callers,before,2,True,,True,296776,271918,1641,298417,26499,,80,14,4,1,2,255720,2,18,5,src/code_map.rs src/main.rs
+gpt-6.2-sol,callers,before,3,True,,True,289154,257684,1385,290539,32855,,77,12,3,1,0,149323,2,18,5,src/code_map.rs src/main.rs
+gpt-6.2-sol,callers,after,1,True,,True,268682,250665,1779,270461,19796,,84,12,0,3,0,50659,2,21,8,src/code_map.rs src/main.rs
+gpt-6.2-sol,callers,after,2,True,,True,199143,179348,1469,200612,21264,,60,9,0,0,0,60333,2,18,8,src/code_map.rs src/main.rs
+gpt-6.2-sol,callers,after,3,True,,True,218027,198684,1408,219435,20751,,62,10,0,1,0,56914,2,19,5,src/code_map.rs src/main.rs
+gpt-6.2-sol,walk_rules,plain,1,True,,False,234046,206474,881,234927,28453,101676,62,16,0,5,0,72261,1,3,0,src/project_search.rs
+gpt-6.2-sol,walk_rules,plain,2,True,,False,287050,254828,1367,288417,33589,142499,87,14,0,4,0,86200,1,19,0,src/project_search.rs
+gpt-6.2-sol,walk_rules,plain,3,True,,False,264861,237955,1307,266168,28213,106387,82,10,0,1,0,68085,1,21,0,src/project_search.rs
+gpt-6.2-sol,walk_rules,before,1,True,,True,360316,326683,1939,362255,35572,232552,261,16,5,2,1,101390,2,34,11,src/project_search.rs
+gpt-6.2-sol,walk_rules,before,2,True,,True,390467,352982,2051,392518,39536,200404,113,18,6,3,0,89322,2,50,11,src/project_search.rs
+gpt-6.2-sol,walk_rules,before,3,True,,True,432105,392689,2328,434433,41744,261219,108,19,5,4,0,119702,2,51,11,src/project_search.rs
+gpt-6.2-sol,walk_rules,after,1,True,,True,342582,314802,1663,344245,29443,219363,98,14,2,4,0,65421,2,38,11,src/project_search.rs
+gpt-6.2-sol,walk_rules,after,2,True,,True,289706,255935,1894,291600,35665,153028,86,11,2,1,0,89878,2,55,12,src/project_search.rs
+gpt-6.2-sol,walk_rules,after,3,True,,True,392788,358536,1861,394649,36113,240006,98,14,2,3,0,94067,2,39,12,src/project_search.rs
+gpt-6.2-sol,walk_rules,resume,1,True,,True,220853,206395,1183,222036,15641,101017,64,13,0,3,0,36799,2,31,4,src/project_search.rs
+gpt-6.2-sol,walk_rules,resume,2,True,,True,315678,298556,1900,317578,19022,138845,87,17,0,5,0,39693,2,50,11,src/project_search.rs
+gpt-6.2-sol,walk_rules,resume,3,True,,True,296981,279981,1677,298658,18677,108357,87,12,0,3,0,46473,2,46,0,src/project_search.rs
+sonnet,edit_bug,plain,1,True,,True,46273,38863,1293,47566,8703,,18,5,0,0,0,10086,1,2,1,src/file_review.rs
+sonnet,edit_bug,plain,2,True,,True,37980,32707,1063,39043,6336,,16,4,0,0,0,4991,1,2,1,src/file_review.rs
+sonnet,edit_bug,plain,3,True,,True,38066,32468,1207,39273,6805,,18,5,0,0,0,5306,1,2,1,src/file_review.rs
+sonnet,edit_bug,before,1,True,,True,40014,33610,799,40813,7203,,13,3,1,0,0,5875,1,2,1,src/file_review.rs
+sonnet,edit_bug,before,2,True,,True,40161,33460,995,41156,7696,,15,4,1,0,0,5936,1,2,1,src/file_review.rs
+sonnet,edit_bug,before,3,True,,True,40379,33460,1097,41476,8016,,14,4,1,0,0,6419,1,2,1,src/file_review.rs
+sonnet,edit_bug,after,1,True,,True,44185,38477,920,45105,6628,,15,4,0,0,0,4831,1,2,1,src/file_review.rs
+sonnet,edit_bug,after,2,True,,True,44809,38812,1025,45834,7022,,14,4,0,0,0,5265,1,2,1,src/file_review.rs
+sonnet,edit_bug,after,3,True,,True,40042,32388,906,40948,8560,,13,3,0,0,0,9712,1,2,1,src/file_review.rs
+sonnet,walk_size,plain,1,True,,True,35808,27341,2083,37891,10550,,17,7,0,0,0,10295,4,12,9,src/project_search.rs src/source_tools.rs
+sonnet,walk_size,plain,2,True,,True,56839,41273,2476,59315,18042,,19,8,0,0,0,26349,4,13,10,src/project_search.rs src/source_tools.rs
+sonnet,walk_size,plain,3,True,,True,35532,27187,2121,37653,10466,,21,7,0,0,0,9882,4,12,9,src/project_search.rs src/source_tools.rs
+sonnet,walk_size,before,1,True,,True,44091,29787,2168,46259,16472,,20,8,0,0,0,9505,5,12,9,src/project_search.rs src/source_tools.rs
+sonnet,walk_size,before,2,True,,True,65677,53191,2331,68008,14817,,174,8,1,0,0,25511,4,12,9,src/project_search.rs src/source_tools.rs
+sonnet,walk_size,before,3,True,,True,66296,49814,2216,68512,18698,,22,8,1,0,0,26126,4,12,9,src/project_search.rs src/source_tools.rs
+sonnet,walk_size,after,1,True,,True,40853,31889,2122,42975,11086,,18,7,0,0,0,9674,4,12,9,src/project_search.rs src/source_tools.rs
+sonnet,walk_size,after,2,True,,True,41055,31992,2092,43147,11155,,17,7,0,0,0,9964,4,12,9,src/project_search.rs src/source_tools.rs
+sonnet,walk_size,after,3,True,,True,41109,31992,2185,43294,11302,,18,7,0,0,0,9964,4,12,9,src/project_search.rs src/source_tools.rs
+sonnet,callers,plain,1,True,,True,108782,89458,3779,112561,23103,,30,16,0,0,0,34507,6,31,5,src/code_map.rs src/main.rs
+sonnet,callers,plain,2,True,,True,109593,94131,3591,113184,19053,,34,16,0,0,0,24597,6,27,5,src/code_map.rs src/main.rs
+sonnet,callers,plain,3,True,,True,119955,86025,2903,122858,36833,,26,11,0,0,0,77706,6,29,5,src/code_map.rs src/main.rs
+sonnet,callers,before,1,True,,True,112836,94403,2964,115800,21397,,28,11,0,0,0,32425,5,29,4,src/code_map.rs
+sonnet,callers,before,2,True,,True,272093,231863,3162,275255,43392,,39,12,0,0,0,89681,6,32,5,src/code_map.rs src/main.rs
+sonnet,callers,before,3,True,,True,137238,98951,2770,140008,41057,,28,11,0,0,0,85656,6,29,5,src/code_map.rs src/main.rs
+sonnet,callers,after,1,True,,True,149375,132313,3705,153080,20767,,31,17,0,0,0,26682,6,23,5,src/code_map.rs src/main.rs
+sonnet,callers,after,2,True,,True,158610,140049,3809,162419,22370,,29,17,0,0,0,30089,6,26,5,src/code_map.rs src/main.rs
+sonnet,callers,after,3,True,,True,112619,97525,3605,116224,18699,,27,17,0,0,0,21720,6,20,4,src/code_map.rs
+sonnet,walk_rules,plain,1,True,,False,186770,160083,4664,191434,31351,149624,43,20,0,0,0,49108,4,25,1,docs/architecture.md src/project_search.rs
+sonnet,walk_rules,plain,2,True,,False,131968,111952,3739,135707,23755,101498,37,16,0,0,0,34798,4,22,1,docs/architecture.md src/project_search.rs
+sonnet,walk_rules,plain,3,True,,False,105108,88550,3171,108279,19729,74136,31,11,0,0,0,26710,3,24,0,src/project_search.rs
+sonnet,walk_rules,before,1,True,,True,96419,83756,2672,99091,15335,58318,33,11,4,0,0,13990,4,16,0,src/project_search.rs
+sonnet,walk_rules,before,2,True,,True,83560,71130,2472,86032,14902,45191,30,10,4,0,0,13768,4,11,0,src/project_search.rs
+sonnet,walk_rules,before,3,True,,True,85139,71744,2730,87869,16125,46518,32,12,5,0,0,15245,5,19,0,src/project_search.rs
+sonnet,walk_rules,after,1,True,,True,136427,111881,3960,140387,28506,93063,37,15,3,0,0,42237,6,48,0,src/project_search.rs
+sonnet,walk_rules,after,2,True,,True,145111,121024,3995,149106,28082,101770,37,14,3,0,0,40905,6,41,0,src/project_search.rs
+sonnet,walk_rules,after,3,True,,True,126859,102705,4122,130981,28276,83732,36,14,3,0,0,40778,6,48,0,src/project_search.rs
+sonnet,walk_rules,resume,1,True,,True,69710,59763,2525,72235,12472,38477,28,8,0,0,0,12179,4,13,0,src/project_search.rs
+sonnet,walk_rules,resume,2,True,,True,83339,72868,3025,86364,13496,51810,31,10,0,0,0,13035,5,16,4,src/project_search.rs
+sonnet,walk_rules,resume,3,True,,True,88091,74816,3949,92040,17224,49743,35,10,0,0,0,17315,7,43,0,src/project_search.rs

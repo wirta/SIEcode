@@ -7,7 +7,6 @@ A model whose name starts with gpt- runs in Codex with your Codex login. Codex m
 these runs, and sessions are kept only when a later run resumes them or reads them as history.
 """
 import json
-import re
 import subprocess
 import time
 from pathlib import Path
@@ -29,11 +28,22 @@ def prompt_for(model, prompt):
     return prompt.replace(CLAUDE_NO_COMMANDS, NO_RUNNING) if is_codex(model) else prompt
 
 
-def instructions():
-    """The instruction SIECode gives agents with the map, from its one source."""
-    source = (ROOT / "src" / "mcp.rs").read_text(encoding="utf8")
-    text = re.search(r'pub const INSTRUCTIONS: &str = "(.*?)";', source, re.S).group(1)
-    return re.sub(r"\\\n\s*", "", text)
+def claude_servers(siecode, folder, attached=True):
+    server = {"type": "stdio", "command": str(siecode), "args": ["mcp", "--project", str(folder)]}
+    if attached:
+        server["env"] = {"SIECODE_PROMPT_ATTACHED": "1"}
+    return {"mcpServers": {"siecode": server}}
+
+
+def instructions(siecode, folder):
+    """Ask the selected build for the same project instructions it gives agents."""
+    request = dict(jsonrpc="2.0", id=1, method="initialize",
+                   params=dict(protocolVersion="2025-06-18", capabilities={},
+                               clientInfo=dict(name="benchmark", version="1")))
+    reply = subprocess.check_output([siecode, "mcp", "--project", folder],
+                                    input=json.dumps(request) + "\n", text=True,
+                                    encoding="utf8", timeout=60)
+    return json.loads(reply)["result"]["instructions"]
 
 
 def run(folder, model, prompt, *, with_map, write, instruct=True, keep=False, resume=None, timeout=1800,
@@ -51,7 +61,8 @@ def run(folder, model, prompt, *, with_map, write, instruct=True, keep=False, re
         command += ["-c", f"mcp_servers.siecode.command='{siecode}'",
                     "-c", f"mcp_servers.siecode.args=['mcp', '--project', '{folder}']"]
         if instruct:
-            command += ["-c", f"developer_instructions={json.dumps(instructions())}"]
+            command += ["-c", "mcp_servers.siecode.env.SIECODE_PROMPT_ATTACHED='1'",
+                        "-c", f"developer_instructions={json.dumps(instructions(siecode, folder))}"]
     command.append(prompt)
     start = time.time()
     if stop_after:

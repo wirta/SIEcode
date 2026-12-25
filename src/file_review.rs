@@ -1062,10 +1062,25 @@ pub fn target(project: &Path, name: &str) -> Result<PathBuf, String> {
     if name.contains(['\\', ':', '\0']) {
         return Err("Invalid review path".into());
     }
+    let workspace_file = match name
+        .strip_prefix(".siecode/")
+        .map(|s| s.split('/').collect::<Vec<_>>())
+    {
+        Some(parts) => match parts.as_slice() {
+            [file] | ["reports", file] => file.ends_with(".md"),
+            ["scratch", file] => file.contains('.') && !file.starts_with('.'),
+            _ => false,
+        },
+        None => false,
+    };
     let mut path = project.to_path_buf();
     let mut components = name.split('/').peekable();
     while let Some(part) = components.next() {
-        if !allowed_component(part, components.peek().is_none()) {
+        // Only relax the first component. Keep the same containment, secret,
+        // device name, backup and undo checks as ordinary project files.
+        if !(workspace_file && path == project && part == ".siecode")
+            && !allowed_component(part, components.peek().is_none())
+        {
             return Err(format!("Excluded review path: {name}"));
         }
         path.push(part);
@@ -1155,6 +1170,39 @@ mod tests {
         let hint = near_miss(source, "    let b = 3;");
         assert!(hint.contains("closest text is at line 3"), "{hint}");
         assert!(near_miss(source, "nothing like this").contains("Nothing similar"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn reports_and_scratch_are_reviewable_but_storage_is_private() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        for name in [
+            ".siecode/Review-1.0.md",
+            ".siecode/reports/analysis.md",
+            ".siecode/scratch/check.py",
+        ] {
+            let files = capture_agent_files(project, &[name]).unwrap();
+            let path = project.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "report").unwrap();
+            finish_agent_files(project, &files.paths, true).unwrap();
+            decide(project, name, Decision::Revert).unwrap();
+            assert!(!path.exists());
+        }
+        assert!(!allowed_component(".siecode", false));
+        for name in [
+            ".siecode/local.sqlite",
+            ".siecode/debug/siecode-feedback.md",
+            ".siecode/../unsafe.md",
+            ".siecode/scratch/.env",
+            ".siecode/reports/con.md",
+            ".siecode/reports/../local.sqlite",
+            ".siecode/scratch/id_rsa.pem",
+            ".siecode/a.md:stream",
+        ] {
+            assert!(capture_agent_files(project, &[name]).is_err(), "{name}");
+        }
     }
 
     #[test]

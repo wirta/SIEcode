@@ -144,11 +144,10 @@ def run(out, model, condition, task):
     if condition == "resume":
         extra = plain + ["--resume", session]
     elif condition == "siecode":
-        servers = {"mcpServers": {"siecode": {"type": "stdio", "command": str(coding.SIECODE),
-                                              "args": ["mcp", "--project", str(folder)]}}}
+        servers = codex_agent.claude_servers(coding.SIECODE, folder)
         extra = [f"--mcp-config={json.dumps(servers)}",
                  "--allowedTools=Read,Edit,Write,Glob,Grep,mcp__siecode__map",
-                 f"--append-system-prompt={codex_agent.instructions()}"]
+                 f"--append-system-prompt={codex_agent.instructions(coding.SIECODE, folder)}"]
     else:
         extra = plain
     second, seconds = claude(folder, model, spec["second"], extra)

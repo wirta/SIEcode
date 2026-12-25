@@ -11,6 +11,344 @@ Measure the differences a user notices with a release build of the native Rust a
 
 Record the test machine, versions, method, number of repeats, and the median and a measure of spread when the sample allows it. Compare before and after when a change touches a critical path. If a result gets worse, find the cause of the cost and record why the trade-off was accepted.
 
+## Search on recorded queries and edit warnings, 25 December 2026
+
+Windows 11 build 26300, Core i5-8250U, Rust 1.100.1, release profile, Claude Code 2.1.334.
+
+### Search on recorded queries
+
+`tests/find_history_benchmark.py` replays the `find` queries that agents asked in a project's
+recorded sessions. It runs them on a text-only copy of the project and scores each answer by the
+files the agent edited before the next user message. That key is imperfect: some of those edits
+went to a project file, a document or a test harness that the query did not describe. 28 queries
+qualified, 26 from Waris, a C# game with about 128 MB of text, and 2 from SIECode.
+
+| Build | An edited file first | In the top 3 | In the top 10 | Mean reciprocal rank | Mean answer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.13.2 | 9/28 | 17/28 | 21/28 | 0.455 | 1,503 characters |
+| 0.13.3 | 11/28 | 17/28 | 21/28 | 0.506 | 1,473 characters |
+
+The candidate for 0.13.3 added two rules to `find`. One listed a function that updates a term the
+documentation uses. It changed no rank in this replay and added unrelated rows, such as an item
+conversion for a query about area transitions, so 0.13.3 leaves it out. The other lists one
+function whose code, outside strings and comments, uses at least two of the query's words. Paired
+with 0.13.2 it improved four queries, from rank 3 to 1, 3 to 1, 2 to 1 and 9 to 1. It worsened five,
+1 to 2 twice, 2 to 4, 4 to 5 and 7 to 8, where its row came before the edited file. In the case that
+fell two places, the rule that lifts a strong document hit to third place then moved one above the
+file too. The first file the agent edited was found less often: first for no query instead of one,
+and in the top 3 for 2 queries instead of 3. Two projects and 28 queries are too few to generalize
+from, and the rule was not tuned on them. In `tests/find_benchmark.py` the two cases whose function
+names share no word with the query now rank first, where 0.13.2 did not list them. Those cases were
+written for the rule, so they only show that it works.
+
+### What an edit leaves behind
+
+The release build ran `siecode hook` after each edit of a Waris copy with its index, and the file
+was restored afterwards. The event gave the text before the edit with `\n` line ends, as Claude
+Code does, while the files keep `\r\n`.
+
+| Edit | Time |
+| --- | ---: |
+| A body edit of the largest file, 862 KB, that removes nothing | 0.45 s |
+| A new first line in that file | 0.45 s |
+| A Write that changes its first and last lines | 0.8 s |
+| Removing a property of that file that it, two other files and two documents still name | 1.7 s |
+| Removing a shader parameter that C# sets by name in three places | 0.2 s |
+| An edit of a 5 KB file that removes nothing | 0.11 s |
+
+Starting the program takes about 0.11 s and parsing the largest file about 0.3 s. An edit that
+removes no use of a defined name and touches no function header needs one parse. Before that
+shortcut, the body edit took 0.76 s. A Write that changes the first and last lines touches every
+header, so it still needs two. A check that finds a removal first brings the index up to date. For
+the property that meant reading the 862 KB file again; with the index already holding the edit,
+the same check took 0.9 s. For the shader it meant reading the shader. Times without a removal
+are medians of three runs, and sets of runs at different times differed by up to 0.2 s. The
+removals are single runs on an index that held every other file as it was. The shader notice
+lists the three C# lines that set the parameter and says that another effect declares it too.
+
+With Claude Code 2.1.334 and Claude Haiku, the notice reached the model after an Edit and after a
+Write. Asked to quote any text SIECode added, the agent quoted it word for word, including
+`Checks.cs:5 in a string` for a field read by reflection and `p["Wind"]` for a removed shader
+parameter. A fake Codex in the Rust tests receives the notice through `turn/steer` during its
+turn. No benchmark has measured whether agents act on the notice. The agent comparisons below ran
+on Codex's candidate before the documentation rule was removed and before the edit check existed.
+
+## Focused reads and session previews, 25 December 2026
+
+The [latest comparison](benchmarks/agent-adaptive-focused.csv) covers 24 new
+candidate trials and the same 54 controls from the adaptive comparison below.
+All 24 candidate solutions and all 24 release solutions passed. Across nine
+single-session tasks and three handoffs per agent, Codex used 15.5% fewer
+total tokens and Sonnet 19.0% fewer than 0.13.2. These totals depend on that
+task mix. A single handoff task repeated three times is a small sample.
+
+| Group | Solved | Candidate tokens | vs 0.13.2 | Median paired change (range) vs 0.13.2 | vs plain | vs plain excluding cache reads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Codex single session | 9/9 | 1,600,601 | -20.7% | -27.1% (-60.2% to +39.2%) | +1.6% | -4.1% |
+| Codex handoff | 3/3 | 1,108,887 | -6.8% | -7.2% (-13.8% to +0.0%) | +40.5% | +11.5% |
+| Sonnet single session | 9/9 | 597,964 | -28.6% | -8.7% (-57.4% to +9.6%) | -1.9% | -16.3% |
+| Sonnet handoff | 3/3 | 301,181 | +10.3% | +2.2% (-5.0% to +36.3%) | -30.8% | -37.3% |
+
+Fresh plain sessions missed the earlier requirement in all six handoffs. Native
+resume solved 3/3 for each and used fewer tokens than the candidate in
+aggregate. On single-session tasks the candidate returned 55.0% less tool
+output for Codex and 60.0% less for Sonnet than 0.13.2, measured in characters.
+Tool calls increased from 89 to 93 and from 69 to 82 respectively.
+
+When the initial request also appears in the recent messages, history now
+shows it once by ID and uses the saved space for a longer preview. Agents
+can fetch exact text for truncated or formatting-sensitive requirements.
+The map points agents to the definition range before reading unfamiliar
+symbols. In all three Sonnet handoffs, the second session used history and
+explain together and read a bounded section of the target file. Compared with
+the previous candidate, Sonnet handoff tool output fell from 123,920 to
+43,301 characters and total tokens fell 28.4%. Codex handoff tokens rose
+7.6% against that candidate. Relative to 0.13.2 the remaining Sonnet handoff
+overhead was 10.3% total and 1.3% excluding cache reads. Two of three Sonnet
+handoffs used more total tokens than the release.
+
+We ran the new cases with the debug executable while the release build
+compiled. Both builds returned identical instructions, session history and
+symbol explanations on a benchmark copy. Use the measurements for tokens
+and correctness only. The original CLI versions and snapshot are listed
+below. After an account interruption, we restored missing fixture files
+from Git, verified all 15 existing solution fingerprints and excluded two
+attempts that ran on an incomplete snapshot. The runner now restores missing
+snapshot files and rejects unexpected differences on resume. Keep the trial
+workspaces until verification finishes.
+
+## Adaptive map guidance, 24 December 2026
+
+The earlier revised build passed all 24 candidate cases, as
+did 0.13.2. Single-session token totals fell for both providers relative to
+0.13.2, but both still exceeded the standalone CLI totals. Sonnet handoffs
+used more tokens than 0.13.2 in every round.
+
+The [first comparison](benchmarks/agent-adaptive-pilot.csv) repeated the 78
+cases below. The initial instruction to skip the map at known locations
+coincided with Codex skipping history on all three handoffs. Each missed the
+size requirement. Sonnet also missed the indirect-call distinction once.
+The revised instructions separate navigation from recovery of missing context.
+The base instruction and tool description together fell from 4,074 characters
+in 0.13.2 to 1,805, excluding coverage and optional debug guidance.
+
+The [revised comparison](benchmarks/agent-adaptive-revised.csv) keeps those
+54 controls and replaces all 24 candidate trials with fresh runs. This gives
+102 scored trials across the two comparisons. All matched. The revised runs
+followed the controls, so timing and provider variability may affect the
+comparison. These are repeated tasks on one Rust snapshot. They do not measure
+quality in other projects or prove a general saving.
+
+| Group | Condition | Solved | Total tokens | Excluding cache reads | Map calls | Tool output characters |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Codex single session | Plain | 9/9 | 1,575,787 | 161,289 | 0 | 501,035 |
+| | 0.13.2 | 9/9 | 2,018,167 | 215,237 | 22 | 820,583 |
+| | Revised | 9/9 | 1,642,353 | 177,175 | 1 | 483,163 |
+| Codex handoff | Plain | 0/3 | 789,512 | 90,255 | 0 | 226,546 |
+| | 0.13.2 | 3/3 | 1,189,206 | 116,852 | 16 | 310,414 |
+| | Revised | 3/3 | 1,030,494 | 101,221 | 6 | 249,366 |
+| | Native resume | 3/3 | 838,272 | 53,340 | 0 | 122,965 |
+| Sonnet single session | Plain | 9/9 | 609,344 | 139,891 | 0 | 203,719 |
+| | 0.13.2 | 9/9 | 837,287 | 178,748 | 5 | 287,134 |
+| | Revised | 9/9 | 693,026 | 117,589 | 0 | 127,901 |
+| Sonnet handoff | Plain | 0/3 | 435,420 | 74,835 | 0 | 110,616 |
+| | 0.13.2 | 3/3 | 272,992 | 46,362 | 13 | 43,003 |
+| | Revised | 3/3 | 420,474 | 84,864 | 9 | 123,920 |
+| | Native resume | 3/3 | 250,639 | 43,192 | 0 | 42,529 |
+
+| Revised total tokens vs 0.13.2 | Combined change | Median paired change | Paired range | Fewer tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Codex single session | -18.6% | -15.9% | -45.3% to +13.7% | 7/9 |
+| Codex handoff | -13.3% | -9.2% | -25.7% to -5.0% | 3/3 |
+| Sonnet single session | -17.2% | -7.1% | -41.0% to +32.2% | 6/9 |
+| Sonnet handoff | +54.0% | +49.1% | +41.7% to +73.3% | 0/3 |
+
+Pairs match the same agent, task and round. Single-session totals exceeded
+plain Codex by 4.2% and plain Sonnet by 13.7%. After subtracting cached reads
+the differences were +9.8% and -15.9% respectively. The three tasks used
+few map calls with the revised instructions, so these runs say little about
+navigation of unfamiliar code. Output lengths use each CLI's event format.
+
+Every revised Codex handoff called history and message. In Sonnet's second
+sessions, 0.13.2 used explain and read about 5,200 characters of the target
+file. The revised agent skipped explain, read about 16,700 characters and
+also read a second file in all three trials. This prompted the focused-read
+comparison above.
+
+The adaptive comparisons used the CLI versions, snapshot and hidden checks
+below. Debug feedback was disabled. After a Codex usage interruption we
+restored missing unedited files from the original snapshot, retained the
+completed Sonnet edits and retried incomplete Codex cases in fresh folders.
+The two CSVs contain the scores and measurements only.
+
+## Live coding baseline before the guidance change, 24 December 2026
+
+The [per-trial CSV](benchmarks/agent-0.13.3.csv) compares GPT-6.2-Sol
+(Codex CLI 0.177.4) and Claude Sonnet 5.5 (Claude Code 2.1.334) on Windows.
+The agents used the signed-in providers. `plain` is the CLI without SIECode,
+`before` is the packaged 0.13.2 map and `after` is the initial 0.13.3 build
+with only the feedback collector changed.
+`resume` continues a conversation in the original CLI without SIECode.
+The map arms include SIECode instructions. The CLI comparison exercises the
+MCP integration. The desktop feedback collector was measured separately.
+
+### Results on complete comparisons
+
+| Agent and task group | Condition | Solved | Total tokens | Excluding cache reads | Calls to map | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Codex single session | Plain | 9/9 | 1,575,823 | 192,462 | 0 | 468 |
+| | 0.13.2 | 9/9 | 2,008,356 | 214,987 | 21 | 520 |
+| | 0.13.3 | 9/9 | 2,119,336 | 191,187 | 19 | 547 |
+| Claude single session | Plain | 9/9 | 581,918 | 112,216 | 0 | 189 |
+| | 0.13.2 | 7/9 | 561,840 | 116,918 | 4 | 188 |
+| | 0.13.3 | 8/9 | 575,444 | 112,637 | 4 | 197 |
+| Claude two sessions | Plain, fresh | 0/3 | 410,508 | 76,280 | 0 | 128 |
+| | 0.13.2, fresh | 3/3 | 298,620 | 51,770 | 13 | 227 |
+| | 0.13.3, fresh | 3/3 | 301,607 | 47,341 | 11 | 97 |
+| | Native resume | 3/3 | 281,815 | 47,060 | 0 | 97 |
+| Codex two sessions | Plain, fresh | 0/3 | 900,793 | 100,310 | 0 | 220 |
+| | 0.13.2, fresh | 3/3 | 1,260,811 | 120,858 | 16 | 311 |
+| | 0.13.3, fresh | 3/3 | 1,184,805 | 115,615 | 17 | 288 |
+| | Native resume | 3/3 | 854,351 | 52,697 | 0 | 232 |
+
+All 78 trials in the final comparison matched, 39 per agent. Both agents
+passed every handoff with either version of SIECode or native resume.
+Every fresh plain session failed the hidden check for the earlier requirements.
+With 0.13.3, Claude used 26.5% fewer tokens than a fresh plain session and
+7.0% more than native resume. Codex used 31.5% more than a fresh plain session
+and 38.7% more than native resume. Native resume was the least expensive
+successful option by total tokens for both agents on this task.
+
+On single-session work, Codex with 0.13.3 used 34.5%
+more total tokens than plain and 5.5% more than 0.13.2. With cache reads
+removed, it used 0.7% fewer tokens than plain. Claude used 1.1% fewer total tokens
+than plain and 2.4% more than 0.13.2. These small samples leave
+the no-regression goal unproven. The map implementation did not change.
+
+All bug fixes and refactors passed. All feature patches passed the original
+checks. Review showed that some implementations returned uncertain interface
+calls as confirmed direct callers. An additional check applied to every
+feature patch caught two Claude cases with 0.13.2 and one with 0.13.3.
+Claude made no map calls on those feature trials. This cannot establish a
+causal link to SIECode. In one Codex feature trial, the candidate
+read the entire source file twice, returning over 164,000 characters in
+those two shell calls. Tool output length alone does not measure token cost.
+
+### Method and limitations
+
+Each trial started from the same public Rust snapshot (`dcfc7b9`) with read
+and edit tools. The agents left execution to the verifier. Codex used its shell
+to read files. The archive had no Git metadata. Some commands such as
+`git diff` and searches of omitted benchmark files failed or printed extra
+text. These calls count toward usage. After an interruption, unchanged
+temporary files were restored from the same commit, preserving the edits.
+The parser's Python fixture was restored only during verification because it
+contains the original hidden checks. Each distinct solution was checked in a
+separate copy with 50 active Rust tests, one ignored test and hidden checks.
+Passing these checks does not guarantee maintainability.
+
+Condition order rotated across three rounds of a sequential edit bug, a
+callback refactor, a direct-caller feature and a two-session handoff. Only
+complete groups for the same model, task and round enter the table. In the
+handoff, the second session must finish a directory filter and size cutoff
+without a reminder of the earlier boundary conditions. Both sessions count.
+
+An account limit interrupted the Codex runs. In the initial handoff, plain
+Codex inspected local transcripts and a sibling trial. We discarded that
+pilot and reran all four Codex handoff conditions for three rounds with the
+same instruction in both prompts to stay inside the trial workspace and
+avoid CLI transcripts. The Claude handoff prompts did not have this addition.
+
+Total tokens count provider-reported input including cache reads and writes,
+plus output. `uncached` subtracts cache reads and is not a billing estimate.
+Codex reports cumulative tokens on native resume, verified against session
+events. Each token is counted once. Seconds sum wall time including startup,
+with concurrent trials. Failed tool events can include empty searches. Repeats
+count identical tool inputs within an invocation. Interrupted requests without
+complete usage are outside the totals.
+
+### Reproducing the comparison
+
+The current runner gets project instructions from each executable's MCP
+`initialize` response. Earlier runs read the shared constant from the working
+tree. That worked for the initial comparison because the instructions were
+identical. It would give the old build the new policy in a comparison of
+different prompts. Compare builds within the same run.
+
+Use a fresh private output directory per build pair. Live runs consume both
+providers' allowances and require Python 3.12+, Rust, Git, model logins and
+the two executables. Save the previous binary outside the build output first.
+
+```powershell
+python -B tests/test_agent_regression.py
+$env:SIECODE_DEBUG_LEARNING = '0'
+python -B tests/agent_regression.py run target/live --before target/siecode-0.13.2.exe
+python -B tests/agent_regression.py verify target/live
+python -B tests/agent_regression.py report target/live
+```
+
+Running the same command skips completed trials. Retain the temporary workspaces
+referenced by `base.txt` until verification finishes. Inspect local diffs under
+`scores` and review tool events for cross-trial access. Use `report target/live
+--partial` after an interruption. Only rows with `matched=True` enter the table.
+Keep raw events private.
+
+## Debug learning replay, 24 December 2026
+
+The 0.13.1 and 0.13.2 tags have identical `src/friction.rs` and `short_text`.
+On Windows, a temporary Rust harness ran that collector and the 0.13.3 candidate
+on the same 18 measured turns dated 23 December, with 251 Codex and 409 Claude
+calls. The replay used original map answers, commands, text outputs and exit
+statuses from provider transcripts, converted to collector calls. It preserved
+the positions of Codex edits and image views without copying their contents.
+The harness did not execute recorded commands. The baseline reproduced all
+eleven logged navigation lines exactly.
+
+| Observation | 0.13.1 / 0.13.2 | 0.13.3 candidate |
+| --- | ---: | ---: |
+| Codex calls classified as file reads | 33 | 51 |
+| Codex calls classified as text searches | 32 | 40 |
+| Claude calls classified as file reads | 105 | 105 |
+| Claude calls classified as text searches | 92 | 92 |
+| Codex searches followed by a matching file | 5/7 | 6/7 |
+| Codex searches followed by a direct line overlap | 2/7 | 4/7 |
+| Claude searches followed by a matching file | 2/4 | 2/4 |
+| Claude searches followed by a direct line overlap | 0/4 | 0/4 |
+| Claude searches with a separate delayed overlap | Untracked | 1/4 |
+| Failure previews containing the expected diagnostic | 6/14 | 14/14 |
+
+The same command can count as both a read and a search. A dynamic path can
+contribute to the read count without establishing any file match.
+The delayed read covered the first result of the earlier query. Its file was
+absent from the next answer. One additional Codex command printed a matching
+function before exiting with an error. The candidate records only an attempt.
+
+Each of 21 nonzero exits was replayed individually so the first-failure preview
+could be checked. Two were empty searches. Five had no clear diagnostic and the
+candidate reported their exit codes. The remaining fourteen had identifiable
+diagnostics, including a failed test name, compiler errors and exceptions.
+The candidate recognized all seven targeted patterns in synthetic cases.
+On ten negative controls, false overlaps fell from one to zero. The baseline
+had treated a quoted command inside an echo statement as a read.
+These small samples measure recognition only. They cannot establish better
+ranking or time saved.
+
+On Windows 11 build 26300, Core i5-8250U and Rust 1.100.1, the release-mode
+harness timed `measure` alone, excluding input conversion and log writes.
+After one warm-up, 30 paired runs alternated which collector ran first.
+The median total for 18 turns rose from 14.48 ms (12.77–27.75 ms) to
+18.63 ms (15.82–31.47 ms). The median of per-turn medians rose from
+0.38 ms to 0.56 ms. The largest turn, 285 calls, rose from 5.19 ms to
+5.76 ms. The additional parsing and comparisons cost less than a millisecond
+on that turn and recovered previously missed reads.
+
+Run `cargo test --locked friction::` for the project-independent cases. For a
+fresh comparison, feed the same ordered calls to each version's `measure`,
+verify the baseline against the recorded ranks, then check candidate ranks
+against the commands and numbered outputs. Keep the original data local.
+Check for false overlaps with changed bindings, failed reads, combined output,
+gaps in numbering, ambiguous results and edit boundaries.
+
 ## Search relevance and batch impact, 21 December 2026
 
 Windows 11 build 26300, Core i5-8250U, Rust 1.100.1, release profile. The baseline

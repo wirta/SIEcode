@@ -151,6 +151,25 @@ sessions without anyone writing anything. **SETTINGS → MEMORY → Open memory 
 network: the files and how they use each other, and the learned facts with the files they cite.
 Search it, and click a file or fact to see what it is linked to.
 
+### A warning when an edit leaves something behind
+
+A compiler catches code that still calls a removed function. It misses a field named in a string
+for reflection, a shader parameter that code sets by name, a key in a data file and a mention in
+a document. After each edit an agent makes, SIECode compares the file's definitions before and
+after. When the edit removed a definition, or changed a function's parameters, and other places
+still name it, the agent is told where without asking:
+
+```text
+SIECode checked this edit. Other places still name what it removed or changed:
+_rippleVertices is no longer defined in Renderer.cs:
+  Checks.cs:5 in a string: var count = Field<int>(renderer, "_rippleVertices");
+A name in a string is often reflection or a binding by name, which no compiler checks.
+```
+
+Claude Code hears it through a hook that SIECode sets up for the sessions it starts, Codex while
+its turn runs and the local agent in the edit's result. Most edits remove nothing, and then
+nothing is said.
+
 ### Evidence, not guesses
 
 Every answer points to file and line. Connections are marked **certain** or **possible**, and
@@ -298,6 +317,14 @@ In your project folder:
 claude mcp add siecode -- C:\path\to\siecode.exe mcp
 ```
 
+For the edit warnings too, add the hook to the project's `.claude/settings.json`, with forward
+slashes in the path:
+
+```json
+{"hooks": {"PostToolUse": [{"matcher": "Edit|MultiEdit|Write",
+  "hooks": [{"type": "command", "command": "\"C:/path/to/siecode.exe\" hook"}]}]}}
+```
+
 Or ask from the command line:
 
 ```powershell
@@ -381,7 +408,9 @@ for `siecode ask`.
 
 Measured feedback includes the SIECode version, session ID, short `find` queries, ranked
 project paths and lines, and the next actions. A matching file and an overlapping read
-range are counted separately. Review the log for private information before sharing it.
+range are counted separately. A delayed overlap after the next `find` is labeled separately
+when only the earlier results include the file. A command that both reads and searches
+counts once in each category. Review the log for private information before sharing it.
 
 When an agent asks for permission, you can allow the request once, **always** in this project
 (for example every `cargo test …` command, or all file edits), or **allow all in conversation**.

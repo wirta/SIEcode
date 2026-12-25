@@ -63,9 +63,10 @@ pub(super) struct Settings {
     query: String,
     /// The memory map is being read for opening.
     pub map_loading: bool,
-    /// Claude Code's and Codex's usage limits, in that order, and when they were read.
+    /// Keep the last reading visible while a worker checks Codex session files.
     limits: [Option<crate::usage_limits::Limits>; 2],
-    limits_read: Option<std::time::Instant>,
+    limits_read: [Option<std::time::Instant>; 2],
+    codex_read: Option<std::thread::JoinHandle<Option<crate::usage_limits::Limits>>>,
 }
 
 pub(super) enum Action {
@@ -360,28 +361,47 @@ impl Settings {
 
     /// The five-hour and weekly limits of the agent's account, as the agent last reported them.
     fn limits(&mut self, ui: &mut Ui, client: Client) {
-        // Read again now and then while the page is open, so a turn that ends shows up.
-        if self
-            .limits_read
-            .is_none_or(|read| read.elapsed() > std::time::Duration::from_secs(5))
+        let index = client as usize;
+        if client == Client::Codex
+            && let Some(worker) = self.codex_read.take()
         {
-            self.limits = [crate::usage_limits::claude(), crate::usage_limits::codex()];
-            self.limits_read = Some(std::time::Instant::now());
+            if worker.is_finished() {
+                if let Ok(result) = worker.join() {
+                    self.limits[index] = result;
+                }
+            } else {
+                self.codex_read = Some(worker);
+            }
         }
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs(5));
+        if self.limits_read[index]
+            .is_none_or(|read| read.elapsed() >= std::time::Duration::from_secs(5))
+        {
+            match client {
+                Client::Claude => self.limits[index] = crate::usage_limits::claude(),
+                Client::Codex if self.codex_read.is_none() => {
+                    self.codex_read = Some(std::thread::spawn(crate::usage_limits::codex));
+                }
+                Client::Codex => {}
+            }
+            self.limits_read[index] = Some(std::time::Instant::now());
+        }
+        let checking = client == Client::Codex && self.codex_read.is_some();
+        ui.ctx().request_repaint_after(if checking {
+            std::time::Duration::from_millis(100)
+        } else {
+            std::time::Duration::from_secs(5)
+        });
         ui.add_space(18.0);
         title(ui, "USAGE LIMITS");
-        let Some(limits) = &self.limits[client as usize] else {
+        let Some(limits) = &self.limits[index] else {
             notice(
                 ui,
                 match client {
                     Client::Claude => {
                         "Claude Code reports its limits with every turn. They show here after its first turn in SIECode."
                     }
-                    Client::Codex => {
-                        "Codex writes its limits into its sessions. They show here after its first turn."
-                    }
+                    Client::Codex if checking => "Checking Codex usage…",
+                    Client::Codex => "Usage appears after Codex reports its first limits.",
                 },
             );
             return;
@@ -398,9 +418,9 @@ impl Settings {
             Client::Claude => format!(
                 "As Claude Code reported at {seen}. It updates with every Claude Code turn in SIECode; use elsewhere counts but shows after the next turn here."
             ),
-            Client::Codex => format!(
-                "As Codex wrote at {seen}, in its newest session on this computer, also from outside SIECode."
-            ),
+            Client::Codex => {
+                format!("Last reported by Codex at {seen}. Includes usage outside SIECode.")
+            }
         };
         notice(ui, &about);
     }
