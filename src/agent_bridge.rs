@@ -2133,6 +2133,62 @@ mod tests {
         assert_eq!(second.session, first.session);
     }
 
+    /// Runs the installed Codex: `cargo test live_codex_hears -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the installed, signed-in Codex"]
+    fn live_codex_hears_what_its_edit_left_behind() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("Renderer.cs"),
+            "class Renderer\n{\n    private int _rippleVertices;\n    public void Draw() { }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("Checks.cs"),
+            "class Checks\n{\n    void Run(Renderer r)\n    {\n        var n = Field<int>(r, \"_rippleVertices\");\n    }\n}\n",
+        )
+        .unwrap();
+        crate::project_search::sync(root.path(), &AtomicBool::new(false)).unwrap();
+        let log = |label: &str, text: &str| {
+            eprintln!("{label}: {}", text.lines().next().unwrap_or_default())
+        };
+        let notices = std::cell::RefCell::new(Vec::new());
+        let turn = Turn {
+            cancelled: &AtomicBool::new(false),
+            delta: &|_| {},
+            activity: &|title, text| {
+                log("activity", title);
+                if title.contains("left behind") {
+                    notices.borrow_mut().push(text.to_owned());
+                }
+            },
+            call: &|_, name, reference, _| log("call", &format!("{name} {reference}")),
+            result: &|_, _| {},
+            output: &|_, _| {},
+            approval: &|_| true,
+            message: &|text| log("message", text),
+            context: &|_, _, _| {},
+            tasks: &|_| {},
+            steer: &Vec::new,
+            warning: &|text| log("warning", text),
+            images: &[],
+            model: "",
+            effort: "",
+        };
+        let mut codex = Codex::start(root.path(), "", None, Box::new(|| {})).unwrap();
+        let result = codex
+            .turn(
+                "In Renderer.cs, delete only the line that declares _rippleVertices, with apply_patch. Do not read or search any other file. If SIECode tells you anything after the edit, quote it exactly in your reply; otherwise reply NONE.",
+                &turn,
+            )
+            .unwrap();
+        eprintln!("answer: {}", result.answer);
+        let after = std::fs::read_to_string(root.path().join("Renderer.cs")).unwrap();
+        assert!(!after.contains("_rippleVertices"), "{after}");
+        assert!(!notices.borrow().is_empty(), "SIECode sent no notice");
+        assert!(result.answer.contains("Checks.cs:5"), "{}", result.answer);
+    }
+
     #[test]
     fn claude_turns_of_its_own_never_answer_the_user() {
         let root = tempfile::tempdir().unwrap();
