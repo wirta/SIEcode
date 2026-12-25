@@ -102,6 +102,7 @@ answers the questions they actually have:
 | `explain Journal::compact` | What a definition is, what it uses and what uses it, with file:line for each, and the strings, data and documents that name it |
 | `impact project_search::walk` | Known and possible callers, tests found within four steps, and what names it where no compiler checks |
 | `impact [Store.Save, Store.Load]` | Shared results once, with numbers showing which targets they apply to |
+| `explain [Store, Journal]` | Each answer in turn, numbered, up to eight |
 | `notes invoice latency` or `notes #1 #2` | Active claims, evidence and other claims on the same subject |
 | `duplicates invoice` | Possible copies of functions, including simple local renames |
 | `history invoice agent=codex since=2026-12-01` | Matching earlier messages. Also accepts `role=assistant` and `session=ID_PREFIX` |
@@ -163,8 +164,13 @@ still name it, the agent is told where without asking:
 SIECode checked this edit. Other places still name what it removed or changed:
 _rippleVertices is no longer defined in Renderer.cs:
   Checks.cs:5 in a string: var count = Field<int>(renderer, "_rippleVertices");
+  and 1 code reference in 1 file, which the compiler checks
 A name in a string is often reflection or a binding by name, which no compiler checks.
 ```
+
+For a definition in Rust, C# or TypeScript, code in the same language is only counted, since the
+next build names each place. Code in Python, JavaScript, PHP or another language is listed. When
+only counted code still names it, nothing is said. An archive folder holds history and is left out.
 
 Claude Code hears it through a hook that SIECode sets up for the sessions it starts, Codex while
 its turn runs and the local agent in the edit's result. Most edits remove nothing, and then
@@ -355,7 +361,7 @@ much of the account's five-hour and weekly usage limits is used and when each re
 requests that it writes in SIECode. Conversations are on the left; the box at the end of each row
 moves it to **ARCHIVE** below them, which opens like the sections on the right and brings a
 conversation back the same way. File changes and activity are on the right: click a changed file to see its difference over the whole window. **ACTIVITY** shows what
-happens **now** (what the agent is doing, for how long, a question waiting for your answer, calls
+happens **now** (what the agent is doing, for how long, a permission request waiting for your answer, calls
 that have not returned with what the agent said they are for and their latest output line, and
 commands in the background), what
 **this conversation** has done (context in use, turns, calls, file reads, map questions against
@@ -386,7 +392,9 @@ You can send new instructions while the agent works, and continue a task that wa
 Codex and Claude Code keep running between your messages, so commands they started in the
 background, such as long test runs, finish. For Claude Code the status line counts them, and when
 one ends Claude Code continues by itself and its answer appears in the conversation. The status line also shows how much of the
-model's context is in use. A permission request waits until you answer it.
+model's context is in use. A permission request waits until you answer it. Claude Code's own
+multiple-choice questions are not shown yet: Claude hears that, asks in its answer instead and you
+reply in your next message.
 
 Several conversations can work at once. Start a new one with **+**, or open another from the list,
 while an agent works: the one you left keeps running, marked `*` in the list, or `?` when it waits

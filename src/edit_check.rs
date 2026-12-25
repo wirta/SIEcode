@@ -4,8 +4,9 @@
 //! What an edit leaves behind: a definition it removed, or a function whose parameters it
 //! changed, that other places still name. A compiler sees the code that names it, but not a
 //! member named in a string for reflection, a shader parameter set by name, data or a
-//! document. The agent hears it without asking: Claude Code runs `siecode hook` after each
-//! edit, Codex is told while its turn runs and the local agent finds it in the edit's result.
+//! document. The notice lists those first and only counts the code that a compiler checks.
+//! The agent hears it without asking: Claude Code runs `siecode hook` after each edit, Codex
+//! is told while its turn runs and the local agent finds it in the edit's result.
 
 use crate::{code_map, code_parser, file_review, project_search, short_text};
 use regex::Regex;
@@ -85,12 +86,31 @@ enum Change {
     Parameters,
 }
 
-/// How a place names something, in the order the notice lists them.
+/// What the notice after an edit says about one name.
+struct Left<'a> {
+    name: &'a str,
+    change: Change,
+    /// Whether other files define the name too.
+    elsewhere: bool,
+    /// The places that no compiler checks, in the notice's order.
+    listed: Vec<Place>,
+    /// Code that a compiler checks, which the next build names, so it is only counted.
+    checked: Vec<Place>,
+}
+
+/// A count and the files it is in, such as `2 code references in 1 file`.
+fn counted(count: usize, what: &str, files: usize) -> String {
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    format!("{count} {what}{} in {files} file{}", s(count), s(files))
+}
+
+/// How a place names something, in the order the notice lists them: what fails only when
+/// the program runs comes before what is only out of date.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum How {
-    Code,
     String,
     Data,
+    Code,
     Comment,
     Document,
 }
@@ -129,16 +149,23 @@ impl Place {
     }
 }
 
-/// Places by kind, and in an archive, which holds what no longer applies, last of their kind.
+/// Places by kind, then by file and line.
 fn order(places: &mut [Place]) {
-    places.sort_by_cached_key(|place| {
-        (
-            place.how,
-            code_map::archived(&place.path),
-            place.path.clone(),
-            place.line,
+    places.sort_by_cached_key(|place| (place.how, place.path.clone(), place.line));
+}
+
+/// Whether a compiler checks the code in `path` that names a definition in `defined_in`:
+/// both are in one language that is compiled before it runs.
+fn compiled(path: &str, defined_in: &str) -> bool {
+    let compiled = |path: &str| {
+        matches!(
+            path.rsplit_once('.').map(|(_, extension)| extension),
+            Some("rs" | "cs" | "ts" | "tsx" | "mts" | "cts")
         )
-    });
+    };
+    compiled(path)
+        && compiled(defined_in)
+        && code_parser::family(path) == code_parser::family(defined_in)
 }
 
 /// Whether a file other than `paths` defines `name` too, so that what names it may mean that
@@ -196,13 +223,13 @@ fn may_name(place: &Place, family: &str, name: &str, callable: bool) -> bool {
 
 /// Where other files name `name` in ways that no compiler checks: strings that may bind it
 /// by name, data, code in another language that names a distinctive name or writes the name
-/// after the definition's type or module, and comments and documents that do. `definitions`
-/// holds the path and scope of each part of the definition, and `callable` says whether it
-/// is a function or a macro. The map links code in the definition's own language. Each place
-/// is its `path:line` and its row as the notice after an edit reads. Where other files define
-/// the name too, only strings and lines that write the name after the type or module count,
-/// in files that name the type or module. The flag then says that a string among the places
-/// may still mean the other definition.
+/// after the definition's type or module, and comments and documents that do. An archive
+/// folder holds history and is left out. `definitions` holds the path and scope of each part
+/// of the definition, and `callable` says whether it is a function or a macro. The map links
+/// code in the definition's own language. Each place is its `path:line` and its row as the
+/// notice after an edit reads. Where other files define the name too, only strings and lines
+/// that write the name after the type or module count, in files that name the type or module.
+/// The flag then says that a string among the places may still mean the other definition.
 pub fn named_outside_code(
     db: &Connection,
     name: &str,
@@ -228,6 +255,7 @@ pub fn named_outside_code(
         .filter(|file| {
             !paths.contains(&file.path.as_str())
                 && !file.outline
+                && !code_map::archived(&file.path)
                 && (!elsewhere || names_owner(&file.body, &owners))
         })
         .flat_map(|file| scan(&file.path, &file.body, name, &owners))
@@ -342,9 +370,11 @@ pub fn check_change(
         if !strings_only {
             places.extend(scan(path, after, name, &defined.owners));
         }
+        // An archive holds history, which an edit must not change.
         for file in files.iter().filter(|file| {
             file.path != path
                 && !file.outline
+                && !code_map::archived(&file.path)
                 && (!elsewhere || names_owner(&file.body, &defined.owners))
         }) {
             places.extend(
@@ -363,45 +393,64 @@ pub fn check_change(
                     }),
             );
         }
-        if !places.is_empty() {
-            order(&mut places);
-            found.push((name, change, elsewhere, places));
+        order(&mut places);
+        // The next build names the code that a compiler checks, so it is only counted, and a
+        // name that nothing else names is left out.
+        let (checked, listed): (Vec<_>, Vec<_>) = places
+            .into_iter()
+            .partition(|place| place.how == How::Code && compiled(&place.path, path));
+        if !listed.is_empty() {
+            found.push(Left {
+                name,
+                change,
+                elsewhere,
+                listed,
+                checked,
+            });
         }
     }
     if found.is_empty() {
         return None;
     }
     // What no compiler would catch first, then the names that reach the most files.
-    found.sort_by_cached_key(|(name, _, _, places)| {
-        let files: BTreeSet<_> = places.iter().map(|place| &place.path).collect();
-        let strings = places.iter().any(|place| place.how == How::String);
-        (!strings, std::cmp::Reverse(files.len()), *name)
+    found.sort_by_cached_key(|left| {
+        let files: BTreeSet<_> = left.listed.iter().map(|place| &place.path).collect();
+        let strings = left.listed.iter().any(|place| place.how == How::String);
+        (!strings, std::cmp::Reverse(files.len()), left.name)
     });
     let mut notice = String::from(
         "SIECode checked this edit. Other places still name what it removed or changed:\n",
     );
-    for (name, change, elsewhere, places) in found.iter().take(MAX_NAMES) {
-        let what = match change {
+    for left in found.iter().take(MAX_NAMES) {
+        let what = match left.change {
             Change::Removed => "is no longer defined in",
             Change::Parameters => "has other parameters in",
         };
         // A string may then mean the other definition.
-        let also = if *elsewhere {
+        let also = if left.elsewhere {
             " (other files define it too)"
         } else {
             ""
         };
-        let _ = writeln!(notice, "{name} {what} {path}{also}:");
-        for place in places.iter().take(MAX_PLACES) {
+        let _ = writeln!(notice, "{} {what} {path}{also}:", left.name);
+        for place in left.listed.iter().take(MAX_PLACES) {
             let _ = writeln!(notice, "  {}", place.row());
         }
-        if places.len() > MAX_PLACES {
-            let files: BTreeSet<_> = places.iter().map(|place| &place.path).collect();
+        if left.listed.len() > MAX_PLACES {
+            let files: BTreeSet<_> = left.listed.iter().map(|place| &place.path).collect();
             let _ = writeln!(
                 notice,
                 "  and {} more places, in {} files in all",
-                places.len() - MAX_PLACES,
+                left.listed.len() - MAX_PLACES,
                 files.len()
+            );
+        }
+        if !left.checked.is_empty() {
+            let files: BTreeSet<_> = left.checked.iter().map(|place| &place.path).collect();
+            let _ = writeln!(
+                notice,
+                "  and {}, which the compiler checks",
+                counted(left.checked.len(), "code reference", files.len())
             );
         }
     }
@@ -410,7 +459,7 @@ pub fn check_change(
     }
     if found
         .iter()
-        .any(|(_, _, _, places)| places.iter().any(|place| place.how == How::String))
+        .any(|left| left.listed.iter().any(|place| place.how == How::String))
     {
         notice.push_str(
             "A name in a string is often reflection or a binding by name, which no compiler checks.\n",
@@ -1044,11 +1093,46 @@ mod tests {
             ),
             "{notice}"
         );
-        // The rest of the edited file still assigns it, which only a compiler would catch.
-        assert!(notice.contains("Renderer.cs:3 code:"), "{notice}");
+        // The rest of the edited file still assigns it. The compiler names that, so it is
+        // counted after what no compiler checks.
+        assert!(
+            notice.contains(
+                "\"_rippleVertices\");\n  and 1 code reference in 1 file, which the compiler checks\n"
+            ),
+            "{notice}"
+        );
+        assert!(!notice.contains("Renderer.cs:3"), "{notice}");
         // A sentence that mentions the name is not a binding.
         assert!(!notice.contains("Checks.cs:7"), "{notice}");
         assert!(notice.contains("no compiler checks"), "{notice}");
+    }
+
+    #[test]
+    fn code_that_a_compiler_checks_is_counted_and_alone_says_nothing() {
+        let lib = "class Lib\n{\n    public static int Twice(int x) => x * 2;\n}\n";
+        let app = "class App\n{\n    int Run() => Lib.Twice(2) + Lib.Twice(3);\n    int Again() => Lib.Twice(4);\n}\n";
+        let root = indexed(&[("Game/Lib.cs", lib), ("Game/App.cs", app)]);
+        let method = "    public static int Twice(int x) => x * 2;\n";
+        let (before, after) = edit(root.path(), "Game/Lib.cs", method, "");
+        // The next build names every call.
+        assert_eq!(check(root.path(), "Game/Lib.cs", &before, &after), None);
+        // Beside a call by name, the calls in code are counted.
+        fs::create_dir(root.path().join("Tools")).unwrap();
+        fs::write(
+            root.path().join("Tools/Checks.cs"),
+            "class Checks { void Run() { Call(typeof(Lib), \"Twice\", 2); } }\n",
+        )
+        .unwrap();
+        let notice = check(root.path(), "Game/Lib.cs", &before, &after).unwrap();
+        assert!(
+            notice.contains("Twice is no longer defined in Game/Lib.cs:\n  Tools/Checks.cs:1 in a string: class Checks { void Run() { Call(typeof(Lib), \"Twice\", 2); } }\n  and 2 code references in 1 file, which the compiler checks\n"),
+            "{notice}"
+        );
+        // Python is not compiled, so its code is listed, and so is JavaScript that names a
+        // TypeScript definition.
+        assert!(!compiled("tools/run.py", "tools/lib.py"));
+        assert!(compiled("ui/app.tsx", "ui/state.ts") && !compiled("ui/app.js", "ui/state.ts"));
+        assert!(!compiled("src/main.rs", "Game/Lib.cs"));
     }
 
     #[test]
@@ -1322,9 +1406,13 @@ mod tests {
         ]);
         let (before, after) = edit(root.path(), "src/search.rs", "pub fn walk() {}\n", "");
         let notice = check(root.path(), "src/search.rs", &before, &after).unwrap();
-        // Code in the same language still counts, and so does a call by name from another.
-        assert!(notice.contains("src/main.rs:2 code:"), "{notice}");
+        // A call by name from another language counts. Rust code is the compiler's to check.
         assert!(notice.contains("ui/app.js:1 in a string:"), "{notice}");
+        assert!(
+            !notice.contains("src/main.rs")
+                && notice.contains("  and 1 code reference in 1 file, which the compiler checks\n"),
+            "{notice}"
+        );
         // The Rust string names a tool, and Python's os.walk is its own.
         assert!(
             !notice.contains("src/tools.rs") && !notice.contains("tests/bench.py"),
@@ -1453,6 +1541,10 @@ mod tests {
             ),
             ("docs/weather.md", "`advance_season_coverage` melts snow.\n"),
             (
+                "docs/ARCHIVE/2025/weather.md",
+                "`advance_season_coverage` melted snow.\n",
+            ),
+            (
                 "data/hooks.json",
                 "{\"after_turn\": \"advance_season_coverage\"}\n",
             ),
@@ -1471,16 +1563,25 @@ mod tests {
         );
         let data = notice.find("in data").unwrap();
         assert!(data < notice.find("in documentation").unwrap(), "{notice}");
+        // An archive is history, which the edit must not change.
+        assert!(!notice.contains("ARCHIVE"), "{notice}");
     }
 
     #[test]
     fn without_an_index_only_the_edited_file_is_read() {
         let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("checks.py"), "CALLS = [\"area\"]\n").unwrap();
+        let area = "def area(width, height):\n    return width * height\n\n";
+        let lib = format!("{area}print(area(2, 3))\n");
+        let notice = check(root.path(), "lib.py", &lib, "print(area(2, 3))\n").unwrap();
+        // Python is not compiled, so the call is listed.
+        let call = "lib.py:1 code: print(area(2, 3))";
+        assert!(notice.contains(call), "{notice}");
+        assert!(!notice.contains("checks.py"), "{notice}");
+        // In C# the rest of the file is the compiler's to check.
         fs::write(root.path().join("Checks.cs"), CHECKS).unwrap();
         let after = RENDERER.replacen("    private int _rippleVertices;\n", "", 1);
-        let notice = check(root.path(), "Renderer.cs", RENDERER, &after).unwrap();
-        assert!(notice.contains("Renderer.cs:3 code:"), "{notice}");
-        assert!(!notice.contains("Checks.cs"), "{notice}");
+        assert_eq!(check(root.path(), "Renderer.cs", RENDERER, &after), None);
         assert!(!root.path().join(".siecode").exists());
     }
 
@@ -1520,7 +1621,7 @@ mod tests {
         fs::write(&file, after.replace('\n', "\r\n")).unwrap();
         let crlf = notice(&event, None).unwrap();
         assert!(crlf.contains("Checks.cs:5 in a string:"), "{crlf}");
-        assert!(crlf.contains("Renderer.cs:3 code:"), "{crlf}");
+        assert!(crlf.contains("and 1 code reference in 1 file"), "{crlf}");
         // After a cd into a subfolder the project is still where Claude Code started.
         let mut moved = event.clone();
         fs::create_dir(root.path().join("docs")).unwrap();

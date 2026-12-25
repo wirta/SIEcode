@@ -1059,9 +1059,12 @@ impl Claude {
         // SIECode's own map reads the project and writes only SIECode's memory of it, so it
         // never needs asking.
         let own = tool.starts_with("mcp__siecode__");
-        let mut refusal = DECLINED.to_owned();
+        // SIECode does not show Claude Code's own questions yet, so the user cannot have
+        // declined one.
+        let question = tool == "AskUserQuestion";
+        let mut refusal = if question { UNASKED } else { DECLINED }.to_owned();
         let mut accepted = request["subtype"] == "can_use_tool"
-            && tool != "AskUserQuestion"
+            && !question
             && (own
                 || (turn.approval)(Request {
                     title: &title,
@@ -1100,6 +1103,11 @@ pub const COMPACT: &str = "/compact";
 /// What an agent hears when the user declined a request or stopped the work.
 const DECLINED: &str =
     "Not allowed: the SIECode user declined this request or sent a new instruction instead.";
+
+/// What Claude Code hears when it asks the user through its question tool, which SIECode does
+/// not show. The user did not see the question.
+const UNASKED: &str = "SIECode cannot show this question to the user, who has not seen it. Ask it \
+    in your reply and end the turn; the user answers in their next message.";
 
 /// Back up the files an edit changes, so the user can review it. When that is not possible
 /// the edit is refused with the reason, which the agent hears and the activity shows; the
@@ -1791,6 +1799,56 @@ mod tests {
         assert_eq!(result.answer, "declined");
         assert_eq!(result.session.as_deref(), Some("fixture"));
     }
+
+    #[test]
+    fn claude_hears_that_its_question_was_not_shown_rather_than_declined() {
+        let root = tempfile::tempdir().unwrap();
+        // The fixture answers with the message that Claude Code heard.
+        let wire = fixture(
+            r#"
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}')
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}')
+            [Console]::WriteLine('{"type":"control_request","request_id":"tool-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which portrait?","header":"Portrait","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],"multiSelect":false}]}}}')
+            $answer = [Console]::ReadLine() | ConvertFrom-Json
+            if ($answer.response.response.behavior -ne 'deny') { exit 3 }
+            [Console]::WriteLine((@{type='result';session_id='fixture';result=$answer.response.response.message;is_error=$false} | ConvertTo-Json -Compress))
+        "#,
+            root.path(),
+        );
+        let mut claude = Claude::over(wire, root.path(), "").unwrap();
+        let asked = std::cell::Cell::new(false);
+        let result = claude
+            .turn(
+                Some("choose"),
+                &Turn {
+                    cancelled: &AtomicBool::new(false),
+                    delta: &|_| {},
+                    activity: &|_, _| {},
+                    call: &|_, _, _, _| {},
+                    result: &|_, _| {},
+                    output: &|_, _| {},
+                    approval: &|_| {
+                        asked.set(true);
+                        true
+                    },
+                    message: &|_| {},
+                    context: &|_, _, _| {},
+                    tasks: &|_| {},
+                    steer: &Vec::new,
+                    warning: &|_| {},
+                    images: &[],
+                    model: "",
+                    effort: "",
+                },
+            )
+            .unwrap();
+        assert_eq!(result.answer, UNASKED);
+        // The user was never asked, so nothing says that they declined.
+        assert!(!asked.get());
+    }
+
     #[test]
     fn claude_lists_its_models_and_takes_the_chosen_one_before_the_message() {
         let root = tempfile::tempdir().unwrap();

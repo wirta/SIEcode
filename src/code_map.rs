@@ -175,15 +175,16 @@ pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), S
 /// How an agent should use the map. Every agent that is offered the map gets this text.
 pub const DESCRIPTION: &str = "Live project map for Rust, C#, JS/TS, Python and PHP including \
 WordPress hooks. find WORDS searches definitions, files and text (--more for more). explain shows \
-uses and callers. impact traces affected code, tests and names in strings, data and docs. \
-Batch up to 8 targets as [A, B]. \
+uses, callers and names in strings, data and docs. impact traces affected code, tests and those \
+names. Both take up to 8 targets as [A, B]. \
 Use names, file or file:line. Possible links are uncertain and missing links do not prove absence. \
 path traces target → destination (to). overview summarizes a project or folder. duplicates finds similar \
 functions by name, path or docs. history searches all agents' sessions including compacted turns \
 (empty for recent, or words with agent=codex, session=PREFIX, since=YYYY-MM-DD, role=assistant). \
 message NUMBER [OFFSET] reads one. notes takes keywords or #IDs. CHECK means cited lines changed. \
 learn takes target=topic and to=claim with file:line and Measured:, Tested: or Inferred:. \
-After correcting a claim, forget takes its number and reason. feedback only when requested. \
+After correcting a claim, forget takes its number and reason. feedback only when instructions or \
+the user ask for it. \
 Use terminal for user commands, output and failures (optional terminal name).";
 
 /// What explain, impact and path can read in this project, for the agents' instructions: how
@@ -281,6 +282,38 @@ pub const OPERATIONS: &[&str] = &[
     "duplicates",
 ];
 
+/// Targets that one explain or impact question takes at once.
+const MAX_TARGETS: usize = 8;
+
+/// What a list of targets such as `[A, B]` holds between its brackets.
+fn listed(target: &str) -> Option<&str> {
+    target.strip_prefix('[')?.strip_suffix(']')
+}
+
+/// The targets of an explain or impact question: one, or each name of a list once.
+fn batch<'a>(operation: &str, target: &'a str) -> Result<Vec<&'a str>, String> {
+    let Some(list) = listed(target) else {
+        return Ok(vec![target]);
+    };
+    let mut targets = Vec::new();
+    for name in list.split(',').map(str::trim) {
+        if name.is_empty() {
+            return Err(format!(
+                "Use {operation} [Name, OtherName] with no empty names."
+            ));
+        }
+        if !targets.contains(&name) {
+            if targets.len() == MAX_TARGETS {
+                return Err(format!(
+                    "Ask about at most {MAX_TARGETS} {operation} targets at once."
+                ));
+            }
+            targets.push(name);
+        }
+    }
+    Ok(targets)
+}
+
 /// Answer one question about the project as it is on disk now. `source` names who asks, for
 /// the facts it teaches.
 pub fn query(
@@ -315,19 +348,20 @@ pub fn query(
     let index = project_search::sync(project, cancel)?;
     let map = Map::new(&index, cancel)?;
     let mut answer = match operation {
+        "path" | "overview" | "duplicates"
+            if listed(target).is_some_and(|list| list.contains(',')) =>
+        {
+            return Err(format!(
+                "{operation} takes one target; explain and impact take [A, B]."
+            ));
+        }
         "overview" => map.overview(target)?,
         "duplicates" => map.duplicates(target)?,
         "explain" | "impact" if target.is_empty() => {
             return Err(format!("{operation} needs a target"));
         }
-        "explain" => {
-            let mut learned = knowledge::describe(&map.learned(project, target)?);
-            if !learned.is_empty() {
-                learned.push('\n');
-            }
-            learned + &map.about(target, Map::explain)?
-        }
-        // A change can make what was learned about its target stale, so it is shown first.
+        // What was learned about a target is shown first, since a change can make it stale.
+        "explain" => map.explain_targets(project, target)?,
         "impact" => map.impact_targets(project, target)?,
         "path" => map.connection(target, to.trim())?,
         "find" => map.words(project, target)?,
@@ -1961,25 +1995,46 @@ impl<'a> Map<'a> {
         }
     }
 
+    /// Explain each target on its own, numbered in a batch. A note about several of them is
+    /// shown once.
+    fn explain_targets(&self, project: &Path, target: &str) -> Result<String, String> {
+        let targets = batch("explain", target)?;
+        let batch = targets.len() > 1;
+        let mut shown = HashSet::new();
+        let mut answers = Vec::new();
+        for (index, name) in targets.into_iter().enumerate() {
+            let notes: Vec<_> = self
+                .learned(project, name)?
+                .into_iter()
+                .filter(|fact| shown.insert(fact.id))
+                .collect();
+            let mut text = if batch {
+                format!("[{}] {name}\n", index + 1)
+            } else {
+                String::new()
+            };
+            let learned = knowledge::describe(&notes);
+            if !learned.is_empty() {
+                text.push_str(&learned);
+                text.push('\n');
+            }
+            text.push_str(&self.about(name, Map::explain)?);
+            answers.push(text);
+        }
+        let mut text = answers.join("\n");
+        if batch && text.chars().nth(MAX_OUTPUT).is_some() {
+            text.insert_str(
+                0,
+                "[Incomplete batch. Split the target list to see omitted evidence.]\n",
+            );
+        }
+        Ok(text)
+    }
+
     /// Resolve all targets against a single synchronized map. Keep each
     /// traversal independent, including its visit budget and test reachability.
     fn impact_targets(&self, project: &Path, target: &str) -> Result<String, String> {
-        let mut targets = Vec::new();
-        if let Some(list) = target.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            for name in list.split(',').map(str::trim) {
-                if name.is_empty() {
-                    return Err("Use impact [Name, OtherName] with no empty names.".into());
-                }
-                if !targets.contains(&name) {
-                    if targets.len() == 8 {
-                        return Err("Ask about at most 8 impact targets at once.".into());
-                    }
-                    targets.push(name);
-                }
-            }
-        } else {
-            targets.push(target);
-        }
+        let targets = batch("impact", target)?;
         let batch = targets.len() > 1;
         let mut report = ImpactReport::default();
         let mut headings = String::new();
@@ -3177,6 +3232,33 @@ mod tests {
     }
 
     #[test]
+    fn explain_takes_a_batch_and_other_operations_say_they_take_one_target() {
+        let root = project(&[("lib.rs", "fn one() {}\nfn two() { one(); }\n")]);
+        ask(&root, "learn shared | Tested: one finding lib.rs:1-2");
+        let answer = ask(&root, "explain [one, two, one, missing]");
+        // Each target once and in order, and a note about several of them once.
+        let first = answer.find("[1] one\n").expect(&answer);
+        let second = answer.find("[2] two\n").expect(&answer);
+        let third = answer.find("[3] missing\n").expect(&answer);
+        assert!(first < second && second < third, "{answer}");
+        assert!(!answer.contains("[4]"), "{answer}");
+        assert_eq!(answer.matches("one finding").count(), 1, "{answer}");
+        assert_eq!(ask(&root, "explain one"), ask(&root, "explain [one]"));
+        for invalid in ["[]", "[one,]", "[a,b,c,d,e,f,g,h,i]"] {
+            assert!(command(root.path(), &format!("explain {invalid}")).is_err());
+        }
+        let cancel = AtomicBool::new(false);
+        for operation in ["path", "overview", "duplicates"] {
+            let error =
+                query(root.path(), operation, "[one, two]", "", "test", &cancel).unwrap_err();
+            assert_eq!(
+                error,
+                format!("{operation} takes one target; explain and impact take [A, B].")
+            );
+        }
+    }
+
+    #[test]
     fn production_checks_are_not_tests_and_reflection_remains_visible() {
         let root = project(&[
             ("Orders.cs", "class Orders { public void Submit() {} }"),
@@ -3282,6 +3364,10 @@ mod tests {
                 "docs/ARCHITECTURE.md",
                 "`_rippleVertices` holds two vertices per segment.\n| RainDensity | streaks per pixel |\n",
             ),
+            (
+                "docs/archive/2025/ARCHITECTURE.md",
+                "`_rippleVertices` held one vertex per segment.\n",
+            ),
             ("scripts/plot.py", "print(settings.RainDensity)\n"),
             (
                 "Game/OrderStore.cs",
@@ -3313,10 +3399,11 @@ mod tests {
                 "Call LoadLevel first.\n`Level.LoadLevel` reads the file.\n`Editor.LoadLevel` opens it.\n",
             ),
         ]);
-        // A field that a check reads by reflection, and that a document describes.
+        // A field that a check reads by reflection, and that a document describes. An archive
+        // is history.
         let answer = ask(&root, "explain _rippleVertices");
         assert!(
-            answer.contains("Named where no compiler checks (2):"),
+            answer.contains("Named where no compiler checks (2):") && !answer.contains("archive"),
             "{answer}"
         );
         let string = answer
