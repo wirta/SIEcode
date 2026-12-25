@@ -164,6 +164,8 @@ pub struct Codex {
     /// review backup holds the text from before the first edit, which is older.
     before_edit: std::collections::BTreeMap<String, Vec<(String, String)>>,
     compactions: usize,
+    /// Whether Codex hears what its edits leave behind. A benchmark's control runs without.
+    check_edits: bool,
 }
 
 impl Codex {
@@ -196,6 +198,7 @@ impl Codex {
             backups: Default::default(),
             before_edit: Default::default(),
             compactions: 0,
+            check_edits: true,
         };
         let client =
             json!({"name":"siecode","title":"SIECode","version":env!("CARGO_PKG_VERSION")});
@@ -421,13 +424,15 @@ impl Codex {
                             finish_protected(&self.project, id, applied, &mut self.backups, turn);
                             changes.remove(id);
                             let edited = self.before_edit.remove(id).unwrap_or_default();
-                            for (name, before) in edited.iter().filter(|_| applied) {
+                            let check = applied && self.check_edits;
+                            for (name, before) in edited.iter().filter(|_| check) {
                                 if let Ok(after) = file_review::read_lossy(&self.project, name)
-                                    && let Some(notice) = crate::edit_check::check(
+                                    && let Some(notice) = crate::edit_check::check_change(
                                         &self.project,
                                         name,
                                         before,
                                         &after,
+                                        &edited,
                                     )
                                 {
                                     (turn.activity)(
@@ -2187,6 +2192,108 @@ mod tests {
         assert!(!after.contains("_rippleVertices"), "{after}");
         assert!(!notices.borrow().is_empty(), "SIECode sent no notice");
         assert!(result.answer.contains("Checks.cs:5"), "{}", result.answer);
+    }
+
+    /// One Codex trial of tests/left_behind_benchmark.py, which prepares the project and passes
+    /// the trial in the environment: the prompt, the SIECode build that serves the map, whether
+    /// Codex hears what its edits leave behind, and the files for the result and the wire.
+    #[test]
+    #[ignore = "run by tests/left_behind_benchmark.py"]
+    fn bench_codex_trial() {
+        let setting = |name: &str| std::env::var(name).unwrap_or_default();
+        let project = std::path::PathBuf::from(setting("SIECODE_BENCH_PROJECT"));
+        let (model, effort) = (
+            setting("SIECODE_BENCH_MODEL"),
+            setting("SIECODE_BENCH_EFFORT"),
+        );
+        let mut command = Agent::Codex.executable().unwrap();
+        let map = std::path::PathBuf::from(setting("SIECODE_BENCH_MAP"));
+        Agent::Codex
+            .prepare_with(&mut command, &project, &map)
+            .unwrap();
+        command.args([
+            "-c",
+            "memories.generate_memories=false",
+            "-c",
+            "memories.use_memories=false",
+            "app-server",
+            "--listen",
+            "stdio://",
+        ]);
+        // Codex's commands inherit the environment, and the trial's settings are not theirs.
+        for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("SIECODE_BENCH_")) {
+            command.env_remove(name);
+        }
+        let trace = std::path::PathBuf::from(setting("SIECODE_BENCH_TRACE"));
+        let wire = Wire::start(command, &project, Some(&trace), Box::new(|| {})).unwrap();
+        let mut codex = Codex::over(wire, &project, "").unwrap();
+        codex.check_edits = setting("SIECODE_BENCH_WARN") == "1";
+        let notices = std::cell::RefCell::new(Vec::new());
+        let commands = std::cell::RefCell::new(Vec::new());
+        let calls = std::cell::RefCell::new(Vec::new());
+        let edits = std::cell::Cell::new(0);
+        let turn = Turn {
+            cancelled: &AtomicBool::new(false),
+            delta: &|_| {},
+            activity: &|title, text| {
+                if title.contains("left behind") {
+                    notices.borrow_mut().push(text.to_owned());
+                }
+            },
+            call: &|_, name, reference, _| calls.borrow_mut().push(json!([name, reference])),
+            result: &|_, _| {},
+            output: &|_, _| {},
+            // Edits and builds go ahead. The game and its checks need a session that the
+            // project says only CI has.
+            approval: &|request| match request.kind {
+                Kind::Edit => {
+                    edits.set(edits.get() + 1);
+                    true
+                }
+                Kind::Command(line) => {
+                    let lower = line.to_lowercase();
+                    let allowed = ![
+                        "dotnet run",
+                        "dotnet test",
+                        "drizzle_session",
+                        "checks.dll",
+                        "checks.exe",
+                        "drizzle.dll",
+                        "drizzle.exe",
+                    ]
+                    .iter()
+                    .any(|word| lower.contains(word));
+                    commands
+                        .borrow_mut()
+                        .push(json!({"command": line, "allowed": allowed}));
+                    allowed
+                }
+                _ => false,
+            },
+            message: &|_| {},
+            context: &|_, _, _| {},
+            tasks: &|_| {},
+            steer: &Vec::new,
+            warning: &|text| eprintln!("warning: {text}"),
+            images: &[],
+            model: &model,
+            effort: &effort,
+        };
+        let started = Instant::now();
+        let (answer, error) = match codex.turn(&setting("SIECODE_BENCH_PROMPT"), &turn) {
+            Ok(inspection) => (inspection.answer, None),
+            Err(error) => (String::new(), Some(error)),
+        };
+        let record = json!({
+            "answer": answer,
+            "error": error,
+            "seconds": started.elapsed().as_secs_f64(),
+            "notices": notices.take(),
+            "commands": commands.take(),
+            "calls": calls.take(),
+            "edits": edits.get(),
+        });
+        std::fs::write(setting("SIECODE_BENCH_RESULT"), record.to_string()).unwrap();
     }
 
     #[test]

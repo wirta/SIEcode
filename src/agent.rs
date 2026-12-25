@@ -142,6 +142,17 @@ impl Agent {
     pub(crate) fn prepare(&self, command: &mut Command, project: &Path) -> Result<(), String> {
         let program = std::env::current_exe()
             .map_err(|error| format!("Cannot find SIECode itself: {error}"))?;
+        self.prepare_with(command, project, &program)
+    }
+
+    /// As [`prepare`](Self::prepare), with `program` serving the map. A test's own program
+    /// cannot.
+    pub(crate) fn prepare_with(
+        &self,
+        command: &mut Command,
+        project: &Path,
+        program: &Path,
+    ) -> Result<(), String> {
         let instructions = crate::mcp::instructions(project);
         let (program, project) = (program.to_string_lossy(), project.to_string_lossy());
         match self {

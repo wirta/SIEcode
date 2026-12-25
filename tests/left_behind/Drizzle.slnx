@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Game/Game.csproj" />
+  <Project Path="Tools/Checks/Checks.csproj" />
+</Solution>

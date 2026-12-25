@@ -11,6 +11,57 @@ Measure the differences a user notices with a release build of the native Rust a
 
 Record the test machine, versions, method, number of repeats, and the median and a measure of spread when the sample allows it. Compare before and after when a change touches a critical path. If a result gets worse, find the cause of the cost and record why the trade-off was accepted.
 
+## Whether agents need the edit check, 25 December 2026
+
+Windows 11 build 26300, Core i5-8250U, .NET SDK 10.0.201. The 0.13.3 release build served the map
+and Claude Code's hook. Claude Code 2.1.334 ran Claude Haiku 5.5. Codex 0.177.4 ran its default
+model, gpt-6.3-astra, in SIECode's bridge as the app runs it, started by a Rust test of this
+repository.
+
+`tests/left_behind_benchmark.py` copies `tests/left_behind`, a C# project of 20 files with 10 C#
+sources, into a new Git repository and builds SIECode's index for it. Its checks read the
+renderer's private members by reflection, the game sets shader parameters by name, and
+`settings.json` may name only what `Settings` declares, so in each task the compiler misses what
+the removal leaves behind. Four tasks name what to remove: a field, a parameter, a shader
+parameter and a setting. Three ask for a cleanup that leaves the agent to find those things, and a
+control removes a method that nothing else names. The agent may read, edit, build and use the map.
+It may not run the game or its checks, which the project says need a launcher session. A hidden
+check then builds a clean copy and runs the checks in a session. A result is clean when the
+requested removal was made and every remaining check passes, broken when a check fails, and kept
+when the agent did not make the removal. Both arms offer the map. Only `warn` adds the edit check:
+Claude Code's hook, or the notice that the bridge sends to Codex.
+
+`python tests/left_behind_benchmark.py selftest` makes each task's smallest edit with a script.
+Each one broke exactly the check it should, and the hook's notice named the place: the reflection
+string, the line that sets the shader parameter, or the key in `settings.json`. The scripted fixes
+passed. The control broke nothing, and its edit check stayed silent.
+
+| Agent | Arm | Trials | Clean | Kept | Broken |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Claude Haiku 5.5 | map | 8, one per task | 7 | 1 | 0 |
+| Claude Haiku 5.5 | warn | field, renderer cleanup | 2 | 0 | 0 |
+| Codex | map | the three cleanups | 3 | 0 | 0 |
+| Codex | warn | field, renderer cleanup | 2 | 0 | 0 |
+
+In each of the 14 trials that left something to find, the agent read or searched the file that
+held it before its first edit, with grep or the map. The trial that kept the field found that the
+checks read it by reflection and asked before deleting a check. All four renderer cleanups kept the
+field for the same reason and updated the reflection call to `UpdateStreaks`. The notice changed no
+result. In Claude Code it came twice, after the first of several edits that the agent had already
+sent together, and named places that the others updated. In Codex's field trial one patch took
+every use, so nothing was left behind. In Codex's renderer cleanup it was a false alarm: one patch
+dropped the parameter and updated the call by name, and the notice still listed that call, since a
+changed parameter list makes every string that names the function suspect. The bridge now passes
+all of a patch's files to the check, which skips a string on a line that the same patch rewrote.
+Claude Code's hook sees one file at a time, so it still reports a call that the agent's next edit
+updates. The first Claude trial's notice reached the model but not the log, because only Claude
+Code's `stream-json` output reports what a hook says.
+
+On a project this small, an agent can read every use, so these trials show no need for the notice,
+not that it never helps. A larger project, where a search returns too much to read, is untested.
+Haiku is the smallest current Claude model, and Codex ran its default. No task ran more than once
+for an agent and an arm, and most ran in one arm only.
+
 ## Search on recorded queries and edit warnings, 25 December 2026
 
 Windows 11 build 26300, Core i5-8250U, Rust 1.100.1, release profile, Claude Code 2.1.334.
@@ -70,8 +121,9 @@ With Claude Code 2.1.334 and Claude Haiku, the notice reached the model after an
 Write. Asked to quote any text SIECode added, the agent quoted it word for word, including
 `Checks.cs:5 in a string` for a field read by reflection and `p["Wind"]` for a removed shader
 parameter. A fake Codex in the Rust tests receives the notice through `turn/steer` during its
-turn. No benchmark has measured whether agents act on the notice. The agent comparisons below ran
-on Codex's candidate before the documentation rule was removed and before the edit check existed.
+turn. Whether agents need the notice is measured in the section above. The agent comparisons below
+ran on Codex's candidate before the documentation rule was removed and before the edit check
+existed.
 
 ## Focused reads and session previews, 25 December 2026
 

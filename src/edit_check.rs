@@ -118,6 +118,19 @@ struct Place {
 /// the agent. Nothing when nothing does. Other files are searched only in a project that
 /// SIECode already indexes.
 pub fn check(project: &Path, path: &str, before: &str, after: &str) -> Option<String> {
+    check_change(project, path, before, after, &[])
+}
+
+/// As [`check`], for `path` in a change of several files. `edited` holds each of its files
+/// with the text before it. Where a function's parameters changed, a string on a line that
+/// the change rewrote in another of its files is the agent's own update of the call.
+pub fn check_change(
+    project: &Path,
+    path: &str,
+    before: &str,
+    after: &str,
+    edited: &[(String, String)],
+) -> Option<String> {
     let old = definitions(path, before);
     if old.is_empty() {
         return None;
@@ -202,7 +215,10 @@ pub fn check(project: &Path, path: &str, before: &str, after: &str) -> Option<St
             places.extend(
                 scan(&file.path, &file.body, name)
                     .into_iter()
-                    .filter(|place| !strings_only || place.how == How::String),
+                    .filter(|place| !strings_only || place.how == How::String)
+                    .filter(|place| {
+                        change == Change::Removed || !rewritten(edited, place, &file.body)
+                    }),
             );
         }
         if !places.is_empty() {
@@ -274,6 +290,16 @@ pub fn check(project: &Path, path: &str, before: &str, after: &str) -> Option<St
         );
     }
     Some(notice)
+}
+
+/// Whether a change rewrote the line of `place`, whose file now reads `body`: the change
+/// edited that file, and its text before held no such line.
+fn rewritten(edited: &[(String, String)], place: &Place, body: &str) -> bool {
+    let Some((_, before)) = edited.iter().find(|(name, _)| *name == place.path) else {
+        return false;
+    };
+    let line = body.lines().nth(place.line - 1).unwrap_or_default();
+    !before.lines().any(|old| old == line)
 }
 
 /// What a file defines under one name.
@@ -841,6 +867,39 @@ mod tests {
         // The call in code is the compiler's to check.
         assert!(!notice.contains("Renderer.cs:5"), "{notice}");
         assert!(!notice.contains("_rippleVertices"), "{notice}");
+    }
+
+    #[test]
+    fn a_call_by_name_that_the_same_change_rewrote_is_the_agents_own_update() {
+        let root = indexed(&[("Renderer.cs", RENDERER), ("Checks.cs", CHECKS)]);
+        // One change drops a parameter and updates the call by name, as one Codex patch can.
+        let (before, after) = edit(
+            root.path(),
+            "Renderer.cs",
+            "Rain(float time, int wind)",
+            "Rain(int wind)",
+        );
+        let (checks, _) = edit(root.path(), "Checks.cs", "\"Rain\", 1f, 2", "\"Rain\", 2");
+        let edited = [
+            ("Renderer.cs".to_owned(), before.clone()),
+            ("Checks.cs".to_owned(), checks),
+        ];
+        let change = check_change(root.path(), "Renderer.cs", &before, &after, &edited);
+        assert_eq!(change, None);
+        // Edited one file at a time, as Claude Code edits, the call is still reported.
+        let notice = check(root.path(), "Renderer.cs", &before, &after).unwrap();
+        assert!(notice.contains("Checks.cs:6 in a string:"), "{notice}");
+        // A removed name stays reported where the change left it written.
+        let (before, after) = edit(
+            root.path(),
+            "Renderer.cs",
+            "    private int _rippleVertices;\n",
+            "",
+        );
+        let (checks, _) = edit(root.path(), "Checks.cs", "var count", "var vertices");
+        let edited = [("Checks.cs".to_owned(), checks)];
+        let notice = check_change(root.path(), "Renderer.cs", &before, &after, &edited).unwrap();
+        assert!(notice.contains("Checks.cs:5 in a string:"), "{notice}");
     }
 
     #[test]
