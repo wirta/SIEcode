@@ -344,7 +344,7 @@ took 0.2 s.
 **Download (Windows, 64-bit):** get `siecode-VERSION-windows-x64.zip` from the
 [Releases page](https://github.com/wirta/SIEcode/releases), unzip it anywhere and run
 `siecode.exe`. It is a single program with nothing to install. The zip also holds the license
-and the licenses of the libraries built into it.
+and the licenses of the font and the libraries built into it.
 
 Git is used to show changes. Install and sign in to Codex or Claude Code with their own
 command-line tools; **SETTINGS → CLAUDE CODE** and **SETTINGS → CODEX** show whether each is

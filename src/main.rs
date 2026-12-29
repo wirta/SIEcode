@@ -484,3 +484,40 @@ fn process_exit(status: ExitStatus) -> ExitCode {
     let code = status.code().filter(|&code| code != 0 || status.success());
     ExitCode::from(code.and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_library_has_the_users_yes() {
+        let list = include_str!("../docs/libraries.md");
+        // Each package starts with its name; SIECode's own entry lists what it uses directly.
+        let name = |package: &'static str| package.split('"').nth(1).unwrap();
+        let packages = include_str!("../Cargo.lock").split("[[package]]").skip(1);
+        let (own, others): (Vec<_>, Vec<_>) =
+            packages.partition(|package| name(package) == "siecode");
+        let present: BTreeSet<&str> = others.into_iter().map(name).collect();
+        let allowed: BTreeSet<&str> = list
+            .split("```")
+            .filter_map(|block| block.strip_prefix("text"))
+            .flat_map(str::split_whitespace)
+            .collect();
+        let missing: Vec<_> = present.difference(&allowed).collect();
+        assert!(
+            missing.is_empty(),
+            "{missing:?} came in without a permission. Ask the user, as docs/libraries.md says."
+        );
+        let gone: Vec<_> = allowed.difference(&present).collect();
+        assert!(gone.is_empty(), "take {gone:?} out of docs/libraries.md");
+        let used = own[0].split("dependencies = [").nth(1).unwrap();
+        for library in used.split('"').skip(1).step_by(2) {
+            let library = library.split(' ').next().unwrap();
+            assert!(
+                list.lines()
+                    .any(|line| line.starts_with('|') && line.contains(&format!("`{library}`"))),
+                "{library} has no row in docs/libraries.md"
+            );
+        }
+    }
+}

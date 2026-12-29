@@ -6,6 +6,7 @@ The working instructions shared by all agents are in [AGENTS.md](../AGENTS.md) a
 | --- | --- |
 | [Architecture](architecture.md) | Before you change a module boundary, add an owner or look for an implementation to reuse |
 | [Development and checks](development.md) | When you make a code change or verify it before handing it over |
+| [Libraries](libraries.md) | Before you add, update or remove a library: what is in the program, and why |
 | [Rust port](migration.md) | When you compare Rust behaviour with the Python prototype or port a feature |
 | [Performance](performance.md) | When you change startup, memory use or a common use case in large projects |
 

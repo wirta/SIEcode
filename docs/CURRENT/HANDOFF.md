@@ -1,9 +1,26 @@
-# SIECode handoff: 0.15.2
+# SIECode handoff: 0.15.3
 
 ## Current state
 
-0.15.2 is released. The [architecture](../architecture.md) names the owners and
+0.15.3 is released. The [architecture](../architecture.md) names the owners and
 explains each rule.
+
+What 0.15.3 brought:
+
+- **Fewer libraries.** The program holds 162 packages of others instead of 199
+  (`cargo tree -e normal,no-proc-macro`). SIECode now draws its logo and icon
+  (`artwork`), computes SHA-256 (`sha256`), replaces files (`safe_save`) and
+  opens Windows' file dialog (`desktop::file_dialog`) itself. SQLite went from
+  3.46 to 3.55, which closes a known security problem, and `serde_json` to 1.0.157.
+- **No library without the user's yes.** [Libraries](../libraries.md) lists what is
+  allowed and why. A test compares the list with `Cargo.lock`, and
+  `tests/third_party.py` asks osv.dev for known problems before a release.
+- **The license file.** `THIRD_PARTY_LICENSES.txt` lacked the font's license and
+  repeated the others 146 times. It now has each license once: 89 KB, not 2 MB.
+- A read-only file that is put back stays read-only.
+
+Next: a real terminal, written in SIECode itself (see the
+[architecture](../architecture.md#next-a-terminal-of-siecodes-own)).
 
 What 0.15.2 brought:
 
@@ -72,12 +89,20 @@ question.
 ## Verification
 
 On 29 December 2026, with the released code: formatting and Clippy are clean and
-225 Rust tests passed, with eight ignored. The packaged program passed both smoke
+235 Rust tests passed, with eight ignored. The packaged program passed both smoke
 checks, the knowledge, search and impact checks and the self-test of
-`left_behind_benchmark.py`. The accuracy of C# links and the replay of the edit
-check are in [performance](../performance.md#accuracy-of-connections). Rust links
-are as accurate as in 0.14.0. No Python or JavaScript link was lost in the
-sampled functions of a private project.
+`left_behind_benchmark.py`. `tests/third_party.py` found the list right and no
+known problem.
+
+The program before the libraries were replaced and the one after it built the
+same index of SIECode and answered 98 questions alike. They also gave the same
+answers from an existing 42 MB database, which 0.15.2 can still read afterwards.
+The dialogs for a folder, for several images and for a model file were opened
+and answered in the running window. The mascot is the same to the pixel, the icon
+looks the same, and the logo is sharper than before.
+
+The accuracy of C# links and the replay of the edit check are in
+[performance](../performance.md#accuracy-of-connections).
 
 Splitting the files in 0.15.0 changed no answer: the program from before it and
 the one after it built the same index of SIECode and of Serilog and answered 196
@@ -145,14 +170,14 @@ for the edit check.
 - The effect of automatic note hints on real work is unmeasured. Keep
   `SIECODE_NOTE_HINTS` unset by default.
 - No result is recorded for Strata's sharing port between two computers with a
-  real model behind it, an external llama-server that needs a key, or the Browse
-  and Remove saved key buttons.
+  real model behind it, an external llama-server that needs a key, or the Remove
+  saved key button.
 - The live Codex approval stall was not reproduced. If it recurs, capture the
   request ID, reply and next agent event around `Workspace::answer` and
   `Codex::follow`.
 
 ## Resume here
 
-Nothing is half done. The largest known gap is that `impact` is slow in large C#
-projects. A release raises only the last number; the user decides when the others
+Nothing is half done. The real terminal is next. The largest known gap is that
+`impact` is slow in large C# projects. A release raises only the last number; the user decides when the others
 change.
