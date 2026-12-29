@@ -6,7 +6,8 @@ use super::chat;
 use super::theme::{self, button, pixel};
 use crate::Agent;
 use crate::agent::Setup;
-use crate::model_settings::ModelSettings;
+use crate::local_model::{self, Problem};
+use crate::model_settings::{Endpoint, ModelSettings, server_address};
 use eframe::egui::{self, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -53,6 +54,12 @@ impl Client {
 pub(super) struct Settings {
     page: Page,
     pub model: ModelSettings,
+    /// The external server's address and key while they are typed. They count from saving, so
+    /// a half-typed address is never contacted.
+    server: Option<String>,
+    key: String,
+    /// What the last connection test found. A test fills it from another thread.
+    tested: Arc<Mutex<Option<String>>>,
     pub archive: String,
     /// The rules saved for the open project, as `permissions` stores them.
     pub rules: Vec<String>,
@@ -72,6 +79,12 @@ pub(super) struct Settings {
 pub(super) enum Action {
     Save,
     Import,
+    /// Ask the external server as typed for its models.
+    TestServer,
+    /// Choose a file of the local model in a file dialog.
+    Browse(ModelFile),
+    /// Remove the saved key of the external server.
+    ForgetKey,
     Start,
     Stop,
     Terminal,
@@ -94,6 +107,14 @@ pub(super) enum Action {
     RemoveTerminal(String),
 }
 
+/// The files the local model's settings name.
+#[derive(Clone, Copy)]
+pub(super) enum ModelFile {
+    Executable,
+    Model,
+    Projector,
+}
+
 /// What the buttons may do right now.
 pub(super) struct Available {
     pub idle: bool,
@@ -105,6 +126,60 @@ pub(super) struct Available {
 }
 
 impl Settings {
+    /// The external server's address as typed, or as saved.
+    fn typed_server(&self) -> &str {
+        self.server.as_deref().unwrap_or(&self.model.server_url)
+    }
+
+    /// Save the settings, and a newly typed API key in Windows Credential Manager.
+    pub fn save(&mut self) -> Result<(), String> {
+        let mut model = self.model.clone();
+        if model.external {
+            model.server_url = server_address(self.typed_server())?;
+        }
+        model.validate()?;
+        let key = self.key.trim();
+        if model.external && !key.is_empty() {
+            crate::credentials::write(&model.server_url, key)?;
+        }
+        model.save()?;
+        self.model = model;
+        self.server = None;
+        self.key.clear();
+        Ok(())
+    }
+
+    /// Try the typed address and key without saving them.
+    pub fn test_server(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let endpoint = Endpoint {
+            base: server_address(self.typed_server())?,
+            external: true,
+        };
+        let key = Some(self.key.trim().to_owned()).filter(|key| !key.is_empty());
+        let settings = ModelSettings {
+            external: true,
+            server_url: endpoint.base.clone(),
+            ..self.model.clone()
+        };
+        let tested = Arc::new(Mutex::new(Some("Connecting…".to_owned())));
+        // A later test has its own result, so a slow earlier one cannot replace it.
+        self.tested = Arc::clone(&tested);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = match local_model::check(&endpoint, key.as_deref()) {
+                Ok(models) => {
+                    let models = local_model::with_context(models, &endpoint, key.as_deref());
+                    describe_models(models, &settings)
+                }
+                Err(Problem::Key) => "The server answers, but did not accept the API key.".into(),
+                Err(problem) => problem.to_string(),
+            };
+            *tested.lock().expect("server test lock") = Some(result);
+            ctx.request_repaint();
+        });
+        Ok(())
+    }
+
     pub fn draw(
         &mut self,
         ctx: &egui::Context,
@@ -222,7 +297,7 @@ impl Settings {
         title(ui, "AGENT");
         ui.add_enabled_ui(available.idle, |ui| {
             let model = &mut self.model;
-            number(ui, "Step limit (0 = automatic)", &mut model.step_limit);
+            defaulted(ui, "Step limit", &mut model.step_limit, 0, "No limit");
             check(ui, &mut model.auto_start, "Auto start local llama-server");
         });
         notice(
@@ -461,14 +536,74 @@ impl Settings {
         action
     }
 
+    /// The model server someone else runs, on this computer or another one.
+    fn external(&mut self, ui: &mut Ui, available: &Available) -> Option<Action> {
+        ui.add_enabled_ui(available.idle, |ui| {
+            let mut server = self.typed_server().to_owned();
+            let hint = "http://192.168.0.10:8792/v1";
+            if field(ui, "Server address", &mut server, hint).changed() {
+                self.server = Some(server);
+            }
+            let hint = "Leave empty to keep the saved key";
+            secret(ui, "API key", &mut self.key, hint);
+            let model = &mut self.model;
+            let hint = "As the server reports";
+            let label = "Context size in tokens";
+            defaulted(ui, label, &mut model.external_context, 0, hint);
+            let hint = "The server decides";
+            optional(ui, "Temperature", &mut model.external_temperature, hint);
+            compaction(ui, model);
+        });
+        notice(
+            ui,
+            "For any server with an OpenAI-compatible API, such as Strata or llama-server. SIECode uses the model the server has loaded and fits the prompt and reply to its context. If the server offers several, choose one beside SETTINGS.",
+        );
+        notice(
+            ui,
+            "Your prompts, source code, images and the API key go to this server unencrypted over HTTP, so only local network and VPN addresses are accepted. The key is kept in Windows Credential Manager for this address.",
+        );
+        let mut action = save(ui, available);
+        ui.horizontal_wrapped(|ui| {
+            if button("Test connection")
+                .enabled(available.idle)
+                .clicked(ui)
+            {
+                action = Some(Action::TestServer);
+            }
+            let saved = self.server.is_none() && !self.model.server_url.is_empty();
+            if button("Remove saved key")
+                .enabled(available.idle && saved)
+                .clicked(ui)
+            {
+                action = Some(Action::ForgetKey);
+            }
+        });
+        let tested = self.tested.lock().expect("server test lock").clone();
+        if let Some(tested) = tested {
+            notice(ui, &tested);
+        }
+        action
+    }
+
     fn model(&mut self, ui: &mut Ui, available: &Available) -> Option<Action> {
         title(ui, "INFERENCE");
         ui.add_enabled_ui(available.idle, |ui| {
+            let label = "Connect to a model server";
+            check(ui, &mut self.model.external, label);
+        });
+        ui.add_space(8.0);
+        if self.model.external {
+            return self.external(ui, available);
+        }
+        let mut browse = None;
+        ui.add_enabled_ui(available.idle, |ui| {
             let model = &mut self.model;
-            number(
+            defaulted(
                 ui,
                 "Endpoint port (http://127.0.0.1:port/v1)",
                 &mut model.port,
+                ModelSettings::default().port,
+                "8080",
             );
             text(
                 ui,
@@ -476,53 +611,64 @@ impl Settings {
                 &mut model.alias,
                 "Discover automatically",
             );
-            path(
-                ui,
-                "llama-server executable (TurboQuant build)",
-                &mut model.executable,
-                r"D:\Apps\turboquant\llama-server.exe",
-            );
-            path(
-                ui,
-                "Local GGUF model",
-                &mut model.model_file,
-                "Leave empty to use Hugging Face",
-            );
+            for (label, value, hint, file) in [
+                (
+                    "llama-server executable",
+                    &mut model.executable,
+                    "Found on PATH",
+                    ModelFile::Executable,
+                ),
+                (
+                    "Local GGUF model",
+                    &mut model.model_file,
+                    "Leave empty to use Hugging Face",
+                    ModelFile::Model,
+                ),
+            ] {
+                if path(ui, label, value, hint) {
+                    browse = Some(Action::Browse(file));
+                }
+            }
             text(
                 ui,
                 "Hugging Face model",
                 &mut model.hf_model,
                 "owner/repository:quant",
             );
-            path(
+            if path(
                 ui,
                 "Multimodal projector (.gguf, enables vision)",
                 &mut model.projector,
                 "Path to compatible mmproj GGUF",
-            );
-            number(ui, "Server context tokens", &mut model.server_context);
-            number(
-                ui,
-                "Active prompt budget (approximate tokens)",
-                &mut model.prompt_budget,
-            );
-            number(ui, "Max generation tokens", &mut model.max_tokens);
-            number(
-                ui,
-                "Compaction threshold (50–95 %)",
-                &mut model.compact_percent,
-            );
-            let mut temperature = model.temperature.unwrap_or(0.6);
-            number(ui, "Temperature", &mut temperature);
-            if model.temperature != Some(temperature) {
-                model.temperature = Some(temperature);
+            ) {
+                browse = Some(Action::Browse(ModelFile::Projector));
             }
+            let hint = "llama-server decides";
+            defaulted(
+                ui,
+                "Server context tokens",
+                &mut model.server_context,
+                0,
+                hint,
+            );
+            let hint = "Fitted to the context";
+            let label = "Active prompt budget (approximate tokens)";
+            defaulted(ui, label, &mut model.prompt_budget, 0, hint);
+            let hint = "Up to a quarter of the context";
+            defaulted(ui, "Max generation tokens", &mut model.max_tokens, 0, hint);
+            compaction(ui, model);
+            optional(
+                ui,
+                "Temperature",
+                &mut model.temperature,
+                "llama-server decides",
+            );
         });
         notice(
             ui,
             "Restart the model server after changing its settings. Images are sent only to the local endpoint.",
         );
-        let mut action = save(ui, available);
+        let mut action = save(ui, available).or(browse);
         ui.horizontal_wrapped(|ui| {
             if button("Start model").enabled(available.start).clicked(ui) {
                 action = Some(Action::Start);
@@ -638,6 +784,31 @@ impl Settings {
         }
         action
     }
+}
+
+/// When SIECode compacts the context, whichever server runs the model.
+fn compaction(ui: &mut Ui, model: &mut ModelSettings) {
+    defaulted(
+        ui,
+        "Compaction threshold (50–95 %)",
+        &mut model.compact_percent,
+        ModelSettings::default().compact_percent,
+        "80",
+    );
+}
+
+/// What a tested server offers, and whether the settings can use it.
+fn describe_models(models: Vec<local_model::Model>, settings: &ModelSettings) -> String {
+    let names: Vec<_> = models.iter().map(|model| model.id.as_str()).collect();
+    let offered = format!("Connected. Models: {}.", names.join(", "));
+    let fitted = local_model::choose(models, settings).and_then(|model| {
+        let fitted = settings.fitted(model.context)?;
+        Ok(format!(
+            "{offered} {} runs with {} tokens: up to {} for the prompt and {} for the reply.",
+            model.id, fitted.server_context, fitted.prompt_budget, fitted.max_tokens
+        ))
+    });
+    fitted.unwrap_or_else(|error| format!("{offered} {error}"))
 }
 
 /// The project's terminals. Each is a section of the right panel; the first is always there.
@@ -817,20 +988,40 @@ fn check(ui: &mut Ui, value: &mut bool, label: &str) {
 }
 
 fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> egui::Response {
+    labelled(ui, label, value, hint, false)
+}
+
+/// A field that shows dots instead of its text.
+fn secret(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
+    labelled(ui, label, value, hint, true);
+}
+
+fn labelled(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    hidden: bool,
+) -> egui::Response {
     let name = ui.label(pixel(label, 19.0).color(theme::colors().label));
-    let response = search_field(ui, value, hint);
+    let response = input(ui, value, hint, hidden);
     ui.add_space(8.0);
     response.labelled_by(name.id)
 }
 
 /// The one-line input box of the settings, also used where a view takes a search.
 pub(super) fn search_field(ui: &mut Ui, value: &mut String, hint: &str) -> egui::Response {
+    input(ui, value, hint, false)
+}
+
+fn input(ui: &mut Ui, value: &mut String, hint: &str, hidden: bool) -> egui::Response {
     ui.scope(|ui| {
         // TextEdit draws its frame with the general edge colours.
         ui.visuals_mut().extreme_bg_color = theme::colors().card;
         ui.visuals_mut().selection.stroke = Stroke::new(theme::LINE, theme::colors().text);
         ui.add(
             egui::TextEdit::singleline(value)
+                .password(hidden)
                 .font(theme::font(19.0))
                 .margin(egui::Margin::symmetric(7, 7))
                 .desired_width(f32::INFINITY)
@@ -847,25 +1038,60 @@ fn text(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
     field(ui, label, value, hint);
 }
 
-fn path(ui: &mut Ui, label: &str, value: &mut PathBuf, hint: &str) {
+/// A path with a button that chooses it in a file dialog. Returns whether it was pressed.
+fn path(ui: &mut Ui, label: &str, value: &mut PathBuf, hint: &str) -> bool {
     let mut shown = value.to_string_lossy().into_owned();
-    if field(ui, label, &mut shown, hint).changed() {
-        // Explorer's "Copy as path" adds quotation marks.
-        *value = shown.trim().trim_matches('"').into();
-    }
+    let name = ui.label(pixel(label, 19.0).color(theme::colors().label));
+    let browse = button("Browse").enabled(ui.is_enabled());
+    let pressed = ui
+        .horizontal(|ui| {
+            let taken = browse.width(ui.painter()) + ui.spacing().item_spacing.x;
+            let room = vec2(ui.available_width() - taken, theme::BUTTON_HEIGHT);
+            let input = ui.allocate_ui(room, |ui| input(ui, &mut shown, hint, false));
+            if input.inner.labelled_by(name.id).changed() {
+                // Explorer's "Copy as path" adds quotation marks.
+                *value = shown.trim().trim_matches('"').into();
+            }
+            browse.clicked(ui)
+        })
+        .inner;
+    ui.add_space(8.0);
+    pressed
 }
 
-/// Keeps unfinished input while the field is edited, and only accepts valid numbers.
-fn number<T: FromStr + ToString + Copy>(ui: &mut Ui, label: &str, value: &mut T) {
+/// A number whose default is shown as the hint of an empty field.
+fn defaulted<T: FromStr + ToString + Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    default: T,
+    hint: &str,
+) {
+    let mut chosen = Some(*value).filter(|value| *value != default);
+    optional(ui, label, &mut chosen, hint);
+    *value = chosen.unwrap_or(default);
+}
+
+/// A number field that may be left empty; the hint says what that means. Keeps unfinished input
+/// while the field is edited, and only accepts valid numbers.
+fn optional<T: FromStr + ToString + Copy>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut Option<T>,
+    hint: &str,
+) {
     let id = ui.id().with(("number", label));
     let mut shown = ui
         .data(|data| data.get_temp::<String>(id))
-        .unwrap_or_else(|| value.to_string());
-    let response = field(ui, label, &mut shown, "");
-    if response.changed()
-        && let Ok(parsed) = shown.trim().replace(',', ".").parse()
-    {
-        *value = parsed;
+        .unwrap_or_else(|| value.map_or_else(String::new, |value| value.to_string()));
+    let response = field(ui, label, &mut shown, hint);
+    if response.changed() {
+        let typed = shown.trim();
+        if typed.is_empty() {
+            *value = None;
+        } else if let Ok(parsed) = typed.replace(',', ".").parse() {
+            *value = Some(parsed);
+        }
     }
     // Asking for focus inside data_mut would lock the context twice.
     let editing = response.has_focus();

@@ -201,8 +201,10 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
     #[cfg(windows)]
     let server = if settings.auto_start
         && settings.can_start()
-        && local_model::available(settings.port).is_none()
-    {
+        && matches!(
+            local_model::check(&settings.endpoint(), None),
+            Err(local_model::Problem::Unreachable(_))
+        ) {
         eprintln!("Starting llama-server");
         Some(local_model::start_server(&settings)?)
     } else {
@@ -351,6 +353,15 @@ pub fn run(
     run.settings.validate()?;
     let content = local_model::image_message(prompt.unwrap_or_default(), run.images)?;
     let model = local_model::wait_for_model(run)?;
+    let mut settings = run.settings.fitted(model.context)?;
+    settings.external_images = model.images;
+    if !run.images.is_empty() && settings.external && !model.images {
+        return Err(format!("{} does not take images", model.id));
+    }
+    let run = &Run {
+        settings: &settings,
+        ..*run
+    };
     let (mut system, tools, budget) = setup(project, run.settings);
     if let Some(hint) = prompt.and_then(|text| crate::knowledge::turn_hint(project, text)) {
         system.push_str("\n\n");
@@ -370,7 +381,7 @@ pub fn run(
         &system,
         &tools,
         &budget,
-        &model,
+        &model.id,
         &mut journal,
         run,
         &mut dialogue,
@@ -1027,8 +1038,12 @@ fn add_project_image(
     images: &mut Vec<PathBuf>,
     run: &Run<'_>,
 ) -> Result<(), String> {
-    if run.settings.projector.as_os_str().is_empty() {
-        return Err("Vision is off: no multimodal projector is set in the model settings".into());
+    if !run.settings.vision() {
+        return Err(if run.settings.external {
+            "This model does not take images".into()
+        } else {
+            "Vision is off: no multimodal projector is set in the model settings".into()
+        });
     }
     let name = arguments["path"].as_str().unwrap_or_default();
     let path = file_review::target(project, &file_review::project_relative(project, name)?)?;
@@ -1354,6 +1369,8 @@ mod tests {
         let settings = ModelSettings {
             port: listener.local_addr().unwrap().port(),
             alias: "fixture".into(),
+            prompt_budget: 131_072,
+            max_tokens: 32_768,
             ..ModelSettings::default()
         };
         let server = std::thread::spawn(move || {

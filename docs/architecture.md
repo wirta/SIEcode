@@ -11,8 +11,9 @@
 | The local agent's tools and model loop | [src/local_agent.rs](../src/local_agent.rs) |
 | What the agents may do without asking: request kinds, the rules saved for a project, and the user's answers | [src/permissions.rs](../src/permissions.rs) |
 | The local agent's persistent working memory, archive and context compaction | [src/journal.rs](../src/journal.rs) |
-| The llama-server connection, streaming and assembling tool calls | [src/local_model.rs](../src/local_model.rs) |
+| The model server connection, streaming and assembling tool calls, and running llama-server | [src/local_model.rs](../src/local_model.rs) |
 | Model settings and importing the prototype's settings | [src/model_settings.rs](../src/model_settings.rs) |
+| The API keys of external model servers, in Windows Credential Manager | [src/credentials.rs](../src/credentials.rs) |
 | Listing source code, paged reading, structure and text search for the agent | [src/source_tools.rs](../src/source_tools.rs) |
 | The project index: which files belong to the project, how much of each is kept, detecting changed files and text search | [src/project_search.rs](../src/project_search.rs) |
 | The outline of a data file too large to index whole | [src/data_outline.rs](../src/data_outline.rs) |
@@ -108,6 +109,8 @@ The map operations `history` and `message` belong to the `agent_history` module,
 The local agent's model loop (`local_agent::work`) tracks identical tool calls (`Repeats`). When exactly the same call fails a third time, the model is told not to repeat it, and on the fifth time the task stops with an error. Repeating the same read gets a reminder, but the count resets when a file changes, because reading again is then right. If an edit's old text matches nothing but matches one place line by line apart from indentation and trailing spaces, `file_review::edit` makes the edit there, shifts the new text's indentation the same way, and says so in the result. Otherwise the error says where the text is: the lines of the matches, or the closest lines, numbered. Local models used to repeat a failing edit or search for up to an hour. A local model also sometimes writes a tool call as text, in markup the server does not read, such as `<parameter=operation>`; a reply without calls would then end the task. `local_agent::written_call` recognizes such a reply, and the loop sends it back with a note asking for a real call, up to `MAX_BROKEN_CALLS` times in one task.
 
 `local_model` owns the llama-server lifecycle. The server is attached to a Windows job object, so it ends with SIECode. `siecode model` and `siecode ask` start it with the saved settings through the same function as the desktop app (`start_server`), and `ModelSettings::can_start` tells everyone whether the model can be started.
+
+With `ModelSettings::external` the local agent uses a server that SIECode neither starts nor stops. `ModelSettings::endpoint` says where the model answers in both cases, and `server_address` is the one form an address is saved in. `local_model` alone adds the API key to requests, and only for an external server. `credentials` keeps a key under the address it was saved for, so changing the address never sends it elsewhere, and the key is not part of the settings that the session export includes. The connection is plain HTTP, so `local_model::PrivateResolver` drops every address that is not on this computer, the local network or a VPN, after the name lookup. `local_model::check` tells a server that is unreachable from one that refuses the key or is still loading; SIECode starts its own server only when none answers. `ModelSettings::fitted` derives every token limit the user has not chosen from the context size the server reports, for this computer's llama-server too, whose properties (`/props`) tell it.
 
 ## Debug learning
 

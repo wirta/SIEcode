@@ -6,6 +6,7 @@ use super::chat;
 use super::mascot::{self, Busy, Mood};
 use super::theme::{self, Icon, button, icon_button, pixel};
 use super::{Permission, Provider, Workspace};
+use crate::local_model::Problem;
 use crate::memory;
 use eframe::egui::{
     self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
@@ -195,9 +196,10 @@ impl Workspace {
         }
         right.add_space(theme::SECTION);
         let connected = self.connected();
+        let external = self.preferences.model.external;
         let managed = self.server.is_some() || self.starting.is_some();
         let idle = !self.busy();
-        let hint = if connected && !managed {
+        let hint = if (connected || external) && !managed {
             "External server: stop it outside SIECode"
         } else if !idle {
             "Stop the agent first"
@@ -209,7 +211,7 @@ impl Workspace {
             self.stop_server();
         }
         right.add_space(theme::GAP);
-        let ready = !managed && !connected && idle;
+        let ready = self.startable() && idle;
         if icon_button(
             &mut right,
             Icon::Play,
@@ -223,10 +225,14 @@ impl Workspace {
         }
         right.add_space(theme::GAP);
         let (label, color) = match (connected, managed) {
-            (true, true) => ("RUNNING", theme::colors().good),
-            (true, false) => ("EXTERNAL", theme::colors().good),
-            (false, true) => ("STARTING…", theme::colors().busy),
-            (false, false) => ("DISCONNECTED", theme::colors().bad),
+            (true, true) if !external => ("RUNNING", theme::colors().good),
+            (true, _) => ("EXTERNAL", theme::colors().good),
+            (false, true) if !external => ("STARTING…", theme::colors().busy),
+            (false, _) => match self.probe.problem() {
+                Some(Problem::Key) => ("KEY REFUSED", theme::colors().bad),
+                Some(Problem::Loading) => ("LOADING…", theme::colors().busy),
+                _ => ("DISCONNECTED", theme::colors().bad),
+            },
         };
         chip(&mut right, label, color, rect.width() > 500.0);
         let limit = right.min_rect().left() - inner.left() - theme::BOX - 2.0 * theme::SECTION;
@@ -608,11 +614,23 @@ impl Workspace {
         text
     }
 
-    /// The name the model chooser shows: the local model's alias, or the agent.
+    /// The local model in use: the chosen one, or the one an external server has instead.
+    /// Empty while it is not known.
+    fn local_model(&self) -> String {
+        let settings = &self.preferences.model;
+        let chosen = settings.model_name().to_owned();
+        let offered = self.probe.models();
+        if settings.external && !offered.is_empty() && !offered.contains(&chosen) {
+            return offered[0].clone();
+        }
+        chosen
+    }
+
+    /// The name the model chooser shows: the local model's, or the agent.
     fn model_label(&self) -> String {
-        let alias = self.preferences.model.alias.trim();
+        let model = self.local_model();
         match self.chat.provider {
-            Provider::Local if !alias.is_empty() => alias.to_owned(),
+            Provider::Local if !model.is_empty() => model,
             provider => provider.label().to_owned(),
         }
     }
@@ -620,7 +638,7 @@ impl Workspace {
     /// The chooser of the local model or an agent. Returns the provider to switch to when the
     /// user chose another one.
     fn model_select(&mut self, ui: &mut Ui, label: &str, text: f32) -> Option<Provider> {
-        let alias = self.preferences.model.alias.trim().to_owned();
+        let alias = self.local_model();
         let idle = self.chat.work.is_none();
         let response = theme::select(ui, label, text, idle, "Active model");
         let popup = ui.make_persistent_id("model-popup");
@@ -664,7 +682,7 @@ impl Workspace {
         );
         let (provider, model) = choice?;
         if let Some(model) = model {
-            self.preferences.model.alias = model;
+            self.preferences.model.set_model_name(model);
         }
         (provider != self.chat.provider).then_some(provider)
     }

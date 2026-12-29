@@ -15,7 +15,8 @@ mod theme;
 mod titlebar;
 
 use crate::local_agent::{Entry, Transcript};
-use crate::local_model::Progress;
+use crate::local_model::{Model, Problem, Progress};
+use crate::model_settings::Endpoint;
 use crate::permissions::{self, Permission, Request};
 use crate::{
     Agent, Session, agent_bridge, file_review, local_agent, local_model, memory, project_directory,
@@ -27,7 +28,7 @@ use native_windows_gui as nwg;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, Weak,
-    atomic::{AtomicBool, AtomicU16, Ordering},
+    atomic::{AtomicBool, Ordering},
     mpsc,
 };
 use std::time::{Duration, Instant};
@@ -182,9 +183,15 @@ struct Live {
 /// Watches whether a model server answers, whoever started it.
 #[derive(Default)]
 struct Probe {
-    port: AtomicU16,
-    models: Mutex<Option<Vec<String>>>,
+    endpoint: Mutex<Endpoint>,
+    /// Ask again now, because the API key changed.
+    again: AtomicBool,
+    /// What the server last answered; none before the first check.
+    found: Mutex<Option<Result<Vec<Model>, Problem>>>,
 }
+
+/// How often another computer's server is asked. One on this computer is asked every round.
+const EXTERNAL_CHECK: Duration = Duration::from_secs(10);
 
 impl Probe {
     fn start(ctx: &egui::Context) -> Arc<Self> {
@@ -192,15 +199,22 @@ impl Probe {
         let weak: Weak<Self> = Arc::downgrade(&probe);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            let mut last: Option<(Endpoint, Instant)> = None;
             while let Some(probe) = weak.upgrade() {
-                let port = probe.port.load(Ordering::Relaxed);
-                let found = (port > 0).then(|| local_model::available(port)).flatten();
-                let mut models = probe.models.lock().expect("model probe lock");
-                if *models != found {
-                    *models = found;
-                    ctx.request_repaint();
+                let endpoint = probe.endpoint.lock().expect("model probe lock").clone();
+                let again = probe.again.swap(false, Ordering::Relaxed);
+                let recent = last.as_ref().is_some_and(|(asked, at)| {
+                    *asked == endpoint && endpoint.external && at.elapsed() < EXTERNAL_CHECK
+                });
+                if !endpoint.base.is_empty() && (again || !recent) {
+                    let answer = Some(local_model::check(&endpoint, None));
+                    last = Some((endpoint, Instant::now()));
+                    let mut found = probe.found.lock().expect("model probe lock");
+                    if *found != answer {
+                        *found = answer;
+                        ctx.request_repaint();
+                    }
                 }
-                drop(models);
                 drop(probe);
                 std::thread::sleep(Duration::from_secs(2));
             }
@@ -208,13 +222,32 @@ impl Probe {
         probe
     }
 
+    /// Watch this server from now on. What another one answered does not count for it.
+    fn watch(&self, endpoint: Endpoint) {
+        let mut watched = self.endpoint.lock().expect("model probe lock");
+        if *watched != endpoint {
+            *watched = endpoint;
+            *self.found.lock().expect("model probe lock") = None;
+        }
+    }
+
     fn connected(&self) -> bool {
-        self.models.lock().expect("model probe lock").is_some()
+        matches!(*self.found.lock().expect("model probe lock"), Some(Ok(_)))
+    }
+
+    /// Why the server that answers cannot be used; none when it can, or when none answers.
+    fn problem(&self) -> Option<Problem> {
+        match &*self.found.lock().expect("model probe lock") {
+            Some(Err(Problem::Unreachable(_)) | Ok(_)) | None => None,
+            Some(Err(problem)) => Some(problem.clone()),
+        }
     }
 
     fn models(&self) -> Vec<String> {
-        let models = self.models.lock().expect("model probe lock");
-        models.clone().unwrap_or_default()
+        match &*self.found.lock().expect("model probe lock") {
+            Some(Ok(models)) => models.iter().map(|model| model.id.clone()).collect(),
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -671,6 +704,15 @@ impl Workspace {
         self.probe.connected()
     }
 
+    /// Whether SIECode may start its own server: the settings use one and nothing answers.
+    fn startable(&self) -> bool {
+        !self.preferences.model.external
+            && self.server.is_none()
+            && self.starting.is_none()
+            && !self.connected()
+            && self.probe.problem().is_none()
+    }
+
     fn start_server(&mut self) {
         if self.server.is_some() || self.starting.is_some() {
             return;
@@ -809,8 +851,7 @@ impl Workspace {
     }
 
     fn poll_server(&mut self, ctx: &egui::Context) {
-        let port = self.preferences.model.port;
-        self.probe.port.store(port, Ordering::Relaxed);
+        self.probe.watch(self.preferences.model.endpoint());
         if let Some(starting) = &self.starting {
             match starting.try_recv() {
                 Ok(Ok(server)) => {
@@ -846,7 +887,8 @@ impl Workspace {
     /// A task that waits for our server cannot succeed once the server is gone.
     fn server_lost(&mut self, error: String) {
         self.fail(error);
-        if self.chat.provider == Provider::Local && !self.connected() {
+        let external = self.preferences.model.external;
+        if self.chat.provider == Provider::Local && !external && !self.connected() {
             self.cancel();
         }
     }
@@ -863,21 +905,50 @@ impl Workspace {
         }
     }
 
-    fn attach_images(&mut self) {
+    /// Let the user choose files; none when the dialog was cancelled or could not open.
+    fn pick_files(&mut self, title: &str, filter: &str, several: bool) -> Option<nwg::FileDialog> {
         let mut picker = nwg::FileDialog::default();
         let result = nwg::FileDialog::builder()
             .action(nwg::FileDialogAction::Open)
-            .multiselect(true)
-            .title("Attach PNG, JPEG, or BMP images")
-            .filters("Images(*.png;*.jpg;*.jpeg;*.bmp)")
+            .multiselect(several)
+            .title(title)
+            .filters(filter)
             .build(&mut picker);
         if let Err(error) = result {
             self.fail(error.to_string());
-            return;
+            return None;
         }
-        if !picker.run(None::<nwg::ControlHandle>) {
+        picker.run(None::<nwg::ControlHandle>).then_some(picker)
+    }
+
+    fn browse_model_file(&mut self, file: settings::ModelFile) {
+        use settings::ModelFile;
+        let (title, filter) = match file {
+            ModelFile::Executable => ("Choose llama-server", "Programs(*.exe)"),
+            ModelFile::Model => ("Choose a GGUF model", "GGUF models(*.gguf)"),
+            ModelFile::Projector => ("Choose a multimodal projector", "GGUF models(*.gguf)"),
+        };
+        let Some(picker) = self.pick_files(title, filter, false) else {
             return;
+        };
+        let model = &mut self.preferences.model;
+        let slot = match file {
+            ModelFile::Executable => &mut model.executable,
+            ModelFile::Model => &mut model.model_file,
+            ModelFile::Projector => &mut model.projector,
+        };
+        match picker.get_selected_item() {
+            Ok(path) => *slot = path.into(),
+            Err(error) => self.fail(error.to_string()),
         }
+    }
+
+    fn attach_images(&mut self) {
+        let title = "Attach PNG, JPEG, or BMP images";
+        let filter = "Images(*.png;*.jpg;*.jpeg;*.bmp)";
+        let Some(picker) = self.pick_files(title, filter, true) else {
+            return;
+        };
         match picker.get_selected_items() {
             Ok(paths) => self.attach(paths.into_iter().map(PathBuf::from)),
             Err(error) => self.fail(error.to_string()),
@@ -1122,10 +1193,10 @@ impl Workspace {
             );
         }
         let model = self.preferences.model.clone();
-        if model.auto_start && !self.connected() && model.can_start() {
+        if model.auto_start && self.startable() && model.can_start() {
             self.start_server();
         }
-        let starting = self.server.is_some() || self.starting.is_some();
+        let starting = !model.external && (self.server.is_some() || self.starting.is_some());
         let session = self.chat.session.clone();
         let everything = Arc::clone(&self.chat.everything);
         let processes = Arc::clone(&self.processes);
@@ -1175,6 +1246,7 @@ impl Workspace {
             "Compacting the context",
             false,
             move |project, _, _| {
+                let settings = local_model::fitted(&settings)?;
                 local_agent::compact(project, &session, &settings).map(Output::Note)
             },
         );
@@ -1926,26 +1998,44 @@ impl Workspace {
 
     fn settings(&mut self, ctx: &egui::Context, left: f32) {
         use settings::Action;
-        let managed = self.server.is_some() || self.starting.is_some();
         let idle = !self.busy();
         let available = settings::Available {
             idle,
             project: self.project.is_some(),
             terminals: self.terminal_names(),
-            start: idle && !managed && !self.connected(),
+            start: idle && self.startable(),
             stop: idle && self.server.is_some(),
         };
         let open = &mut self.settings_open;
         let action = self.preferences.draw(ctx, open, left, &available);
         match action {
-            Some(Action::Save) => match self.preferences.model.save() {
-                Ok(()) => self.toast("Settings saved"),
+            Some(Action::Save) => match self.preferences.save() {
+                Ok(()) => {
+                    self.probe.again.store(true, Ordering::Relaxed);
+                    self.toast("Settings saved");
+                }
                 Err(error) => self.fail(error),
             },
+            Some(Action::TestServer) => {
+                if let Err(error) = self.preferences.test_server(ctx) {
+                    self.fail(error);
+                }
+            }
+            Some(Action::ForgetKey) => {
+                let server = self.preferences.model.endpoint().base;
+                match crate::credentials::delete(&server) {
+                    Ok(()) => {
+                        self.probe.again.store(true, Ordering::Relaxed);
+                        self.toast("API key removed");
+                    }
+                    Err(error) => self.fail(error),
+                }
+            }
             Some(Action::Import) => match self.preferences.model.import_legacy() {
                 Ok(()) => self.toast("Prototype settings imported. Save to keep them."),
                 Err(error) => self.fail(error),
             },
+            Some(Action::Browse(file)) => self.browse_model_file(file),
             Some(Action::Start) => self.start_server(),
             Some(Action::Stop) => self.stop_server(),
             Some(Action::CheckSetup) => {

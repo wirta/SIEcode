@@ -187,7 +187,8 @@ are computed from the code, so they are the same every time.
 SIECode offers all of this as a single read-only tool over the
 [Model Context Protocol](https://modelcontextprotocol.io) (`siecode mcp`). It starts Claude Code
 and Codex with the tool attached and adds a short instruction to use it. Its own local agent
-runs models through llama-server and uses the same map and history.
+runs models through llama-server or another OpenAI-compatible server and uses the same map and
+history.
 
 ### Native and light
 
@@ -463,11 +464,22 @@ changes as proposals that take effect only when approved. `changes` shows Git st
 ### Local models
 
 Open **SETTINGS → LOCAL MODEL** and give the path to llama-server and a GGUF file or Hugging Face
-model name. SIECode starts the server when needed. If a server is already running on the chosen
-port, SIECode uses it and shows **EXTERNAL**, and stopping affects only servers SIECode started.
+model name. Everything else can stay empty: llama-server then chooses its context size and
+temperature, and SIECode fits the prompt and reply to the context. SIECode starts the server when
+needed. If a server is already running on the chosen port, SIECode uses it and shows **EXTERNAL**, and stopping affects only servers SIECode started.
 Images need a multimodal projector. On the command line these environment variables override the saved settings; without saved settings they are the defaults:
 `SIECODE_LLAMA_PORT`, `SIECODE_LLAMA_MODEL`, `SIECODE_LLAMA_SERVER` and `SIECODE_LLAMA_GGUF`.
 llama-server always ends with SIECode, even if SIECode does not exit cleanly.
+
+SIECode can also use a server that someone else runs, on this computer or another one, such as
+Strata with local network sharing on. Turn on **Connect to a model server** on the same page,
+enter its address (for example `http://192.168.0.10:8792/v1`) and its API key if it has one, and
+choose **Test connection**. SIECode reads the model's context size from the server and fits the
+prompt and reply to it. It uses the model the server has loaded; if there are several, choose one
+beside **SETTINGS**. The temperature is left to the server unless you set one. The key is kept in
+Windows Credential Manager, not in the settings file. The connection is unencrypted HTTP, so
+SIECode accepts only addresses on your local network or a VPN such as Tailscale. For scripts,
+`SIECODE_LLAMA_URL` and `SIECODE_LLAMA_API_KEY` give the address and key.
 
 On the command line, `siecode ask` starts the model from the saved settings when nothing answers
 and stops it with the answer. `siecode model` starts it and keeps it running until you stop it,

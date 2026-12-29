@@ -40,7 +40,7 @@ class Model(BaseHTTPRequestHandler):
 
     def do_GET(self):
         assert self.path == "/v1/models", self.path
-        self.reply(json.dumps({"data": [{"id": "fixture"}]}).encode())
+        self.reply(json.dumps({"data": [{"id": "fixture", "context_length": 164096}]}).encode())
 
     def do_POST(self):
         assert self.path == "/v1/chat/completions", self.path

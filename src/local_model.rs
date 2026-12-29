@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::model_settings::ModelSettings;
+use crate::model_settings::{Endpoint, ModelSettings, is_private};
 use crate::permissions::{Permission, Request};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read};
@@ -9,6 +9,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::NextTimeout;
 
 /// What a running task reports to its caller.
 pub enum Progress<'a> {
@@ -203,12 +205,23 @@ pub fn start_server(settings: &ModelSettings) -> Result<Server, String> {
 /// so that several tasks share one loaded model.
 #[cfg(windows)]
 pub fn serve(settings: &ModelSettings) -> Result<(), String> {
-    if let Some(models) = available(settings.port) {
+    if settings.external {
         return Err(format!(
-            "A model server already answers on port {}: {}",
-            settings.port,
-            models.join(", ")
+            "The settings use the model server at {}. SIECode does not start that one.",
+            settings.server_url
         ));
+    }
+    match check(&settings.endpoint(), None) {
+        Ok(models) => {
+            let names: Vec<_> = models.into_iter().map(|model| model.id).collect();
+            return Err(format!(
+                "A model server already answers on port {}: {}",
+                settings.port,
+                names.join(", ")
+            ));
+        }
+        Err(Problem::Unreachable(_)) => {}
+        Err(problem) => return Err(problem.to_string()),
     }
     if !settings.can_start() {
         return Err("Choose a GGUF file or a Hugging Face model in Settings first".into());
@@ -226,7 +239,7 @@ pub fn serve(settings: &ModelSettings) -> Result<(), String> {
                 tail.join("\n")
             ));
         }
-        if !ready && available(settings.port).is_some() {
+        if !ready && check(&settings.endpoint(), None).is_ok() {
             println!(
                 "Model ready at http://127.0.0.1:{}/v1. Stop it with Ctrl+C.",
                 settings.port
@@ -288,37 +301,191 @@ pub fn client() -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_recv_response(Some(Duration::from_secs(1800)))
         .build();
-    ureq::Agent::new_with_config(config)
+    agent(config)
 }
 
-fn endpoint(settings: &ModelSettings) -> String {
-    format!("http://127.0.0.1:{}/v1", settings.port)
+fn agent(config: ureq::config::Config) -> ureq::Agent {
+    let connector = ureq::unversioned::transport::DefaultConnector::default();
+    ureq::Agent::with_parts(config, connector, PrivateResolver::default())
 }
 
-/// Model names of the server that answers now, whoever started it.
-#[cfg(windows)]
-pub fn available(port: u16) -> Option<Vec<String>> {
+/// Resolves names to private addresses only. The check is here because a name says nothing
+/// about where it leads until it is looked up.
+#[derive(Debug, Default)]
+struct PrivateResolver(DefaultResolver);
+
+impl Resolver for PrivateResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let found = self.0.resolve(uri, config, timeout)?;
+        let mut private = self.empty();
+        for address in found.iter().filter(|address| is_private(address.ip())) {
+            private.push(*address);
+        }
+        if private.is_empty() {
+            let host = uri.host().unwrap_or_default();
+            return Err(ureq::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{host} is not on your own network"),
+            )));
+        }
+        Ok(private)
+    }
+}
+
+/// The API key of an external server: SIECODE_LLAMA_API_KEY for scripts, or the saved one.
+fn api_key(endpoint: &Endpoint) -> Result<Option<String>, String> {
+    if !endpoint.external {
+        return Ok(None);
+    }
+    if let Ok(key) = std::env::var("SIECODE_LLAMA_API_KEY") {
+        return Ok(Some(key.trim().to_owned()).filter(|key| !key.is_empty()));
+    }
+    #[cfg(windows)]
+    return crate::credentials::read(&endpoint.base);
+    #[cfg(not(windows))]
+    Ok(None)
+}
+
+fn authorized<B>(request: ureq::RequestBuilder<B>, key: Option<&str>) -> ureq::RequestBuilder<B> {
+    match key {
+        Some(key) => request.header("Authorization", format!("Bearer {key}")),
+        None => request,
+    }
+}
+
+/// A model a server offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    pub id: String,
+    /// The context size the server runs it with, if it says so.
+    pub context: Option<u32>,
+    /// A server that does not say whether the model takes images is given them.
+    pub images: bool,
+}
+
+/// Why a server cannot be used now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Unreachable(String),
+    /// The server wants an API key, or another one.
+    Key,
+    Loading,
+    Other(String),
+}
+
+const KEY_REFUSED: &str =
+    "The model server did not accept the API key. Enter it again in SETTINGS › LOCAL MODEL.";
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreachable(text) | Self::Other(text) => out.write_str(text),
+            Self::Key => out.write_str(KEY_REFUSED),
+            Self::Loading => out.write_str("The model server is still loading its model."),
+        }
+    }
+}
+
+fn problem(base: &str, error: &ureq::Error) -> Problem {
+    match error {
+        ureq::Error::StatusCode(401 | 403) => Problem::Key,
+        ureq::Error::StatusCode(503) => Problem::Loading,
+        ureq::Error::StatusCode(_) => Problem::Other(format!(
+            "The server at {base} did not list its models ({error})"
+        )),
+        _ => Problem::Unreachable(format!("No model server answered at {base} ({error})")),
+    }
+}
+
+/// Read a server's model list. Servers name the context size differently; the size a model was
+/// trained with (`n_ctx_train`) is not the one it runs with, so it is left out.
+fn listed(body: &Value) -> Option<Vec<Model>> {
+    let context = |model: &Value| {
+        [
+            "/context_length",
+            "/max_model_len",
+            "/meta/n_ctx",
+            "/meta/context",
+        ]
+        .iter()
+        .find_map(|field| model.pointer(field)?.as_u64())
+        .and_then(|tokens| u32::try_from(tokens).ok())
+        .filter(|tokens| *tokens > 0)
+    };
+    let models = body["data"].as_array()?.iter().filter_map(|model| {
+        let inputs = model.pointer("/architecture/input_modalities");
+        Some(Model {
+            id: model["id"].as_str()?.to_owned(),
+            context: context(model),
+            images: inputs
+                .and_then(Value::as_array)
+                .is_none_or(|inputs| inputs.iter().any(|input| input == "image")),
+        })
+    });
+    Some(models.collect())
+}
+
+/// A client for questions a server answers at once.
+fn quick() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(2)))
         .build();
-    let body = ureq::Agent::new_with_config(config)
-        .get(format!("http://127.0.0.1:{port}/v1/models"))
+    agent(config)
+}
+
+/// llama-server names the context it runs with in its properties, not in every version's model
+/// list. They describe one model, so they say nothing when the server offers several. `key` is
+/// one to try instead of the saved one.
+pub fn with_context(mut models: Vec<Model>, endpoint: &Endpoint, key: Option<&str>) -> Vec<Model> {
+    if let [model] = models.as_mut_slice()
+        && model.context.is_none()
+    {
+        let server = endpoint.base.trim_end_matches("/v1");
+        let key = key
+            .map(str::to_owned)
+            .or_else(|| api_key(endpoint).ok().flatten());
+        model.context = authorized(quick().get(format!("{server}/props")), key.as_deref())
+            .call()
+            .ok()
+            .and_then(|mut response| {
+                let body = response.body_mut().with_config().limit(4 * 1024 * 1024);
+                body.read_json::<Value>().ok()
+            })
+            .and_then(|body| body.pointer("/default_generation_settings/n_ctx")?.as_u64())
+            .and_then(|tokens| u32::try_from(tokens).ok())
+            .filter(|tokens| *tokens > 0);
+    }
+    models
+}
+
+/// The models of the server that answers now, whoever started it. `key` is one to try instead
+/// of the saved one.
+#[cfg(windows)]
+pub fn check(endpoint: &Endpoint, key: Option<&str>) -> Result<Vec<Model>, Problem> {
+    let base = &endpoint.base;
+    let saved = match key {
+        Some(_) => None,
+        None => api_key(endpoint).map_err(Problem::Other)?,
+    };
+    let request = quick().get(format!("{base}/models"));
+    let body = authorized(request, key.or(saved.as_deref()))
         .call()
-        .ok()?
+        .map_err(|error| problem(base, &error))?
         .body_mut()
         .with_config()
         .limit(1024 * 1024)
-        .read_json::<Value>()
-        .ok()?;
-    Some(
-        body["data"]
-            .as_array()?
-            .iter()
-            .filter_map(|model| model["id"].as_str().map(str::to_owned))
-            .collect(),
-    )
+        .read_json::<Value>();
+    body.ok()
+        .as_ref()
+        .and_then(listed)
+        .ok_or_else(|| Problem::Other(format!("The server at {base} did not list its models")))
 }
 
 /// Wait for blocking work on its own thread and return at once when the user stops.
@@ -345,13 +512,15 @@ fn next<T>(run: &Run<'_>, receive: &mpsc::Receiver<T>) -> Result<Option<T>, Stri
     }
 }
 
-/// Wait while a starting server loads its weights, then resolve the model name.
-pub fn wait_for_model(run: &Run<'_>) -> Result<String, String> {
-    let url = format!("{}/models", endpoint(run.settings));
+/// Wait while a starting server loads its weights, then find the model to use.
+pub fn wait_for_model(run: &Run<'_>) -> Result<Model, String> {
+    let endpoint = run.settings.endpoint();
+    let key = api_key(&endpoint)?;
+    let url = format!("{}/models", endpoint.base);
     let deadline = Instant::now() + Duration::from_secs(300);
     let mut announced = false;
     let models = loop {
-        let request = run.client.get(&url);
+        let request = authorized(run.client.get(&url), key.as_deref());
         match interruptible(run, move || request.call())? {
             Ok(mut response) => {
                 break response
@@ -361,32 +530,71 @@ pub fn wait_for_model(run: &Run<'_>) -> Result<String, String> {
                     .read_json::<Value>()
                     .map_err(http_error)?;
             }
-            Err(error)
-                if Instant::now() < deadline
-                    && (run.starting || matches!(error, ureq::Error::StatusCode(503))) =>
-            {
+            Err(error) => {
+                let problem = problem(&endpoint.base, &error);
+                let waits = match problem {
+                    Problem::Key => false,
+                    Problem::Loading => true,
+                    Problem::Unreachable(_) | Problem::Other(_) => run.starting,
+                };
+                if !waits || Instant::now() >= deadline {
+                    return Err(match problem {
+                        Problem::Unreachable(text) if !endpoint.external => {
+                            format!("{text}. Start the model and try again.")
+                        }
+                        problem => problem.to_string(),
+                    });
+                }
                 if !announced {
                     (run.report)(Progress::Activity("Waiting for the model to load"));
                     announced = true;
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
-            Err(error) => {
-                return Err(format!(
-                    "No model server answered at {url}. Start the model and try again. ({error})"
-                ));
-            }
         }
     };
-    let alias = run.settings.alias.trim();
-    if !alias.is_empty() {
-        return Ok(alias.into());
+    let mut models = listed(&models).unwrap_or_default();
+    if run.settings.needs_context() {
+        models = interruptible(run, move || with_context(models, &endpoint, key.as_deref()))?;
     }
-    Ok(models
-        .pointer("/data/0/id")
-        .and_then(Value::as_str)
-        .ok_or("llama-server did not report an available model")?
-        .to_owned())
+    let model = choose(models, run.settings)?;
+    let wanted = run.settings.model_name();
+    if !wanted.is_empty() && model.id != wanted {
+        let note = format!("The server does not offer {wanted}; using {}", model.id);
+        (run.report)(Progress::Activity(&note));
+    }
+    Ok(model)
+}
+
+/// The model the settings name, or the server's first. An external server may have loaded
+/// another model since one was chosen, and then its first is used. llama-server answers to any
+/// name, so its alias is not checked.
+pub fn choose(models: Vec<Model>, settings: &ModelSettings) -> Result<Model, String> {
+    let name = settings.model_name();
+    if let Some(model) = models.iter().find(|model| model.id == name) {
+        return Ok(model.clone());
+    }
+    if !name.is_empty() && !settings.external {
+        return Ok(Model {
+            id: name.into(),
+            context: models.first().and_then(|model| model.context),
+            images: true,
+        });
+    }
+    let first = models.into_iter().next();
+    first.ok_or_else(|| "The model server has no model loaded".into())
+}
+
+/// The settings with token limits for the model, asking an external server for its context.
+#[cfg(windows)]
+pub fn fitted(settings: &ModelSettings) -> Result<ModelSettings, String> {
+    if !settings.needs_context() {
+        return settings.fitted(None);
+    }
+    let endpoint = settings.endpoint();
+    let models = check(&endpoint, None).map_err(|problem| problem.to_string())?;
+    let models = with_context(models, &endpoint, api_key(&endpoint)?.as_deref());
+    settings.fitted(choose(models, settings)?.context)
 }
 
 pub fn complete(
@@ -403,21 +611,27 @@ pub fn complete(
     if settings.max_tokens > 0 {
         payload["max_tokens"] = json!(settings.max_tokens);
     }
-    if let Some(temperature) = settings.temperature {
+    if let Some(temperature) = settings.temperature() {
         payload["temperature"] = json!(temperature);
     }
     // Qwen 3.6 otherwise rewrites earlier turns and invalidates the prompt cache.
-    let family = format!(
-        "{model} {} {}",
-        settings.hf_model,
-        settings.model_file.display()
-    );
+    let family = if settings.external {
+        model.to_owned()
+    } else {
+        format!(
+            "{model} {} {}",
+            settings.hf_model,
+            settings.model_file.display()
+        )
+    };
     if family.to_lowercase().contains("qwen3.6-") {
         payload["chat_template_kwargs"] = json!({"preserve_thinking":true});
     }
+    let endpoint = settings.endpoint();
     let request = run
         .client
-        .post(format!("{}/chat/completions", endpoint(settings)));
+        .post(format!("{}/chat/completions", endpoint.base));
+    let request = authorized(request, api_key(&endpoint)?.as_deref());
     let mut response =
         interruptible(run, move || request.send_json(&payload))?.map_err(http_error)?;
     let streamed = response
@@ -551,7 +765,7 @@ impl StreamReply {
             let text = error["message"]
                 .as_str()
                 .map_or_else(|| error.to_string(), str::to_owned);
-            return Err(format!("llama-server: {text}"));
+            return Err(format!("Model server: {text}"));
         }
         if let Some(tokens) = event["usage"]["prompt_tokens"].as_u64() {
             self.reply.prompt_tokens = tokens as usize;
@@ -578,7 +792,7 @@ impl StreamReply {
         {
             let index = call["index"].as_u64().unwrap_or(position as u64);
             if index > 1024 {
-                return Err("llama-server sent an unsupported tool call index".into());
+                return Err("The model server sent an unsupported tool call index".into());
             }
             let tool = self.tools.entry(index).or_default();
             let function = &call["function"];
@@ -601,7 +815,7 @@ impl StreamReply {
                 && (tool.id.is_empty() || tool.name.is_empty() || !ids.insert(tool.id.clone()))
             {
                 return Err(
-                    "llama-server sent an incomplete tool call. Nothing was executed.".into(),
+                    "The model server sent an incomplete tool call. Nothing was executed.".into(),
                 );
             }
             self.reply.calls.push(json!({
@@ -618,7 +832,10 @@ impl StreamReply {
         if complete {
             Ok(self.reply)
         } else {
-            Err("llama-server returned an incomplete or empty reply. Nothing was executed.".into())
+            Err(
+                "The model server returned an incomplete or empty reply. Nothing was executed."
+                    .into(),
+            )
         }
     }
 }
@@ -636,7 +853,7 @@ fn read_stream(reader: impl Read + Send + 'static, run: &Run<'_>) -> Result<Repl
         }
     });
     while let Some(line) = next(run, &receive)? {
-        let line = line.map_err(|error| format!("llama-server stream: {error}"))?;
+        let line = line.map_err(|error| format!("Model server stream: {error}"))?;
         let Some(data) = line.strip_prefix("data:").map(str::trim) else {
             continue;
         };
@@ -644,7 +861,7 @@ fn read_stream(reader: impl Read + Send + 'static, run: &Run<'_>) -> Result<Repl
             break;
         }
         let event: Value = serde_json::from_str(data)
-            .map_err(|error| format!("Invalid llama-server stream event: {error}"))?;
+            .map_err(|error| format!("Invalid model server stream event: {error}"))?;
         let before = stream.reply.text.len();
         stream.add(&event)?;
         if stream.reply.text.len() > before {
@@ -655,7 +872,10 @@ fn read_stream(reader: impl Read + Send + 'static, run: &Run<'_>) -> Result<Repl
 }
 
 fn http_error(error: ureq::Error) -> String {
-    format!("llama-server: {error}")
+    if matches!(error, ureq::Error::StatusCode(401 | 403)) {
+        return KEY_REFUSED.into();
+    }
+    format!("Model server: {error}")
 }
 
 #[cfg(test)]
@@ -716,6 +936,158 @@ mod tests {
                 .unwrap()
                 .starts_with("data:image/png;base64,")
         );
+    }
+
+    /// Answers each request with the next reply and returns the requests.
+    #[cfg(windows)]
+    fn scripted(replies: Vec<(u16, Value)>) -> (Endpoint, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = Endpoint {
+            base: format!("http://{}/v1", listener.local_addr().unwrap()),
+            external: true,
+        };
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in replies {
+                let (socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(socket);
+                let (mut head, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    let line = line.to_ascii_lowercase();
+                    if let Some(value) = line.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    head.push_str(&line);
+                }
+                let mut sent = vec![0; length];
+                reader.read_exact(&mut sent).unwrap();
+                head.push_str(&String::from_utf8(sent).unwrap());
+                let body = body.to_string();
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                requests.push(head);
+            }
+            requests
+        });
+        (endpoint, server)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_external_server_gets_its_saved_key_and_tells_its_context() {
+        let models = json!({"data":[{"id":"big", "context_length":131_072,
+            "architecture":{"input_modalities":["text"]}}]});
+        let answer = json!({"choices":[{"message":{"content":"Hi"}, "finish_reason":"stop"}]});
+        let (endpoint, server) = scripted(vec![
+            (200, models.clone()),
+            (200, answer),
+            (200, models),
+            (401, json!({})),
+            (401, json!({})),
+        ]);
+        let settings = ModelSettings {
+            external: true,
+            server_url: endpoint.base.clone(),
+            ..Default::default()
+        };
+        let run = Run {
+            cancelled: &AtomicBool::new(false),
+            client: &client(),
+            images: &[],
+            settings: &settings,
+            starting: false,
+            steering: &Mutex::default(),
+            processes: &Default::default(),
+            report: &|_| {},
+            approval: &|_| Permission::Deny,
+        };
+        crate::credentials::write(&endpoint.base, "saved-key").unwrap();
+        let model = wait_for_model(&run);
+        let reply = complete("big", &[], &json!([]), &run);
+        let own = Endpoint {
+            external: false,
+            ..endpoint.clone()
+        };
+        let keyless = check(&own, None);
+        let refused = check(&endpoint, Some("typed-key"));
+        let stopped = wait_for_model(&run);
+        crate::credentials::delete(&endpoint.base).unwrap();
+        let requests = server.join().unwrap();
+
+        let model = model.unwrap();
+        assert_eq!((model.context, model.images), (Some(131_072), false));
+        assert_eq!(reply.unwrap().text, "Hi");
+        assert!(keyless.is_ok());
+        assert_eq!(refused, Err(Problem::Key));
+        assert_eq!(stopped.unwrap_err(), KEY_REFUSED);
+        let sent = |index: usize, key: &str| {
+            requests[index].contains(&format!("authorization: bearer {key}\r\n"))
+        };
+        assert!(sent(0, "saved-key") && sent(1, "saved-key") && sent(4, "saved-key"));
+        // The server chooses the temperature.
+        assert!(requests[1].contains("\"messages\"") && !requests[1].contains("temperature"));
+        // llama-server on this computer never gets a key.
+        assert!(!requests[2].contains("authorization"));
+        assert!(sent(3, "typed-key"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn llama_server_tells_its_context_in_its_properties() {
+        let (endpoint, server) = scripted(vec![
+            (
+                200,
+                json!({"data":[{"id":"own", "meta":{"n_ctx_train":262_144}}]}),
+            ),
+            (200, json!({"default_generation_settings":{"n_ctx":40_000}})),
+        ]);
+        let port = endpoint.base.trim_end_matches("/v1").rsplit(':').next();
+        let settings = ModelSettings {
+            port: port.unwrap().parse().unwrap(),
+            alias: "name".into(),
+            ..Default::default()
+        };
+        let limits = fitted(&settings).unwrap();
+        let requests = server.join().unwrap();
+        assert!(requests[1].starts_with("get /props "));
+        assert_eq!((limits.prompt_budget, limits.max_tokens), (29_744, 10_000));
+    }
+
+    #[test]
+    fn the_model_is_the_chosen_one_or_what_the_server_offers() {
+        let body = json!({"data":[{"id":"a", "meta":{"n_ctx_train":9000}}, {"id":"b"}]});
+        let models = listed(&body).unwrap();
+        assert_eq!(models[0].context, None);
+        assert!(models[0].images);
+        let mut settings = ModelSettings::default();
+        assert_eq!(choose(models.clone(), &settings).unwrap().id, "a");
+        settings.alias = "c".into();
+        assert_eq!(choose(models.clone(), &settings).unwrap().id, "c");
+        // An external server has its own choice, and its first model when that one is gone.
+        settings.external = true;
+        assert_eq!(choose(models.clone(), &settings).unwrap().id, "a");
+        settings.set_model_name("b".into());
+        assert_eq!(choose(models.clone(), &settings).unwrap().id, "b");
+        settings.set_model_name("gone".into());
+        assert_eq!(choose(models, &settings).unwrap().id, "a");
+        assert!(choose(Vec::new(), &settings).is_err());
+        assert_eq!(settings.alias, "c");
+    }
+
+    #[test]
+    fn a_public_address_is_never_contacted() {
+        // An address needs no lookup, so this fails before any connection is made.
+        let error = client().get("http://8.8.8.8/v1/models").call().unwrap_err();
+        assert!(error.to_string().contains("not on your own network"));
     }
 
     #[test]

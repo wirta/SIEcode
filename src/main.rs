@@ -8,6 +8,8 @@ mod agent_history;
 mod agent_process;
 mod code_map;
 mod code_parser;
+#[cfg(windows)]
+mod credentials;
 mod data_outline;
 #[cfg(windows)]
 mod desktop;
@@ -71,8 +73,9 @@ hook is Claude Code's PostToolUse hook: after an edit it tells the agent which p
 name a definition the edit removed. SIECode sets it up for the Claude Code it starts.
 Install and authenticate Codex or Claude Code separately.
 The local command uses the local model configured in Codex.
-The ask command runs the local agent with llama-server on loopback, and starts the model from
-the saved settings when none answers. model starts it and keeps it running until stopped.
+The ask command runs the local agent with the model server in the saved settings: one that is
+already running, or llama-server on this computer, which it starts when none answers. model
+starts llama-server and keeps it running until stopped.
 Its file edits are live. Review them with pending, preview, approve and revert.";
 
 enum Action {
