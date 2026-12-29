@@ -97,6 +97,8 @@ def mapped():
         else:
             functions[key(parts[1])] = parts[2]
     assert functions, run.stdout + run.stderr
+    # What `key` leaves out, such as a function inside a function, has no name to compare.
+    functions.pop("", None)
     return functions, links
 
 

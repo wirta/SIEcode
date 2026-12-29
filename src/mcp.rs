@@ -20,6 +20,7 @@ pub const INSTRUCTIONS: &str = "SIECode map (mcp__siecode__map in Claude Code). 
 earlier work with missing context, first call history even if you know the file or symbol. \
 Leave target empty for recent sessions. Use message NUMBER only for missing or exact details. \
 For a named symbol whose lines you haven't seen, start with explain NAME for its range and callers. \
+In an unfamiliar project overview shows its folders and main types. \
 For unfamiliar behaviour use find WORDS. Use impact [Name, OtherName] for unclear dependencies \
 before shared changes. Read known lines directly. In large files read just the indicated ranges \
 (Claude Read: set offset and limit). Expand only as needed. Group related reads, reuse unchanged \

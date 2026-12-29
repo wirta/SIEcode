@@ -1729,6 +1729,8 @@ impl Workspace {
 
     fn finish(&mut self, ctx: &egui::Context, result: Result<Output, String>) {
         self.preferences.map_loading = false;
+        self.preferences.refresh_index();
+        self.preferences.refresh_labels();
         let work = self.chat.work.take();
         let took = work.as_ref().map(|work| work.started.elapsed());
         let turn = matches!(result, Ok(Output::Agent(_) | Output::Answer(_)) | Err(_));
@@ -2126,6 +2128,23 @@ impl Workspace {
                     self.fail(error);
                 }
                 self.load_rules();
+            }
+            Some(Action::ReadIndex) => {
+                if let Some(project) = self.project.clone() {
+                    let read = Arc::clone(&self.preferences.index);
+                    let ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        let usage = crate::project_search::usage(&project);
+                        *read.lock().expect("index lock") = Some(usage);
+                        ctx.request_repaint();
+                    });
+                }
+            }
+            Some(Action::Labels(change)) => {
+                if let Some(project) = self.project.clone() {
+                    self.preferences.read_labels(ctx, project, change);
+                    self.preferences.refresh_index();
+                }
             }
             Some(Action::RebuildSource) => {
                 self.start(ctx, "Indexing project", false, |project, control, _| {

@@ -17,27 +17,24 @@ const VIEWS: [(&str, &[&str]); 3] = [
     ("Working tree", &["diff", "--no-ext-diff", "--no-textconv"]),
 ];
 
-fn commands(project: &Path) -> Result<impl Iterator<Item = (&'static str, Command)> + '_, String> {
-    let git = executable("git", None)?;
-    Ok(VIEWS.into_iter().map(move |(label, args)| {
-        let mut command = Command::new(&git);
-        command
-            .current_dir(project)
-            .args([
-                "--no-optional-locks",
-                "--no-pager",
-                "-c",
-                "core.fsmonitor=false",
-            ])
-            .args(args);
-        (label, command)
-    }))
+/// Git in the project's folder, set to only read: it takes no locks and starts no program that
+/// the repository's settings name.
+pub fn git(project: &Path) -> Result<Command, String> {
+    let mut command = Command::new(executable("git", None)?);
+    command.current_dir(project).args([
+        "--no-optional-locks",
+        "--no-pager",
+        "-c",
+        "core.fsmonitor=false",
+    ]);
+    Ok(command)
 }
 
 pub fn print(project: &Path) -> Result<ExitStatus, String> {
     let mut last = None;
-    for (_, mut command) in commands(project)? {
-        let status = command
+    for (_, args) in VIEWS {
+        let status = git(project)?
+            .args(args)
             .status()
             .map_err(|error| format!("could not start Git: {error}"))?;
         if !status.success() {

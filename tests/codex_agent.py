@@ -57,7 +57,7 @@ def run(folder, model, prompt, *, with_map, write, instruct=True, keep=False, re
     if not keep:
         command.append("--ephemeral")
     if with_map:
-        # As SIECode attaches the map when it starts Codex (Agent::attach_map).
+        # As SIECode attaches the map when it starts Codex (Agent::prepare).
         command += ["-c", f"mcp_servers.siecode.command='{siecode}'",
                     "-c", f"mcp_servers.siecode.args=['mcp', '--project', '{folder}']"]
         if instruct:

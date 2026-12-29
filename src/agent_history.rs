@@ -99,6 +99,10 @@ pub fn search(project: &Path, words: &str) -> Result<String, String> {
                 if role == "result" && own_answer(&row.get::<_, String>(8)?) {
                     return Ok(None);
                 }
+                // Also those recorded before they were told apart.
+                if role == "user" && said_by(&row.get::<_, String>(8)?) != "user" {
+                    return Ok(None);
+                }
                 if role == "call" {
                     let text = row.get::<_, String>(8)?;
                     if text.starts_with("map ") || text.contains("siecode__map") {
@@ -827,6 +831,16 @@ fn read_transcript(tx: &Transaction, path: &Path, format: Format) -> Result<(), 
     Ok(())
 }
 
+/// Who said something that Claude Code records as the user's message. It also writes there
+/// itself when a background task ends.
+fn said_by(text: &str) -> &'static str {
+    if text.trim_start().starts_with("<task-notification>") {
+        "notice"
+    } else {
+        "user"
+    }
+}
+
 /// The readable messages of one transcript line: what was said, the tool calls and their results.
 fn claude_messages(event: &Value) -> Vec<(&'static str, String)> {
     let kind = event["type"].as_str().unwrap_or_default();
@@ -842,17 +856,22 @@ fn claude_messages(event: &Value) -> Vec<(&'static str, String)> {
             let role = if event["isCompactSummary"] == true {
                 "summary"
             } else {
-                "user"
+                said_by(text)
             };
             found.push((role, text.clone()));
         }
         Value::Array(blocks) => {
             for block in blocks {
                 match block["type"].as_str().unwrap_or_default() {
-                    "text" => found.push((
-                        if kind == "user" { "user" } else { "assistant" },
-                        block["text"].as_str().unwrap_or_default().to_owned(),
-                    )),
+                    "text" => {
+                        let text = block["text"].as_str().unwrap_or_default();
+                        let role = if kind == "user" {
+                            said_by(text)
+                        } else {
+                            "assistant"
+                        };
+                        found.push((role, text.to_owned()));
+                    }
                     // Asking the history is not worth finding in it again.
                     "tool_use"
                         if matches!(
@@ -1337,6 +1356,8 @@ mod tests {
                 "message":{"role":"user","content":[{"type":"tool_result","content":"fn zebra() { panic!(\"striped\") }"}]}})),
             line(serde_json::json!({"type":"user","isMeta":true,"sessionId":"s1",
                 "message":{"role":"user","content":"hidden reminder zebra"}})),
+            line(serde_json::json!({"type":"user","sessionId":"s1","timestamp":"2026-12-05T10:00:07Z",
+                "message":{"role":"user","content":"<task-notification>\n<summary>Build zebra finished</summary>"}})),
         ]
         .concat();
         // The last line is still being written.
@@ -1421,6 +1442,9 @@ mod tests {
             schema(&db).unwrap();
             let tx = db.transaction().unwrap();
             insert(&tx, &kept, "codex", "2222", "", "user", "Reviewed quagga").unwrap();
+            // Recorded as the user's words before these were told apart.
+            let notice = "<task-notification> Tests of zebra finished";
+            insert(&tx, "", "siecode", "3333", "", "user", notice).unwrap();
             tx.execute(
                 "INSERT INTO history_sources VALUES (?1, ?2)",
                 params![kept, length],
@@ -1450,6 +1474,12 @@ mod tests {
             "{found}"
         );
         assert!(!search(project.path(), "hidden").unwrap().contains('#'));
+        // The end of a background task is recorded as a message of the user's, but isn't one.
+        let found = search(project.path(), "role=user zebra").unwrap();
+        assert!(found.contains("Fix the [zebra] parser crash"), "{found}");
+        assert!(!found.contains("finished"), "{found}");
+        let found = search(project.path(), "role=notice finished").unwrap();
+        assert!(found.contains("Build zebra"), "{found}");
         let sessions = search(project.path(), "").unwrap();
         assert!(
             sessions.contains("began: Fix the zebra parser crash"),

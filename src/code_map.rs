@@ -8,6 +8,7 @@
 //! asked, so a changed file never leaves stale ones behind. As in SIE, a connection that cannot
 //! be shown is unknown, not absent: what may be one is reported as possible.
 use crate::code_parser::{self, EXTERNAL, RELATIVE, join, last};
+use crate::labels::Labels;
 use crate::project_search::Held;
 use crate::{agent_history, knowledge, project_search};
 use rusqlite::{Connection, Row, params};
@@ -93,12 +94,19 @@ pub fn forget(db: &Connection, file: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// Keep what one file says. Anything it said before has been forgotten.
-pub fn store(db: &Connection, file: i64, path: &str, text: &str) -> Result<(), String> {
+/// Keep what one file says. Anything it said before has been forgotten. `tests` is what the user
+/// says of whether it holds tests.
+pub fn store(
+    db: &Connection,
+    file: i64,
+    path: &str,
+    text: &str,
+    tests: Option<bool>,
+) -> Result<(), String> {
     if !code_parser::supports(path) {
         return Ok(());
     }
-    let parsed = code_parser::parse(path, text);
+    let parsed = code_parser::parse_as(path, text, tests);
     let starts: Vec<usize> = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(index, _)| index + 1))
         .collect();
@@ -188,7 +196,7 @@ the user ask for it. \
 Use terminal for user commands, output and failures (optional terminal name).";
 
 /// What explain, impact and path can read in this project, for the agents' instructions: how
-/// many of its text files are code the map understands, and the most common other kinds.
+/// many of its own text files are code the map understands, and the most common other kinds.
 /// Empty when the map reads them all.
 pub fn coverage(project: &Path) -> String {
     let mut mapped = 0;
@@ -196,7 +204,7 @@ pub fn coverage(project: &Path) -> String {
     let mut large = Vec::new();
     let _ = project_search::each(project, &mut |path, held| match held {
         Held::Outline | Held::Unread => large.push(path),
-        Held::Name => {}
+        Held::Name | Held::Scratch => {}
         Held::Whole if code_parser::supports(&path) => mapped += 1,
         Held::Whole => {
             let name = path.rsplit('/').next().unwrap_or(&path);
@@ -246,6 +254,7 @@ fn held_as(held: Held) -> &'static str {
         Held::Outline => " (large; find holds an outline)",
         Held::Name => " (not text)",
         Held::Unread => " (not read, for size)",
+        Held::Scratch => " (temporary work, searched only as text)",
     }
 }
 
@@ -377,17 +386,14 @@ pub fn query(
         answer.truncate(end);
         answer.push_str("\n[Shortened. Ask about a narrower target.]\n");
     }
-    // Code the map has not read can hold what an answer misses, so every answer says so.
-    let unread: Vec<&String> = index
-        .skipped
-        .iter()
-        .filter(|path| code_parser::supports(path))
-        .collect();
+    // Project code that the map has not read can hold what an answer misses, so every answer
+    // says so. Unread scratch is named by `overview`.
+    let unread = &index.usage.code.left_out;
     if !unread.is_empty() {
         let _ = write!(
             answer,
             "\n[The map has not read all code: {} left out for size. Search there as plain text.]",
-            named(&unread)
+            named(unread)
         );
     }
     if !index.whole {
@@ -648,6 +654,17 @@ fn shown(path: &str) -> String {
         .to_owned()
 }
 
+/// A file as a folder's overview lists it.
+struct Listed {
+    id: i64,
+    path: String,
+    /// None when its language is not in the map.
+    lines: Option<usize>,
+    doc: String,
+    held: Held,
+    test: bool,
+}
+
 struct Link {
     file: i64,
     path: String,
@@ -712,26 +729,83 @@ impl User {
         };
         format!("{name}  {}:{lines}", self.path)
     }
+
+    /// The name and first line only, for a row that already names the file.
+    fn brief(&self) -> String {
+        let name = self.symbol.as_ref().map_or("line", |symbol| &symbol.name);
+        format!("{name}:{}", self.lines.first().unwrap_or(&0))
+    }
 }
 
-/// Rows in one evidence category. Identical locations at different distances
-/// or certainty levels must stay separate. Numbers refer to the input order.
+/// Rows in one evidence category, in the order they were found. Identical locations at
+/// different distances or certainty levels must stay separate. Numbers refer to the input order.
 #[derive(Default)]
-struct ImpactRows(BTreeMap<String, Vec<usize>>);
+struct ImpactRows {
+    rows: Vec<(String, Vec<usize>)>,
+    places: HashMap<String, usize>,
+    /// Who uses the targets, since a row may stand for a whole file of them.
+    users: HashSet<String>,
+    by_file: bool,
+}
 
 impl ImpactRows {
     fn add(&mut self, number: usize, row: String) {
-        let targets = self.0.entry(row).or_default();
+        let next = self.rows.len();
+        let at = *self.places.entry(row.clone()).or_insert(next);
+        if at == next {
+            self.rows.push((row, Vec::new()));
+        }
+        let targets = &mut self.rows[at].1;
         if targets.last() != Some(&number) {
             targets.push(number);
         }
     }
 
-    fn write(self, text: &mut String, title: &str, batch: bool) {
-        if !self.0.is_empty() {
-            let _ = writeln!(text, "\n{title} ({}):", self.0.len());
+    /// One row for each user, or for each file when there are more than `limit`, at most
+    /// `most` files. The limits are for one target, so that each of several is told as much as
+    /// when it is asked alone.
+    fn add_users(&mut self, number: usize, users: &[User], limit: usize, most: usize) {
+        self.users.extend(users.iter().map(User::label));
+        if users.len() <= limit {
+            for user in users {
+                self.add(number, user.label());
+            }
+            return;
         }
-        for (row, numbers) in self.0 {
+        let mut files: Vec<(&str, Vec<&User>)> = Vec::new();
+        for user in users {
+            match files.iter_mut().find(|(path, _)| *path == user.path) {
+                Some((_, users)) => users.push(user),
+                None => files.push((&user.path, vec![user])),
+            }
+        }
+        self.by_file = true;
+        // The files with most of it first, and otherwise the nearest.
+        files.sort_by_key(|(_, users)| std::cmp::Reverse(users.len()));
+        for (path, users) in files.iter().take(most) {
+            let names: Vec<_> = users.iter().take(5).map(|user| user.brief()).collect();
+            let rest = match users.len().saturating_sub(5) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            self.add(number, format!("{path}  {}{rest}", names.join(", ")));
+        }
+        if files.len() > most {
+            self.add(number, format!("… and {}", more_files(files.len() - most)));
+        }
+    }
+
+    fn write(mut self, text: &mut String, title: &str, batch: bool) {
+        // What is left out comes after the rows of every target.
+        self.rows.sort_by_key(|(row, _)| row.starts_with('…'));
+        if !self.rows.is_empty() {
+            let count = match self.by_file {
+                true => format!("{}, by file", self.users.len()),
+                false => self.rows.len().to_string(),
+            };
+            let _ = writeln!(text, "\n{title} ({count}):");
+        }
+        for (row, numbers) in self.rows {
             if batch {
                 let _ = writeln!(text, "  {numbers:?} {row}");
             } else {
@@ -755,12 +829,16 @@ struct Map<'a> {
     db: &'a Connection,
     /// Files the index left out.
     skipped: &'a [String],
+    usage: &'a project_search::Usage,
+    labels: &'a Labels,
     cancel: &'a AtomicBool,
     /// Rust package names and the roots of their paths.
     packages: Vec<(String, String)>,
     test_files: HashSet<i64>,
     paths: RefCell<HashMap<String, Symbols>>,
-    relative: RefCell<HashMap<(i64, String, String), Symbols>>,
+    relative: RefCell<HashMap<(i64, String, String, bool), Symbols>>,
+    /// C# extension methods, by name.
+    extensions: RefCell<HashMap<String, Symbols>>,
     names: RefCell<HashMap<String, bool>>,
     by_id: RefCell<HashMap<i64, Option<Symbol>>>,
     /// The namespaces each C# file uses.
@@ -772,11 +850,14 @@ impl<'a> Map<'a> {
         let mut map = Self {
             db: &index.db,
             skipped: &index.skipped,
+            usage: &index.usage,
+            labels: &index.scope.labels,
             cancel,
             packages: Vec::new(),
             test_files: HashSet::new(),
             paths: RefCell::default(),
             relative: RefCell::default(),
+            extensions: RefCell::default(),
             names: RefCell::default(),
             by_id: RefCell::default(),
             usings: RefCell::default(),
@@ -883,6 +964,12 @@ impl<'a> Map<'a> {
     fn search(&self, scope: &str, name: &str, level: usize) -> Result<Vec<Symbol>, String> {
         let direct = self.defined(scope, name)?;
         if !direct.is_empty() {
+            if overrides(&direct) {
+                let holders = self.lookup(scope, level + 1)?;
+                if let Some(holder) = holders.iter().find(|holder| holder.is_type()) {
+                    return self.member(holder, name, level + 1);
+                }
+            }
             return Ok(direct);
         }
         // Nothing has this name, also under an alias: no need to look further.
@@ -967,7 +1054,7 @@ impl<'a> Map<'a> {
     ) -> Result<Symbols, String> {
         for path in target.split('|') {
             let found = match path.strip_prefix(RELATIVE) {
-                Some(path) => self.relative(path, file, scope, level)?,
+                Some(path) => self.relative(path, file, scope, level, false)?,
                 None => self.lookup(path, level)?,
             };
             if !found.is_empty() {
@@ -977,6 +1064,24 @@ impl<'a> Map<'a> {
         Ok(Rc::default())
     }
 
+    /// The definitions of a name that stands where only a type can. A C# property is often
+    /// named like its type, and does not hide it there.
+    fn resolve_type(
+        &self,
+        target: &str,
+        file: i64,
+        scope: &str,
+        level: usize,
+    ) -> Result<Symbols, String> {
+        if let Some(path) = target.strip_prefix(RELATIVE) {
+            let found = self.relative(path, file, scope, level, true)?;
+            if !found.is_empty() {
+                return Ok(found);
+            }
+        }
+        self.resolve(target, file, scope, level)
+    }
+
     /// A C# name: in the types and namespaces around it, then in what the file uses.
     fn relative(
         &self,
@@ -984,12 +1089,13 @@ impl<'a> Map<'a> {
         file: i64,
         scope: &str,
         level: usize,
+        types: bool,
     ) -> Result<Symbols, String> {
         let first = path.split("::").next().unwrap_or(path);
         if level >= MAX_LEVEL || !(self.exists(first)? || self.exists(last(path))?) {
             return Ok(Rc::default());
         }
-        let key = (file, scope.to_owned(), path.to_owned());
+        let key = (file, scope.to_owned(), path.to_owned(), types);
         if let Some(known) = self.relative.borrow().get(&key) {
             return Ok(known.clone());
         }
@@ -1001,24 +1107,56 @@ impl<'a> Map<'a> {
             let above = above.to_owned();
             scopes.push(above);
         }
+        // What the file itself names comes before the usings of all the files of a program.
+        let root = scopes.pop().unwrap_or_default();
         let known = self.usings.borrow().get(&file).cloned();
         let usings = match known {
             Some(known) => known,
             None => {
-                let read = Rc::new(self.rows(
-                    "SELECT DISTINCT target FROM code_imports
-                     WHERE alias = '*' AND (file = ?1 OR (scope = 'cs' AND NOT private))",
+                let mut read = self.rows(
+                    "SELECT DISTINCT i.target, i.file <> ?1, f.path,
+                        (SELECT path FROM source_files WHERE id = ?1)
+                     FROM code_imports i JOIN source_files f ON f.id = i.file
+                     WHERE i.alias = '*' AND (i.file = ?1 OR (i.scope = 'cs' AND NOT i.private))",
                     [file],
-                    |row| row.get::<_, String>(0),
-                )?);
-                self.usings.borrow_mut().insert(file, read.clone());
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, bool>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    },
+                )?;
+                // A repository can hold several programs. The nearest one's usings are meant.
+                read.sort_by_key(|(_, elsewhere, path, own)| {
+                    let shared = path.split('/').zip(own.split('/'));
+                    let shared = shared.take_while(|(a, b)| a == b).count();
+                    (*elsewhere, std::cmp::Reverse(shared))
+                });
+                let read = Rc::new(read.into_iter().map(|(target, ..)| target).collect());
+                self.usings.borrow_mut().insert(file, Rc::clone(&read));
                 read
             }
         };
+        let first = scopes.len();
+        scopes.push(root.clone());
         scopes.extend(usings.iter().cloned());
+        scopes.push(root);
         let mut found = Symbols::default();
-        for scope in scopes {
-            found = self.lookup(&join(&scope, path), level + 1)?;
+        for (index, scope) in scopes.iter().enumerate() {
+            found = if index != first {
+                self.lookup(&join(scope, path), level + 1)?
+            } else if path.contains("::") {
+                continue;
+            } else {
+                // Without the usings of other files, which a lookup here goes through.
+                Rc::new(self.defined(scope, path)?)
+            };
+            if types && !found.is_empty() {
+                let named = found.iter().filter(|s| s.is_type() || s.kind == "type");
+                found = Rc::new(named.cloned().collect());
+            }
             if !found.is_empty() {
                 break;
             }
@@ -1031,7 +1169,17 @@ impl<'a> Map<'a> {
 
     /// A member of a type or of what it is based on.
     fn member(&self, holder: &Symbol, name: &str, level: usize) -> Result<Vec<Symbol>, String> {
-        let direct = self.defined(&holder.full(), name)?;
+        let mut direct = self.defined(&holder.full(), name)?;
+        if level < MAX_LEVEL && overrides(&direct) {
+            // The bases may have other methods of the name, which are not hidden.
+            for base in self.bases(holder, level)? {
+                let above = self.member(&base, name, level + 1)?;
+                if above.len() > direct.len() {
+                    direct.extend(above);
+                    break;
+                }
+            }
+        }
         if !direct.is_empty() || level >= MAX_LEVEL {
             return Ok(direct);
         }
@@ -1053,7 +1201,7 @@ impl<'a> Map<'a> {
         )?;
         let mut bases = Vec::new();
         for (target, file) in links {
-            let found = self.resolve(&target, file, &holder.scope, level + 1)?;
+            let found = self.resolve_type(&target, file, &holder.scope, level + 1)?;
             bases.extend(
                 found
                     .iter()
@@ -1062,6 +1210,44 @@ impl<'a> Map<'a> {
             );
         }
         Ok(bases)
+    }
+
+    /// C# methods that a value has from outside its type. Their first parameter says for what.
+    fn extensions(&self, current: &Type, name: &str, level: usize) -> Result<Symbols, String> {
+        let known = self.extensions.borrow().get(name).cloned();
+        let named = match known {
+            Some(known) => known,
+            None => {
+                let found = Rc::new(self.symbols(
+                    "s.name = ?1 AND s.kind = 'method' AND instr(s.signature, '(this ') > 0",
+                    [name],
+                )?);
+                let mut extensions = self.extensions.borrow_mut();
+                extensions.insert(name.to_owned(), found.clone());
+                found
+            }
+        };
+        if named.is_empty() || !matches!(current, Type::Written { .. }) {
+            return Ok(Rc::default());
+        }
+        let (head, _) = self.parts(current);
+        let mut types = vec![last(&head).trim_start_matches(RELATIVE).to_owned()];
+        let mut holders = self.holders(current, level)?.unwrap_or_default();
+        while let Some(holder) = holders.pop().filter(|_| types.len() < 32) {
+            if !types.contains(&holder.name) {
+                types.push(holder.name.clone());
+            }
+            let bases = self.bases(&holder, level)?;
+            holders.extend(bases.into_iter().filter(|base| !types.contains(&base.name)));
+        }
+        let fits = |symbol: &&Symbol| {
+            let receiver = symbol.signature.split_once("(this ").map_or("", |(_, r)| r);
+            let mut words = receiver.split([' ', '<', '?', '[', ',', ')']);
+            let written = words.find(|word| !matches!(*word, "in" | "ref" | "scoped"));
+            let written = written.and_then(|word| word.rsplit('.').next());
+            types.iter().any(|name| Some(name.as_str()) == written)
+        };
+        Ok(Rc::new(named.iter().filter(fits).cloned().collect()))
     }
 
     /// What a definition gives when it is used as a value, or called if it is a function.
@@ -1100,31 +1286,116 @@ impl<'a> Map<'a> {
         }
         let mut steps = steps.split('\t');
         let first = steps.next().unwrap_or_default();
-        if first == EXTERNAL {
-            return Ok(Type::External);
-        }
-        let mut current = if let Some(text) = first.strip_prefix('=') {
-            Type::Written {
-                text: text.to_owned(),
-                file,
-                scope: scope.to_owned(),
-            }
+        let written = |text: String| Type::Written {
+            text,
+            file,
+            scope: scope.to_owned(),
+        };
+        let mut current = if first == EXTERNAL {
+            Type::External
+        } else if let Some(text) = first.strip_prefix('=') {
+            written(text.to_owned())
         } else {
-            let path = first.strip_suffix("()").unwrap_or(first);
-            match self.resolve(path, file, scope, level + 1)?.first() {
-                Some(symbol) if symbol.is_function() && path == first => Type::Unknown,
-                Some(symbol) => self.value(symbol, level + 1)?,
-                None => unresolved(path),
+            let call = Call::read(first);
+            match self.resolve(call.name, file, scope, level + 1)?.first() {
+                Some(symbol) if symbol.is_function() && call.name == first => Type::Unknown,
+                Some(symbol) => match call.given(symbol) {
+                    Some(given) => written(given),
+                    None => self.result(symbol, &call, level + 1)?,
+                },
+                None => match (unresolved(call.name), call.asked()) {
+                    (Type::External, Some(asked)) => written(asked),
+                    (unknown, _) => unknown,
+                },
             }
         };
         for step in steps {
-            current = self.step(&current, step, level + 1)?;
+            let call = Call::read(step);
+            // The types that a call names are known where the call is, not where the method is.
+            let given = match &current {
+                Type::Written { .. } if !call.types.is_empty() => self
+                    .members_of(&current, call.name, level + 1)?
+                    .iter()
+                    .find_map(|member| call.given(member)),
+                _ => None,
+            };
+            let next = match given {
+                Some(given) => written(given),
+                None => self.step(&current, step, level + 1)?,
+            };
+            current = match (&next, call.asked()) {
+                (Type::External, Some(asked)) => written(asked),
+                _ => next,
+            };
         }
         Ok(current)
     }
 
+    /// The members of a type and the C# methods that extend it.
+    fn members_of(&self, current: &Type, name: &str, level: usize) -> Result<Vec<Symbol>, String> {
+        let mut found = self.member_of(current, name, level)?.unwrap_or_default();
+        found.extend(self.extensions(current, name, level)?.iter().cloned());
+        Ok(found)
+    }
+
+    /// What a call of a definition gives: its value, or its `out` argument at a place.
+    fn result(&self, symbol: &Symbol, call: &Call, level: usize) -> Result<Type, String> {
+        let Some(place) = call.out else {
+            return self.value(symbol, level);
+        };
+        let extends = symbol.signature.contains("(this ");
+        let written = parameter(
+            &symbol.signature,
+            &symbol.name,
+            place + usize::from(extends),
+        );
+        Ok(written.map_or(Type::Unknown, |written| Type::Written {
+            text: as_written(&written),
+            file: symbol.file,
+            scope: symbol.full(),
+        }))
+    }
+
+    /// The library collection that a type of the project is based on, such as
+    /// `IReadOnlyList<Order>`, which says what its items are.
+    fn collection(&self, holders: &[Symbol], level: usize) -> Result<Option<Type>, String> {
+        for holder in holders {
+            let bases = holder.signature.split_once(" : ").map_or("", |(_, b)| b);
+            let bases = bases.split(" where ").next().unwrap_or_default();
+            for base in split(bases, ',') {
+                let (head, arguments) = written_parts(base);
+                let known = [
+                    "Enumerable",
+                    "List",
+                    "Collection",
+                    "Set",
+                    "Dictionary",
+                    "Queue",
+                ];
+                if !arguments.is_empty() && known.iter().any(|name| head.contains(name)) {
+                    return Ok(Some(Type::Written {
+                        text: as_written(base),
+                        file: holder.file,
+                        scope: holder.full(),
+                    }));
+                }
+            }
+        }
+        if level < MAX_LEVEL {
+            for holder in holders {
+                let bases = self.bases(holder, level)?;
+                if !bases.is_empty()
+                    && let Some(found) = self.collection(&bases, level + 1)?
+                {
+                    return Ok(Some(found));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn step(&self, current: &Type, step: &str, level: usize) -> Result<Type, String> {
-        let Type::Written { file, scope, .. } = current else {
+        let Type::Written { text, file, scope } = current else {
             return Ok(current.clone());
         };
         let holders = self.holders(current, level)?;
@@ -1151,21 +1422,56 @@ impl<'a> Map<'a> {
                 first.filter(|_| matches!(last(&head), "Result" | "Option")),
             ));
         }
+        if let Some(place) = step.strip_prefix("part:") {
+            let place: usize = place.parse().unwrap_or_default();
+            return Ok(inner(if text.starts_with('(') {
+                tuple_part(text, place)
+            } else {
+                arguments.get(place).cloned()
+            }));
+        }
+        if matches!(step, "[]" | "each")
+            && arguments.is_empty()
+            && let Some(holders) = &holders
+            && level < MAX_LEVEL
+            && let Some(collection) = self.collection(holders, level + 1)?
+        {
+            return self.step(&collection, step, level + 1);
+        }
         if step == "[]" {
             return Ok(inner(arguments.last().cloned()));
         }
-        let name = step.trim_start_matches('.').trim_end_matches("()");
+        if step == "each" {
+            // The items of a dictionary are pairs.
+            return Ok(inner(match (&arguments[..], last(&head)) {
+                ([key, value], name) if name.contains("Dictionary") => {
+                    Some(format!("KeyValuePair<{key}, {value}>"))
+                }
+                (_, name) if name.contains("Lookup") => None,
+                _ => arguments.last().cloned(),
+            }));
+        }
+        let call = Call::read(step);
+        let name = call.name;
         if let Some(holders) = holders.filter(|holders| !holders.is_empty()) {
             for holder in &holders {
                 let members = self.member(holder, name, level)?;
-                let called = step.ends_with("()");
+                let called = name.len() + 1 < step.len();
                 let member = members
                     .iter()
                     .find(|member| member.is_function() == called)
                     .or(members.first());
                 if let Some(member) = member {
-                    return self.value(member, level + 1);
+                    return self.result(member, &call, level + 1);
                 }
+            }
+            if let Some(found) = self.extensions(current, name, level)?.first() {
+                return self.result(found, &call, level + 1);
+            }
+            if level < MAX_LEVEL
+                && let Some(collection) = self.collection(&holders, level + 1)?
+            {
+                return self.step(&collection, step, level + 1);
             }
             return Ok(if SAME.contains(&name) {
                 current.clone()
@@ -1173,8 +1479,27 @@ impl<'a> Map<'a> {
                 Type::Unknown
             });
         }
+        if let Some(found) = self.extensions(current, name, level)?.first() {
+            return self.result(found, &call, level + 1);
+        }
         let element = || inner(arguments.last().cloned());
+        if call.out.is_some() {
+            // `TryGetValue(key, out var value)` and the like of a library's collections.
+            return Ok(if name.starts_with("Try") {
+                element()
+            } else {
+                Type::External
+            });
+        }
         Ok(match name {
+            "Key" => inner(first.filter(|_| {
+                let kind = last(&head).trim_start_matches(RELATIVE);
+                matches!(kind, "KeyValuePair" | "IGrouping")
+            })),
+            "Keys" | "Values" if arguments.len() == 2 => {
+                let wanted = usize::from(name == "Values");
+                inner(Some(format!("{}[]", arguments[wanted])))
+            }
             _ if SAME.contains(&name) => current.clone(),
             "unwrap" | "expect" | "unwrap_or_default" | "unwrap_or_else" | "unwrap_or"
             | "borrow" | "borrow_mut" => inner(first),
@@ -1198,6 +1523,13 @@ impl<'a> Map<'a> {
             | "FirstAsync"
             | "FirstOrDefaultAsync"
             | "SingleOrDefaultAsync"
+            | "Find"
+            | "FindLast"
+            | "MinBy"
+            | "MaxBy"
+            | "Dequeue"
+            | "Peek"
+            | "Pop"
             | "Value"
             | "Result"
             | "find"
@@ -1219,7 +1551,7 @@ impl<'a> Map<'a> {
                 continue;
             }
             let (head, _) = written_parts(part);
-            let found = self.resolve(&head, *file, scope, level + 1)?;
+            let found = self.resolve_type(&head, *file, scope, level + 1)?;
             for symbol in found.iter() {
                 if symbol.is_type() {
                     return Ok(Some(
@@ -1295,7 +1627,11 @@ impl<'a> Map<'a> {
                 if found.iter().any(|found| found.is_function() == called) {
                     found.retain(|found| found.is_function() == called);
                 }
-                return Ok((found, true));
+                if found.is_empty() && called && link.path.ends_with(".cs") {
+                    found = self.extensions(&holder, &link.name, 0)?.to_vec();
+                }
+                let sure = one_owner(&found);
+                return Ok((found, sure));
             }
             let mut found = self.candidates(link)?;
             if found.len() > MAX_CANDIDATES {
@@ -1307,8 +1643,23 @@ impl<'a> Map<'a> {
             let found = self.symbols("s.name = ?1 AND s.kind = 'macro'", [&link.name])?;
             return Ok((found, true));
         }
-        let mut found = self.resolve(&link.target, link.file, &scope, 0)?.to_vec();
+        let named = if matches!(link.kind.as_str(), "type" | "implements") {
+            self.resolve_type(&link.target, link.file, &scope, 0)?
+        } else {
+            self.resolve(&link.target, link.file, &scope, 0)?
+        };
+        let mut found = named.to_vec();
+        if link.kind == "through" {
+            found.retain(|found| matches!(found.kind.as_str(), "field" | "const"));
+            return Ok((found, true));
+        }
         if link.path.ends_with(".cs") {
+            // `new Coin(...)` where a property is called Coin, too.
+            if link.kind == "call" && found.iter().all(|s| s.kind == "field") {
+                found = self
+                    .resolve_type(&link.target, link.file, &scope, 0)?
+                    .to_vec();
+            }
             // Inside a nested type an unqualified reference to its name can
             // resolve to its own constructor. A type annotation never calls it.
             if link.kind == "call" {
@@ -1323,7 +1674,8 @@ impl<'a> Map<'a> {
         }
         // `format!` is not a function called `format`.
         found.retain(|found| (found.kind == "macro") == (link.kind == "macro"));
-        Ok((found, true))
+        let sure = one_owner(&found);
+        Ok((found, sure))
     }
 
     /// Members that a link through an unknown value could mean.
@@ -1495,17 +1847,39 @@ impl<'a> Map<'a> {
         if self.file(target)?.is_some() {
             return self.overview(target);
         }
-        let found = self.find(target)?;
+        let mut found = self.find(target)?;
+        let mut missing = String::new();
         if found.is_empty() {
-            return self.suggest(target);
+            // The right name under a wrong type or module is a common slip.
+            let name = target.trim_end_matches("()").rsplit(['.', ':']).next();
+            let name = name.unwrap_or_default();
+            if !name.is_empty() && name != target {
+                found = self.find(name)?;
+            }
+            if found.is_empty() {
+                return self.suggest(target);
+            }
+            missing = format!("Nothing is called {target}. ");
         }
         // Overloads, and parts of one type in several files, are one answer.
         if found.iter().all(|symbol| symbol.full() == found[0].full()) {
-            return answer(self, &found);
+            let answer = answer(self, &found)?;
+            if missing.is_empty() {
+                return Ok(answer);
+            }
+            let name = &found[0].name;
+            return Ok(format!(
+                "{missing}This is the only definition named {name}:\n\n{answer}"
+            ));
         }
         let mut text = format!(
-            "{} definitions match {target}. Ask again with a longer name or file:line.\n",
-            found.len()
+            "{missing}{} definitions match {}. Ask again with a longer name or file:line.\n",
+            found.len(),
+            if missing.is_empty() {
+                target
+            } else {
+                &found[0].name
+            },
         );
         for symbol in found.iter().take(40) {
             let _ = writeln!(
@@ -1698,8 +2072,15 @@ impl<'a> Map<'a> {
                 }
             }
         }
+        let scratch: HashSet<&str> = files
+            .iter()
+            .filter(|file| file.scratch)
+            .map(|file| file.path.as_str())
+            .collect();
         for row in candidates.iter_mut().chain(&mut implementations) {
-            if archived(&row.2) {
+            if scratch.contains(row.2.as_str()) {
+                row.0 /= 4;
+            } else if self.labels.history(&row.2) {
                 row.0 /= 2;
             }
         }
@@ -1828,11 +2209,14 @@ impl<'a> Map<'a> {
 
     fn suggest(&self, target: &str) -> Result<String, String> {
         let name = target.rsplit(['.', ':']).next().unwrap_or(target);
-        let similar = self.symbols(
+        let mut similar = self.symbols(
             "instr(lower(s.name), lower(?1)) > 0 AND s.kind <> 'impl' AND NOT s.test",
             [name],
         )?;
-        if !name.is_empty()
+        // The closest names add the least to what was asked.
+        similar.sort_by_key(|symbol| symbol.name.len());
+        if similar.is_empty()
+            && !name.is_empty()
             && name.chars().all(|c| c.is_alphanumeric() || c == '_')
             && name.len() <= 256
         {
@@ -1863,7 +2247,7 @@ impl<'a> Map<'a> {
             ));
         }
         let mut text = format!("Nothing is called {target}. Similar names:\n");
-        for symbol in similar.iter().take(20) {
+        for symbol in similar.iter().take(10) {
             let _ = writeln!(
                 text,
                 "  {} {}  {}",
@@ -1872,6 +2256,7 @@ impl<'a> Map<'a> {
                 symbol.place()
             );
         }
+        more(&mut text, similar.len(), 10);
         Ok(text)
     }
 
@@ -1982,8 +2367,9 @@ impl<'a> Map<'a> {
             .collect();
         crate::edit_check::named_outside_code(
             self.db,
+            self.labels,
             &parts[0].name,
-            parts[0].is_function(),
+            &parts[0].kind,
             &definitions,
         )
     }
@@ -1991,7 +2377,10 @@ impl<'a> Map<'a> {
     fn is_test(&self, user: &User) -> bool {
         match &user.symbol {
             Some(symbol) => symbol.test,
-            None => user.path.contains("test"),
+            None => self
+                .labels
+                .tests(&user.path)
+                .unwrap_or_else(|| code_parser::test_pattern(&user.path).is_some()),
         }
     }
 
@@ -2093,6 +2482,18 @@ impl<'a> Map<'a> {
         Ok(text)
     }
 
+    /// Whether other tests call a function of a test file. A project's own test program may call
+    /// each of its tests from its main function or its top-level code, which makes none of them
+    /// a helper.
+    fn serves_tests(&self, helper: &Symbol) -> Result<bool, String> {
+        Ok(self.users(helper)?.iter().any(|user| {
+            let test = user.symbol.as_ref().filter(|symbol| {
+                symbol.id != helper.id && !symbol.name.eq_ignore_ascii_case("main")
+            });
+            user.sure && test.is_some() && self.is_test(user)
+        }))
+    }
+
     /// What a change could reach, nearest first.
     fn impact(
         &self,
@@ -2107,11 +2508,14 @@ impl<'a> Map<'a> {
         }
         let mut seen: HashSet<i64> = frontier.iter().map(|symbol| symbol.id).collect();
         let mut files = HashSet::new();
-        let mut tests = BTreeMap::new();
+        // In the order they are reached, so the most direct ones are shown.
+        let mut tests = Vec::new();
         let mut possible = Vec::new();
+        let mut archived = 0;
         for depth in 1..=4 {
             let mut reached = Vec::new();
             let mut next = Vec::new();
+            let mut helpers = Vec::new();
             for symbol in &frontier {
                 for user in self.users(symbol)? {
                     let id = user
@@ -2121,6 +2525,10 @@ impl<'a> Map<'a> {
                     if !seen.insert(id) {
                         continue;
                     }
+                    if self.labels.archive(&user.path) {
+                        archived += 1;
+                        continue;
+                    }
                     if self.is_test(&user) {
                         if !user.sure {
                             possible.push(user);
@@ -2128,12 +2536,11 @@ impl<'a> Map<'a> {
                         }
                         // A helper that other tests call leads on to those tests.
                         match &user.symbol {
-                            Some(helper) if !self.users(helper)?.is_empty() => {
+                            Some(helper) if self.serves_tests(helper)? => {
                                 next.push(helper.clone());
+                                helpers.push(user);
                             }
-                            _ => {
-                                tests.insert(user.label(), ());
-                            }
+                            _ => tests.push(user),
                         }
                         continue;
                     }
@@ -2147,20 +2554,24 @@ impl<'a> Map<'a> {
                     reached.push(user);
                 }
             }
-            let limit = if depth == 1 { 60 } else { 25 };
-            for user in reached.iter().take(limit) {
-                report.callers[depth - 1].add(number, user.label());
+            let (limit, most) = if depth == 1 { (25, 15) } else { (8, 6) };
+            report.callers[depth - 1].add_users(number, &reached, limit, most);
+            if depth == 4 || seen.len() > MAX_VISITED {
+                // The tests that call these helpers are not looked for any more.
+                tests.append(&mut helpers);
+                break;
             }
-            if reached.len() > limit {
-                report.summary.add(
-                    number,
-                    format!("{} more at distance {depth}", reached.len() - limit),
-                );
-            }
-            if next.is_empty() || seen.len() > MAX_VISITED {
+            if next.is_empty() {
                 break;
             }
             frontier = next;
+        }
+        if archived > 0 {
+            let uses = if archived == 1 { "use" } else { "uses" };
+            report.summary.add(
+                number,
+                format!("{archived} {uses} in folders labelled Archive left out"),
+            );
         }
         for user in possible.iter().take(15) {
             report.possible.add(number, user.label());
@@ -2173,13 +2584,13 @@ impl<'a> Map<'a> {
         }
         if tests.is_empty() {
             report.summary.add(number,"No tests found through resolved references within four steps. Coverage is incomplete.".into());
-        } else if tests.len() > 20 {
-            report
-                .summary
-                .add(number, format!("{} more tests", tests.len() - 20));
         }
-        for test in tests.keys().take(20) {
-            report.tests.add(number, test.clone());
+        let (named, rest) = tests.split_at(tests.len().min(20));
+        for test in named {
+            report.tests.add(number, test.label());
+        }
+        if !rest.is_empty() {
+            report.summary.add(number, more_tests(named, rest));
         }
         let (outside, ambiguous) = self.outside_code(parts);
         let (shown, hidden) = outside_rows(&outside);
@@ -2397,6 +2808,17 @@ impl<'a> Map<'a> {
         for (hash, symbol) in self.rows(&sql, [], |row| Ok((row.get(12)?, Symbol::read(row)?)))? {
             groups.entry(hash).or_default().push(symbol);
         }
+        // A copy in an archive is history, not a second implementation to merge.
+        let all = groups.len();
+        for group in groups.values_mut() {
+            group.retain(|symbol| !self.labels.history(&symbol.path));
+        }
+        groups.retain(|_, group| group.len() > 1);
+        let archived = match all - groups.len() {
+            0 => String::new(),
+            1 => "1 group in archives left out.\n".into(),
+            more => format!("{more} groups in archives left out.\n"),
+        };
         let mut matches: Vec<_> = groups
             .into_values()
             .filter(|group| {
@@ -2408,7 +2830,10 @@ impl<'a> Map<'a> {
             .collect();
         matches.sort_by_key(|group| (std::cmp::Reverse(group.len()), group[0].place()));
         if matches.is_empty() {
-            return Ok("No matching normalized function bodies found. Short bodies and tests are excluded. Different algorithms may still do the same work.".into());
+            return Ok(format!(
+                "No matching normalized function bodies found. Short bodies and tests are \
+                 excluded. Different algorithms may still do the same work.\n{archived}"
+            ));
         }
         let mut text = format!(
             "Possible duplicate implementations ({} groups). Names may differ. Verify types and purpose before merging.\n",
@@ -2422,6 +2847,7 @@ impl<'a> Map<'a> {
             more(&mut text, group.len(), 10);
         }
         more(&mut text, matches.len(), 20);
+        text.push_str(&archived);
         Ok(text)
     }
 
@@ -2429,6 +2855,264 @@ impl<'a> Map<'a> {
         if let Some((id, path, held)) = self.file(target)? {
             return self.file_overview(id, &path, held);
         }
+        let mut text = self.folder_overview(target)?;
+        if matches!(target, "" | ".") {
+            let usage = self.usage;
+            for (part, what) in [
+                (&usage.data, "data and documents"),
+                (&usage.scratch, "temporary work that Git does not track"),
+            ] {
+                if !part.left_out.is_empty() {
+                    let _ = writeln!(
+                        text,
+                        "Not read, for size or past the {} MB kept for {what}: {}.",
+                        part.limit / (1024 * 1024),
+                        named(&part.left_out)
+                    );
+                }
+            }
+        }
+        Ok(text)
+    }
+
+    /// The folders of a large part of the project in two levels: how much code each holds, what
+    /// the rest of the code uses from it most, and the folders it uses itself.
+    fn tree_overview(&self, prefix: &str, files: &[Listed]) -> Result<String, String> {
+        /// About one screen.
+        const ROWS: usize = 40;
+        #[derive(Default)]
+        struct Folder<'a> {
+            files: usize,
+            code: usize,
+            lines: usize,
+            tests: usize,
+            archived: usize,
+            /// Code files that lie in it directly.
+            own: Vec<&'a Listed>,
+            /// The users of each definition, by its id.
+            used: HashMap<i64, (String, HashSet<i64>)>,
+            uses: HashMap<&'a str, HashSet<i64>>,
+        }
+        // The folder of a file at a level below the prefix, without its own name.
+        fn at<'a>(path: &'a str, prefix: &str, level: usize) -> Option<&'a str> {
+            let rest = path.strip_prefix(prefix)?;
+            let (end, _) = rest.match_indices('/').nth(level)?;
+            Some(&path[..prefix.len() + end + 1])
+        }
+        let mut folders: BTreeMap<&str, Folder> = BTreeMap::new();
+        let mut here = Vec::new();
+        for file in files {
+            for level in 0..2 {
+                let Some(folder) = at(&file.path, prefix, level) else {
+                    match at(&file.path, prefix, 0).and_then(|folder| folders.get_mut(folder)) {
+                        None => here.push(file),
+                        Some(folder) if file.lines.is_some() => folder.own.push(file),
+                        Some(_) => {}
+                    }
+                    break;
+                };
+                let entry = folders.entry(folder).or_default();
+                entry.files += 1;
+                if let Some(lines) = file.lines {
+                    entry.code += 1;
+                    entry.lines += lines;
+                    entry.tests += usize::from(file.test);
+                    entry.archived += usize::from(self.labels.history(&file.path));
+                }
+            }
+        }
+        // Written paths are compared as they are, and a C# type by its name where only one has
+        // it. Following every name of a large project would take a minute.
+        type Place<'a> = (i64, String, &'a str);
+        let own: HashMap<i64, &Listed> = files.iter().map(|file| (file.id, file)).collect();
+        let mut paths: HashMap<String, Place> = HashMap::new();
+        let mut csharp: BTreeMap<String, String> = BTreeMap::new();
+        for symbol in self.symbols(
+            "s.kind IN ('struct', 'enum', 'trait', 'class', 'interface', 'fn') AND NOT s.test",
+            [],
+        )? {
+            if self.labels.history(&symbol.path) {
+                continue;
+            }
+            let full = symbol.full();
+            if symbol.is_type() && full.starts_with("cs::") {
+                csharp.insert(full.clone(), symbol.name.clone());
+            }
+            if let Some(file) = own.get(&symbol.file) {
+                paths
+                    .entry(full)
+                    .or_insert((symbol.id, symbol.name, &file.path));
+            }
+        }
+        // Parts of one type in several files are one. A type inside another is named mostly there,
+        // and elsewhere its name often means something of a library.
+        let mut types: HashMap<&str, Option<&str>> = HashMap::new();
+        for (full, name) in &csharp {
+            if !csharp.contains_key(code_parser::parent(full)) {
+                types
+                    .entry(name)
+                    .and_modify(|known| *known = None)
+                    .or_insert(Some(full));
+            }
+        }
+        let place = |target: &str| {
+            target.split('|').find_map(|path| {
+                if let Some(path) = path.strip_prefix(RELATIVE) {
+                    let known = path.split("::").find_map(|part| types.get(part));
+                    return paths.get((*known?)?);
+                }
+                // A method is known by its type.
+                let mut path = path;
+                loop {
+                    if let Some(place) = paths.get(path) {
+                        return Some(place);
+                    }
+                    path = path.rsplit_once("::")?.0;
+                }
+            })
+        };
+        // What tests and old copies use says little of how the program is built.
+        let named = self.rows(
+            "SELECT DISTINCT l.target, l.file FROM code_links l
+             JOIN code_files c ON c.file = l.file LEFT JOIN code_symbols s ON s.id = l.symbol
+             WHERE l.kind NOT IN ('method', 'field', 'through') AND NOT c.test AND (s.id IS NULL OR NOT s.test)",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        for (target, user) in named {
+            let Some((id, name, path)) = place(&target) else {
+                continue;
+            };
+            let from = own.get(&user).map(|file| file.path.as_str());
+            if from.is_some_and(|from| self.labels.history(from)) {
+                continue;
+            }
+            for level in 0..2 {
+                let from = from.and_then(|from| at(from, prefix, level));
+                let to = at(path, prefix, level);
+                if from == to {
+                    continue;
+                }
+                if let Some(folder) = to.and_then(|to| folders.get_mut(to)) {
+                    let known = folder.used.entry(*id);
+                    let known = known.or_insert_with(|| (name.clone(), HashSet::new()));
+                    known.1.insert(user);
+                }
+                // What lies directly in a first level is named by that.
+                let to = to.or_else(|| at(path, prefix, 0));
+                if let Some((to, folder)) = to.zip(from.and_then(|from| folders.get_mut(from))) {
+                    folder.uses.entry(to).or_default().insert(user);
+                }
+            }
+        }
+        // Whole first levels are shown; the rest of the screen goes to the largest below them.
+        let level = |folder: &str| folder[prefix.len()..].matches('/').count();
+        let mut below: Vec<_> = folders
+            .iter()
+            .filter(|(folder, about)| level(folder) == 2 && about.code > about.archived)
+            // A folder that holds all of the one above says nothing more.
+            .filter(|(folder, about)| {
+                at(folder, prefix, 0).is_none_or(|above| folders[above].code > about.code)
+            })
+            .map(|(folder, about)| (about.lines, *folder))
+            .collect();
+        below.sort_by_key(|(lines, folder)| (std::cmp::Reverse(*lines), *folder));
+        let top = folders
+            .iter()
+            .filter(|(folder, about)| level(folder) == 1 && about.code > 0)
+            .count();
+        let hidden = below.split_off(below.len().min(ROWS.saturating_sub(top).max(10)));
+        let below: HashSet<_> = below.into_iter().map(|(_, folder)| folder).collect();
+        let most = |mut counted: Vec<(usize, String)>, shown: usize| {
+            counted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            counted.truncate(shown);
+            let names: Vec<_> = counted.into_iter().map(|(_, name)| name).collect();
+            names.join(", ")
+        };
+        let largest = |mut files: Vec<&Listed>, shown: usize| {
+            files.sort_by_key(|file| std::cmp::Reverse(file.lines));
+            let mut text = String::new();
+            for file in files.iter().take(shown) {
+                let name = file.path.rsplit('/').next().unwrap_or_default();
+                let before = if text.is_empty() { "" } else { ", " };
+                let _ = write!(text, "{before}{name}");
+                if let Some(lines) = file.lines {
+                    let _ = write!(text, " ({lines})");
+                }
+            }
+            if files.len() > shown {
+                let _ = write!(text, " and {} more", files.len() - shown);
+            }
+            text
+        };
+        let mut text = String::from(
+            "Each folder: its size, what other folders use from it most, and what it uses. \
+             Ask for an overview of one for all its files.\n",
+        );
+        let mut plain = Vec::new();
+        for (folder, about) in &folders {
+            let first = level(folder) == 1;
+            if about.code == 0 {
+                if first {
+                    plain.push(format!("{folder} ({})", about.files));
+                }
+                continue;
+            }
+            if !first && !below.contains(folder) {
+                continue;
+            }
+            let kind = if about.archived == about.code {
+                " (archive)"
+            } else if about.tests * 2 > about.code {
+                " (tests)"
+            } else {
+                ""
+            };
+            let _ = write!(
+                text,
+                "{}{folder}{kind}  {} files, {} lines",
+                if first { "" } else { "  " },
+                about.code,
+                about.lines
+            );
+            let used = about.used.values();
+            let used = most(
+                used.map(|(name, users)| (users.len(), name.clone()))
+                    .collect(),
+                if first { 5 } else { 3 },
+            );
+            if !used.is_empty() {
+                let _ = write!(text, ": {used}");
+            }
+            let uses = about.uses.iter();
+            let uses = most(
+                uses.map(|(to, users)| (users.len(), to.trim_end_matches('/').to_owned()))
+                    .collect(),
+                if first { 5 } else { 3 },
+            );
+            if !uses.is_empty() {
+                let _ = write!(text, "; uses {uses}");
+            }
+            text.push('\n');
+            if kind.is_empty() && !about.own.is_empty() {
+                let _ = writeln!(text, "  files: {}", largest(about.own.clone(), 6));
+            }
+        }
+        if !hidden.is_empty() {
+            let _ = writeln!(text, "  … and {} smaller folders below these", hidden.len());
+        }
+        if !plain.is_empty() {
+            let _ = writeln!(text, "Without code: {}", plain.join(", "));
+        }
+        if !here.is_empty() {
+            let _ = write!(text, "Files directly here ({}): ", here.len());
+            text.push_str(&largest(here, 12));
+            text.push('\n');
+        }
+        Ok(text)
+    }
+
+    fn folder_overview(&self, target: &str) -> Result<String, String> {
         let folder = target.replace('\\', "/");
         let folder = folder.trim_matches('/').trim_start_matches("./");
         let prefix = if matches!(folder, "" | ".") {
@@ -2436,25 +3120,19 @@ impl<'a> Map<'a> {
         } else {
             format!("{folder}/")
         };
-        struct File {
-            id: i64,
-            path: String,
-            lines: Option<usize>,
-            doc: String,
-            held: Held,
-        }
         let files = self.rows(
-            "SELECT f.id, f.path, c.lines, c.doc, f.held FROM source_files f
+            "SELECT f.id, f.path, c.lines, c.doc, f.held, c.test FROM source_files f
              LEFT JOIN code_files c ON c.file = f.id
              WHERE substr(f.path, 1, length(?1)) = ?1 ORDER BY f.path",
             [&prefix],
             |row| {
-                Ok(File {
+                Ok(Listed {
                     id: row.get(0)?,
                     path: row.get(1)?,
                     lines: row.get(2)?,
                     doc: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     held: row.get::<_, i64>(4)?.into(),
+                    test: row.get::<_, Option<bool>>(5)?.unwrap_or_default(),
                 })
             },
         )?;
@@ -2469,25 +3147,7 @@ impl<'a> Map<'a> {
             mapped.iter().filter_map(|file| file.lines).sum::<usize>()
         );
         if mapped.len() > MAX_FILES {
-            let mut folders: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-            for file in &files {
-                let rest = &file.path[prefix.len()..];
-                let part = rest.find('/').map_or(rest, |end| &rest[..=end]);
-                let entry = folders.entry(part).or_default();
-                entry.0 += 1;
-                entry.1 += file.lines.unwrap_or(0);
-            }
-            text.push_str("Ask for an overview of one of these:\n");
-            for (folder, (files, lines)) in folders {
-                let _ = write!(text, "  {prefix}{folder}");
-                if folder.ends_with('/') {
-                    let _ = write!(text, "  {files} files");
-                }
-                if lines > 0 {
-                    let _ = write!(text, "  {lines} lines of code");
-                }
-                text.push('\n');
-            }
+            text.push_str(&self.tree_overview(&prefix, &files)?);
             return Ok(text);
         }
         let others: Vec<_> = files.iter().filter(|file| file.lines.is_none()).collect();
@@ -2523,7 +3183,7 @@ impl<'a> Map<'a> {
             "SELECT DISTINCT l.target, coalesce(s.scope || '::' || s.name, c.module)
              FROM code_links l JOIN code_files c ON c.file = l.file
              LEFT JOIN code_symbols s ON s.id = l.symbol
-             WHERE l.file = ?1 AND l.kind NOT IN ('method', 'field') AND l.target <> ''
+             WHERE l.file = ?1 AND l.kind NOT IN ('method', 'field', 'through') AND l.target <> ''
                AND (s.id IS NULL OR NOT s.test OR c.test)
                AND (?2 IS NULL OR l.name IN (SELECT name FROM code_symbols WHERE file = ?2))",
             params![file, defined],
@@ -2689,6 +3349,50 @@ fn hidden_places(files: &[&str]) -> String {
     format!("{} more, in {} {within}", files.len(), distinct.len())
 }
 
+fn more_files(count: usize) -> String {
+    format!("{count} more {}", if count == 1 { "file" } else { "files" })
+}
+
+/// How many tests are not listed, and the files that hold them and none of the listed ones, so
+/// that nobody has to look for them. Files of one folder follow its name.
+fn more_tests(named: &[User], rest: &[User]) -> String {
+    let mut seen: HashSet<&str> = named.iter().map(|test| test.path.as_str()).collect();
+    let mut folders: Vec<(&str, Vec<&str>)> = Vec::new();
+    let (mut files, mut left_out) = (0, 0);
+    for test in rest.iter().filter(|test| seen.insert(&test.path)) {
+        if files == 40 {
+            left_out += 1;
+            continue;
+        }
+        files += 1;
+        let at = test.path.rfind('/').map_or(0, |at| at + 1);
+        let (folder, file) = test.path.split_at(at);
+        match folders.iter_mut().find(|(name, _)| *name == folder) {
+            Some((_, names)) => names.push(file),
+            None => folders.push((folder, vec![file])),
+        }
+    }
+    let mut text = format!("{} more tests", rest.len());
+    if files == 0 {
+        text.push_str(" in the same files");
+        return text;
+    }
+    let folders: Vec<_> = folders
+        .iter()
+        .map(|(folder, names)| match names.as_slice() {
+            [name] => format!("{folder}{name}"),
+            names => format!("{folder} {}", names.join(", "))
+                .trim_start()
+                .to_owned(),
+        })
+        .collect();
+    let _ = write!(text, ", also in {}", folders.join("; "));
+    if left_out > 0 {
+        let _ = write!(text, " and {}", more_files(left_out));
+    }
+    text
+}
+
 /// The title of the places that name a definition where no compiler checks.
 const OUTSIDE: &str = "Named where no compiler checks";
 
@@ -2744,11 +3448,6 @@ fn outline_place(outline: &str, words: &[String]) -> Option<(usize, String)> {
 }
 
 /// Whether a path is in an archive folder, which holds what no longer applies.
-pub(crate) fn archived(path: &str) -> bool {
-    path.split('/')
-        .any(|part| part.eq_ignore_ascii_case("archive") || part.eq_ignore_ascii_case("archives"))
-}
-
 fn is_document(path: &str) -> bool {
     matches!(path.rsplit('.').next(), Some("md" | "rst" | "txt" | "adoc"))
 }
@@ -2774,6 +3473,24 @@ const SAME: &[&str] = &[
     "to_vec",
     "slice",
     "sort",
+    "AsEnumerable",
+    "Concat",
+    "DefaultIfEmpty",
+    "Distinct",
+    "DistinctBy",
+    "Except",
+    "FindAll",
+    "Intersect",
+    "Reverse",
+    "Skip",
+    "SkipWhile",
+    "Take",
+    "TakeLast",
+    "TakeWhile",
+    "ThenBy",
+    "ThenByDescending",
+    "ToHashSet",
+    "Union",
     "Where",
     "OrderBy",
     "OrderByDescending",
@@ -2948,6 +3665,130 @@ const TRANSPARENT: &[&str] = &[
     "Final",
 ];
 
+/// A step of a value that calls something: `.Read<Order>()`, or `.TryGet#1` for its second
+/// argument, which it gives a value.
+struct Call<'a> {
+    name: &'a str,
+    /// The types that the call names.
+    types: Vec<String>,
+    out: Option<usize>,
+}
+
+impl<'a> Call<'a> {
+    fn read(step: &'a str) -> Self {
+        let step = step.trim_start_matches('.').trim_end_matches("()");
+        let (step, out) = match step.rsplit_once('#') {
+            Some((step, place)) => (step, place.parse().ok()),
+            None => (step, None),
+        };
+        let (name, types) = step.split_once('<').map_or((step, ""), |(name, types)| {
+            (name, types.strip_suffix('>').unwrap_or(types))
+        });
+        let types = split(types, ',')
+            .into_iter()
+            .filter(|text| !text.is_empty());
+        Self {
+            name,
+            types: types.map(str::to_owned).collect(),
+            out,
+        }
+    }
+
+    /// The type that a definition's own type parameter stands for in this call.
+    fn given(&self, symbol: &Symbol) -> Option<String> {
+        if self.types.is_empty() || !symbol.is_function() {
+            return None;
+        }
+        let (_, rest) = symbol.signature.split_once(&format!("{}<", symbol.name))?;
+        let parameters = rest.split_once('>')?.0.split(',').map(str::trim);
+        let result = match self.out {
+            Some(place) => parameter(&symbol.signature, &symbol.name, place)?,
+            None => last(&symbol.returns).to_owned(),
+        };
+        let result = result.trim_start_matches(RELATIVE).trim_end_matches('?');
+        let place = parameters.into_iter().position(|name| name == result)?;
+        self.types.get(place).cloned()
+    }
+
+    /// What a library's method gives that is asked for one type, as in `Read<Order>()`.
+    fn asked(&self) -> Option<String> {
+        let [asked] = &self.types[..] else {
+            return None;
+        };
+        // Methods that set something up give what they are called on.
+        let builds = ["Add", "Use", "Map", "With", "Configure", "Register"];
+        if builds.iter().any(|start| self.name.starts_with(start)) {
+            return None;
+        }
+        let several = matches!(self.name, "OfType" | "Cast" | "Empty");
+        Some(if several {
+            format!("IEnumerable<{asked}>")
+        } else {
+            asked.clone()
+        })
+    }
+}
+
+/// The type of a C# method's parameter, as its signature writes it.
+fn parameter(signature: &str, name: &str, place: usize) -> Option<String> {
+    let rest = &signature[signature
+        .find(&format!("{name}("))
+        .or_else(|| signature.find(&format!("{name}<")))?
+        + name.len()..];
+    let rest = &rest[rest.find('(')? + 1..];
+    let mut depth = 1;
+    let close = rest.find(|c: char| {
+        depth += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        depth == 0
+    })?;
+    let written = *split(&rest[..close], ',').get(place)?;
+    let written = written.strip_prefix("out ").unwrap_or(written);
+    let (kind, _) = written.split(" = ").next()?.rsplit_once(' ')?;
+    Some(kind.trim().to_owned())
+}
+
+/// The type of a tuple's part: `Order` for the first of `(Order first, int count)`.
+fn tuple_part(text: &str, place: usize) -> Option<String> {
+    let inside = text
+        .trim_end_matches('?')
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let part = *split(inside, ',').get(place)?;
+    let mut depth = 0;
+    let named = part.rfind(|c: char| {
+        depth += match c {
+            '>' | ')' | ']' => 1,
+            '<' | '(' | '[' => -1,
+            _ => 0,
+        };
+        c == ' ' && depth == 0
+    });
+    Some(part[..named.unwrap_or(part.len())].to_owned())
+}
+
+/// A type from C# source text, whose names are to be looked up where it stands.
+fn as_written(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for character in text.chars() {
+        let word = character.is_alphanumeric() || character == '_';
+        if word && !inside {
+            out.push(RELATIVE);
+        }
+        inside = word || inside && character == '.';
+        if character == '.' {
+            out.push_str("::");
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
 /// What an undefined name is: part of the language or a library, or something not understood.
 fn unresolved(path: &str) -> Type {
     const KNOWN: &[&str] = &[
@@ -2967,6 +3808,21 @@ fn unresolved(path: &str) -> Type {
     } else {
         Type::Unknown
     }
+}
+
+/// Whether C# methods are all of one type. If not, only their parameters tell which is called.
+fn one_owner(methods: &[Symbol]) -> bool {
+    let mut methods = methods
+        .iter()
+        .filter(|s| s.kind == "method" && s.path.ends_with(".cs"));
+    let first = methods.next();
+    first.is_none_or(|first| methods.all(|s| s.scope == first.scope))
+}
+
+/// Whether C# methods replace those of a base type.
+fn overrides(methods: &[Symbol]) -> bool {
+    let mut methods = methods.iter().filter(|s| s.path.ends_with(".cs"));
+    methods.any(|s| s.signature.contains("override "))
 }
 
 /// Split at a character outside brackets.
@@ -3575,6 +4431,195 @@ mod tests {
     }
 
     #[test]
+    fn csharp_is_followed_as_its_compiler_reads_it() {
+        // Each found with tests/csharp_accuracy.py.
+        let root = project(&[
+            // Another program of the same repository, with a type of the same name.
+            ("Away/Usings.cs", "global using Away.Money;"),
+            ("Away/Coin.cs", "namespace Away.Money; public class Coin { }"),
+            ("Bank/Usings.cs", "global using Shop;"),
+            (
+                "Bank/Vault.cs",
+                "namespace Bank; class Vault { void Add(Coin coin) {} }",
+            ),
+            (
+                "Bank/Teller.cs",
+                "using Shop; namespace Bank; class Teller { void Give(Coin coin) {} }",
+            ),
+            (
+                "Shop/Coin.cs",
+                "\u{feff}// Notice
+namespace Shop;
+public enum Metal { Gold, Iron }
+public class Coin {
+    public Metal Metal { get; set; }
+    public int Worth;
+    public Coin Twin() => new(Worth);
+    public Coin(int worth) { Worth = worth; }
+}
+public static class Coins {
+    public static readonly Counter<int> Minted = Meter.Create<int>();
+    public static int Weigh(this Metal metal) => 3;
+    public static Coin Polish(this Coin coin) => coin;
+    public static void Weigh(this Stranger stranger) {}
+}",
+            ),
+            (
+                "Shop/Till.cs",
+                "namespace Shop;
+public class Drawer { public void Open() {} public Coin Coin { get; } }
+public partial class Till {
+    private Coin _last;
+    private bool _locked;
+    private List<Coin> _coins;
+    private Drawer _drawer = new Drawer();
+    void Shut(bool now) { if (now) _drawer.Open(); }
+    void Lock() { if (_last.Worth > 1) { } else if (!_locked) _last.Twin(); }
+    void Take(Coin coin) { Metal metal = coin.Metal; Show(coin.Metal.Weigh()); }
+    void Test(object thing) { if (thing is not Coin coin) return; coin.Twin(); }
+    void Mint() { Coins.Minted.Add(1); }
+    void Own() { var coin = _last ?? Coins.Missing; coin.Twin(); }
+    void Fill() { _last = new(3); }
+    void Rich() { Show(_coins.Where(coin => coin.Worth > 3).Select(kept => kept.Twin())); }
+    void Shine(Drawer drawer) { drawer.Coin.Polish().Twin(); }
+    void Pair() { (Coin first, Coin second) both = Two(); both.first.Twin(); }
+    Coin Either(bool now) { return now ? _last : _spare; }
+    void Show(object what) {}
+    private Coin _spare;
+}",
+            ),
+            (
+                "Shop/Till.Rest.cs",
+                "namespace Shop;
+public partial class Till { void Later() { _drawer.Coin.Twin(); } }",
+            ),
+            (
+                "Shop/Walk.cs",
+                "namespace Shop;
+public abstract class Walker { public void Visit(object any) {} protected abstract void Visit(Coin coin); }
+public class Counting : Walker { protected override void Visit(Coin coin) {} void Go() { Visit(3); } }",
+            ),
+            (
+                "Shop/Purse.cs",
+                "namespace Shop;
+public sealed class Coins2 : IReadOnlyList<Coin> { public int Size; }
+public class Purse {
+    public Coins2 All => null;
+    private Dictionary<string, Drawer> _drawers;
+    private int _wide;
+    public int Worth;
+    private const int Heavy = 3;
+    void Each() { foreach (var kept in All.Where(kept => kept.Worth > 1).ToList()) kept.Twin(); }
+    void At() { All[0].Twin(); Show(All.Size); }
+    void Pairs() { foreach (var (name, drawer) in _drawers) drawer.Open(); }
+    void Out(string key) { if (_drawers.TryGetValue(key, out var drawer)) drawer.Open(); }
+    bool Pick(int at, out Coin? coin) { coin = null; return false; }
+    void Picked() { if (!Pick(1, out var found)) return; found.Twin(); }
+    void Read(Reader reader) { var coin = reader.Read<Coin>(\"x\"); coin.Twin(); }
+    void Load() { var coin = Json.Load<Coin>(\"x\"); coin.Twin(); }
+    T Make<T>() => default;
+    void Made() { var coin = Make<Coin>(); coin.Twin(); }
+    (Coin, Drawer) Both() => default;
+    void Split() { var (coin, drawer) = Both(); coin.Twin(); drawer.Open(); }
+    int Wide(Drawer drawer) { return Sum(drawer.Coin.Worth * _wide, 2); }
+    string Named(int size) => size switch { Heavy => \"heavy\", _ => \"light\" };
+    void Change(Coin coin) { var other = coin with { Worth = 4 }; other.Twin(); }
+    void Give() { Take(new() { Worth = 2 }); }
+}",
+            ),
+        ]);
+        let cancel = AtomicBool::new(false);
+        let index = project_search::sync(root.path(), &cancel).unwrap();
+        let map = Map::new(&index, &cancel).unwrap();
+        let mut wrong = Vec::new();
+        for (function, expected) in [
+            ("Vault::Add", vec!["Coin"]),
+            ("Teller::Give", vec!["Coin"]),
+            ("Till::Shut", vec!["Drawer::Open", "Till::_drawer"]),
+            (
+                "Till::Lock",
+                vec!["Coin::Twin", "Coin::Worth", "Till::_last", "Till::_locked"],
+            ),
+            (
+                "Till::Take",
+                vec!["Coin", "Coin::Metal", "Coins::Weigh", "Metal", "Till::Show"],
+            ),
+            ("Till::Test", vec!["Coin", "Coin::Twin"]),
+            ("Till::Mint", vec!["Coins::Minted"]),
+            ("Till::Own", vec!["Coin::Twin", "Till::_last"]),
+            ("Till::Fill", vec!["Coin", "Coin::Coin", "Till::_last"]),
+            (
+                "Till::Rich",
+                vec!["Coin::Twin", "Coin::Worth", "Till::Show", "Till::_coins"],
+            ),
+            (
+                "Till::Shine",
+                vec!["Coin::Twin", "Coins::Polish", "Drawer", "Drawer::Coin"],
+            ),
+            (
+                "Till::Later",
+                vec!["Coin::Twin", "Drawer::Coin", "Till::_drawer"],
+            ),
+            ("Till::Either", vec!["Coin", "Till::_last", "Till::_spare"]),
+            // A collection of the project's own has the items that its base names.
+            (
+                "Purse::Each",
+                vec!["Coin::Twin", "Coin::Worth", "Purse::All"],
+            ),
+            (
+                "Purse::At",
+                vec!["Coin::Twin", "Coins2::Size", "Purse::All"],
+            ),
+            ("Purse::Pairs", vec!["Drawer::Open", "Purse::_drawers"]),
+            ("Purse::Out", vec!["Drawer::Open", "Purse::_drawers"]),
+            ("Purse::Picked", vec!["Coin::Twin", "Purse::Pick"]),
+            // A library's generic method usually gives what it is asked for.
+            ("Purse::Read", vec!["Coin", "Coin::Twin"]),
+            ("Purse::Load", vec!["Coin", "Coin::Twin"]),
+            ("Purse::Made", vec!["Coin", "Coin::Twin", "Purse::Make"]),
+            (
+                "Purse::Split",
+                vec!["Coin::Twin", "Drawer::Open", "Purse::Both"],
+            ),
+            (
+                "Purse::Wide",
+                vec!["Coin::Worth", "Drawer", "Drawer::Coin", "Purse::_wide"],
+            ),
+            ("Purse::Named", vec!["Purse::Heavy"]),
+            ("Purse::Change", vec!["Coin", "Coin::Twin", "Coin::Worth"]),
+            // Not `Purse::Worth`: which type is made takes a compiler here.
+            ("Purse::Give", vec![]),
+            // Which overload is called takes a compiler, so neither is certain.
+            ("Counting::Go", vec![]),
+            ("Coin::Twin", vec!["Coin", "Coin::Coin", "Coin::Worth"]),
+        ] {
+            let mut found: Vec<_> = map
+                .find(function)
+                .unwrap()
+                .iter()
+                .flat_map(|symbol| map.uses(symbol).unwrap())
+                .filter(|(_, _, sure)| *sure)
+                .map(|(used, ..)| used.label().replace("Shop::", ""))
+                .collect();
+            found.sort();
+            found.dedup();
+            if found != expected {
+                wrong.push(format!("{function}\n  {found:?}\n  {expected:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        for method in ["Counting.Visit", "Walker.Visit"] {
+            let answer = ask(&root, &format!("explain {method}"));
+            assert!(
+                answer.contains("Possibly used by (1):\n  Shop::Counting::Go"),
+                "{answer}"
+            );
+        }
+        // A field in the middle of a path has its user, too.
+        assert!(ask(&root, "explain Till._drawer").contains("Shop::Till::Later"));
+    }
+
+    #[test]
     fn script_and_python_connections_follow_imports() {
         let root = project(&[
             (
@@ -3773,6 +4818,307 @@ mod tests {
     }
 
     #[test]
+    fn the_right_name_under_a_wrong_type_is_answered_and_said() {
+        let root = project(&[
+            (
+                "src/main.rs",
+                "mod index;\nmod other;\nfn main() { index::refresh(); }\n",
+            ),
+            ("src/index.rs", "pub fn refresh() {}\npub fn close() {}\n"),
+            (
+                "src/other.rs",
+                "pub fn close() {}\nfn note() { /* refresh */ }\n",
+            ),
+        ]);
+        let answer = ask(&root, "explain other::refresh");
+        assert!(
+            answer.starts_with(
+                "Nothing is called other::refresh. This is the only definition named refresh:\n\n\
+                 fn index::refresh  src/index.rs:1"
+            ),
+            "{answer}"
+        );
+        assert!(answer.contains("Used by (1):\n  main"), "{answer}");
+        let answer = ask(&root, "impact Other.refresh");
+        assert!(
+            answer.contains("Directly affected (1):\n  main"),
+            "{answer}"
+        );
+        let several = ask(&root, "explain main::close");
+        assert!(
+            several.starts_with("Nothing is called main::close. 2 definitions match close."),
+            "{several}"
+        );
+        let similar = ask(&root, "explain refres");
+        assert!(
+            similar.contains("Similar names:\n  fn index::refresh"),
+            "{similar}"
+        );
+    }
+
+    #[test]
+    fn a_large_project_is_shown_as_its_folders_in_two_levels() {
+        let mut files = vec![
+            (
+                "app/Main.cs".to_owned(),
+                "class Main { Warehouse.Order order; Invoice invoice; }".to_owned(),
+            ),
+            (
+                "app/ui/Panel.cs".into(),
+                "namespace Ui { class Panel { Warehouse.Order order; } class Local {} }".into(),
+            ),
+            (
+                "warehouse/Order.cs".into(),
+                "namespace Warehouse { public partial class Order { } }".into(),
+            ),
+            (
+                "warehouse/OrderParts.cs".into(),
+                "namespace Warehouse { public partial class Order { } }".into(),
+            ),
+            (
+                "warehouse/sales/Invoice.cs".into(),
+                "namespace Warehouse { public class Invoice { Order order; } }".into(),
+            ),
+            (
+                "warehouse/returns/Refund.cs".into(),
+                "namespace Warehouse { public class Refund { Invoice invoice; } }".into(),
+            ),
+            (
+                "old/archive/Order.cs".into(),
+                "namespace Old { class Order { Invoice invoice; } class Twice { } }".into(),
+            ),
+            ("art/ship.svg".into(), "<svg></svg>".into()),
+            ("notes.md".into(), "# Notes".into()),
+        ];
+        for at in 0..60 {
+            files.push((
+                format!("tests/more/Check{at}.cs"),
+                format!("class Check{at} {{ Warehouse.Refund refund; }}"),
+            ));
+        }
+        let files: Vec<_> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let root = project(&files);
+        let answer = ask(&root, "overview");
+        let expected = "\
+app/  2 files, 2 lines; uses warehouse
+  files: Main.cs (1)
+  app/ui/  1 files, 1 lines; uses warehouse
+old/ (archive)  1 files, 1 lines
+tests/ (tests)  60 files, 60 lines
+warehouse/  4 files, 4 lines: Order, Invoice
+  files: Order.cs (1), OrderParts.cs (1)
+  warehouse/returns/  1 files, 1 lines; uses warehouse/sales
+  warehouse/sales/  1 files, 1 lines: Invoice; uses warehouse
+Without code: art/ (1)
+Files directly here (1): notes.md
+";
+        assert!(answer.contains(expected), "{answer}");
+    }
+
+    #[test]
+    fn impact_names_the_nearest_tests_first_and_groups_many_users_by_file() {
+        let mut far = String::from("use crate::core::step;\npub fn near() { step(); }\n");
+        let mut tests = String::from("use crate::far::*;\n");
+        for at in 0..30 {
+            far.push_str(&format!("pub fn far_{at}() {{ near(); }}\n"));
+            tests.push_str(&format!("#[test]\nfn a_far_{at}() {{ far_{at}(); }}\n"));
+        }
+        let root = project(&[
+            (
+                "src/main.rs",
+                "mod core;\nmod far;\nmod a_tests;\nfn main() {}\n",
+            ),
+            (
+                "src/core.rs",
+                "pub fn step() {}\n#[cfg(test)]\nmod tests {\n#[test]\nfn z_direct() { super::step(); }\n}\n",
+            ),
+            ("src/far.rs", &far),
+            ("src/a_tests.rs", &tests),
+        ]);
+        let answer = ask(&root, "impact core::step");
+        let tests = answer.split_once("Tests that reach it (20):\n").unwrap().1;
+        assert!(tests.starts_with("  core::tests::z_direct"), "{answer}");
+        assert!(
+            answer.contains("11 more tests in the same files\n"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains(
+                "Through those, 2 steps away (30, by file):\n  src/far.rs  far_0:3, far_1:4, "
+            ),
+            "{answer}"
+        );
+        assert!(answer.contains(" and 25 more\n"), "{answer}");
+    }
+
+    #[test]
+    fn the_files_of_tests_that_are_not_listed_are_named() {
+        let mut files = vec![
+            (
+                "src/main.rs".to_owned(),
+                "mod core;\nfn main() {}\n".to_owned(),
+            ),
+            ("src/core.rs".to_owned(), "pub fn step() {}\n".to_owned()),
+        ];
+        let test =
+            |name: &str| format!("use crate::core::step;\n#[test]\nfn {name}() {{ step(); }}\n");
+        for at in 10..33 {
+            files.push((format!("src/checks/t{at}.rs"), test(&format!("t{at}"))));
+        }
+        files.push(("src/z.rs".into(), test("z")));
+        let answer = |files: &[(String, String)]| {
+            let files: Vec<_> = files
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            ask(&project(&files), "impact core::step")
+        };
+        let many = answer(&files);
+        assert!(many.contains("Tests that reach it (20):"), "{many}");
+        assert!(
+            many.contains("  4 more tests, also in src/checks/ t30.rs, t31.rs, t32.rs; src/z.rs\n"),
+            "{many}"
+        );
+        // At most 40 files are named.
+        for at in 33..70 {
+            files.push((format!("src/checks/t{at}.rs"), test(&format!("t{at}"))));
+        }
+        let more = answer(&files);
+        assert!(
+            more.contains("  41 more tests, also in src/checks/ t30.rs, "),
+            "{more}"
+        );
+        assert!(more.contains(" and 1 more file\n"), "{more}");
+    }
+
+    #[test]
+    fn a_test_that_its_own_program_calls_is_a_test_and_not_a_helper() {
+        let root = project(&[
+            (
+                "Shop/Till.cs",
+                "class Till { public void Open() { Turn(); } void Turn() { Unlock(); } void Unlock() { Key(); } void Key() {} }",
+            ),
+            (
+                "Checks/OpenTests.cs",
+                "static class OpenTests { public static void Run() { Till till = Make(); till.Open(); } static Till Make() => new Till(); }",
+            ),
+            (
+                "Checks/KeyTests.cs",
+                "static class KeyTests { public static void Run() { Ready(new Till()); } static void Ready(Till till) { till.Open(); } }",
+            ),
+            ("Checks/Program.cs", "OpenTests.Run();\nKeyTests.Run();\n"),
+            (
+                "More/MainTests.cs",
+                "static class MainTests { static void Main() { Opens(); } static void Opens() { new Till().Open(); } }",
+            ),
+        ]);
+        // Its helper leads on to the test that calls it.
+        let near = ask(&root, "impact Till.Open");
+        assert!(near.contains("Tests that reach it (3):"), "{near}");
+        for test in ["OpenTests::Run", "KeyTests::Run", "MainTests::Opens"] {
+            assert!(near.contains(&format!("  {test}  ")), "{near}");
+        }
+        // At the last step the helper itself is what is known.
+        let far = ask(&root, "impact Till.Key");
+        assert!(!far.contains("No tests found"), "{far}");
+        for test in ["OpenTests::Run", "KeyTests::Ready", "MainTests::Opens"] {
+            assert!(far.contains(&format!("  {test}  ")), "{far}");
+        }
+    }
+
+    #[test]
+    fn each_of_several_targets_is_told_as_much_as_alone() {
+        let mut files = vec![(
+            "src/main.rs".to_owned(),
+            "mod core;\nfn main() {}\n".to_owned(),
+        )];
+        files.push((
+            "src/core.rs".into(),
+            "pub fn first() {}\npub fn second() {}\n".into(),
+        ));
+        for (name, group) in [("first", "a"), ("second", "b")] {
+            // Two in each of 20 files, which is more than are named one by one.
+            for at in 0..20 {
+                files.push((
+                    format!("src/{group}{at:02}.rs"),
+                    format!(
+                        "use crate::core::{name};\npub fn one() {{ {name}(); }}\npub fn two() {{ {name}(); }}\n"
+                    ),
+                ));
+            }
+        }
+        let files: Vec<_> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let root = project(&files);
+        // The rows of one target, by its number in a batch.
+        let direct = |answer: &str, number: &str| -> Vec<String> {
+            let rows = answer.split_once(", by file):\n").unwrap().1.lines();
+            rows.take_while(|line| line.starts_with("  "))
+                .filter_map(|line| match line.trim().split_once("] ") {
+                    Some((numbers, row)) => numbers.contains(number).then_some(row),
+                    None => Some(line.trim()),
+                })
+                .map(str::to_owned)
+                .collect()
+        };
+        let both = ask(&root, "impact [core::first, core::second]");
+        assert!(both.contains("Directly affected (80, by file):"), "{both}");
+        for (number, name) in [("1", "core::first"), ("2", "core::second")] {
+            let alone = direct(&ask(&root, &format!("impact {name}")), "");
+            assert_eq!(alone.len(), 16, "{alone:?}");
+            assert_eq!(alone[15], "… and 5 more files");
+            assert_eq!(direct(&both, number), alone, "{both}");
+        }
+        assert!(both.contains("  [1, 2] … and 5 more files\n"), "{both}");
+    }
+
+    #[test]
+    fn a_copy_in_a_scratch_folder_does_not_pass_for_the_definition() {
+        let cart = "class Cart {\n    void Total() {}\n    void Run() { Total(); }\n}\n";
+        let root = project(&[(".tmp/Cart.before.cs", cart), ("Cart.cs", cart)]);
+        project_search::tests::track(root.path(), &["Cart.cs"]);
+        for operation in ["explain", "impact"] {
+            let answer = ask(&root, &format!("{operation} Cart.Total"));
+            assert!(answer.contains("Cart.cs:2"), "{answer}");
+            assert!(!answer.contains(".tmp"), "{answer}");
+        }
+        let found = ask(&root, "find total");
+        let own = found.find("  Cart.cs:3").unwrap();
+        assert!(own < found.find(".tmp/Cart.before.cs").unwrap(), "{found}");
+        let copy = ask(&root, "overview .tmp/Cart.before.cs");
+        assert!(copy.contains("searched only as text"), "{copy}");
+    }
+
+    #[test]
+    fn unread_scratch_is_named_by_the_overview_and_not_as_missing_code() {
+        let root = project(&[("src/main.rs", "fn main() {}\n")]);
+        project_search::tests::track(root.path(), &["src"]);
+        std::fs::create_dir(root.path().join("temp")).unwrap();
+        // More text than scratch may take, in files that would each be read whole.
+        let filler = "// zebra\n".repeat(110_000);
+        for at in 0..9 {
+            std::fs::write(root.path().join(format!("temp/{at}.rs")), &filler).unwrap();
+        }
+        let overview = ask(&root, "overview");
+        assert!(
+            overview.contains(
+                "past the 8 MB kept for temporary work that Git does not track: temp/8.rs."
+            ),
+            "{overview}"
+        );
+        assert!(!overview.contains("not read all code"), "{overview}");
+        assert!(!ask(&root, "impact main").contains("not read all code"));
+        assert_eq!(coverage(root.path()), "");
+        let missing = ask(&root, "find giraffe");
+        assert!(missing.contains("plain text: temp/8.rs."), "{missing}");
+    }
+
+    #[test]
     fn a_types_name_means_the_type_and_not_its_constructor() {
         let root = tempfile::tempdir().unwrap();
         let world = "class World {\n World(int x) { Tick(); }\n void Tick() {}\n}\n";
@@ -3853,7 +5199,7 @@ mod tests {
         assert!(found.contains("not read all code: herd.rs"), "{found}");
     }
 
-    /// Write every link between functions, for tests/map_accuracy.py.
+    /// Write what every function uses, for tests/map_accuracy.py and tests/csharp_accuracy.py.
     #[test]
     #[ignore = "a measurement, not a check"]
     fn write_links() {
@@ -3864,14 +5210,14 @@ mod tests {
         for symbol in map.symbols("s.kind IN ('fn', 'method')", []).unwrap() {
             println!("fn\t{}\t{}:{}", symbol.full(), symbol.path, symbol.line);
             for (used, line, sure) in map.uses(&symbol).unwrap() {
-                if used.is_function() {
-                    println!(
-                        "link\t{}\t{}\t{sure}\t{}:{line}",
-                        symbol.full(),
-                        used.full(),
-                        symbol.path
-                    );
-                }
+                let what = if used.is_function() { "link" } else { "uses" };
+                println!(
+                    "{what}\t{}\t{}\t{sure}\t{}:{line}\t{}",
+                    symbol.full(),
+                    used.full(),
+                    symbol.path,
+                    used.kind
+                );
             }
         }
     }

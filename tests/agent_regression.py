@@ -13,6 +13,7 @@ import difflib
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -38,6 +39,9 @@ def prepare(folder):
          "docs/development.md"], cwd=coding.ROOT)
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         files.extractall(folder, filter="data")
+    # Windows' cleanup of temporary files takes those with the dates of an old commit.
+    for path in folder.rglob("*"):
+        os.utime(path)
 
 
 def restore_snapshot(folder):

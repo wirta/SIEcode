@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Source Link does not read a SHA-256 repository. -->
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+  </PropertyGroup>
+  <!-- The compiler that comes with the .NET SDK, so nothing is downloaded. -->
+  <ItemGroup>
+    <Reference Include="$(RoslynTargetsPath)\bincore\Microsoft.CodeAnalysis.dll" />
+    <Reference Include="$(RoslynTargetsPath)\bincore\Microsoft.CodeAnalysis.CSharp.dll" />
+  </ItemGroup>
+</Project>

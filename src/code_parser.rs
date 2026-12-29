@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use tokens::{Groups, Kind, Token, tokenize};
 
 /// Raise this when the same source starts to give different facts.
-pub const VERSION: i64 = 4;
+pub const VERSION: i64 = 6;
 /// Starts a path whose meaning depends on namespaces that other files also fill.
 pub const RELATIVE: char = '~';
 /// A value that is certainly not from this project.
@@ -353,6 +353,11 @@ pub fn family(path: &str) -> &'static str {
 }
 
 pub fn parse(path: &str, text: &str) -> Parsed {
+    parse_as(path, text, None)
+}
+
+/// As [`parse`], where the user may have said whether the file holds tests.
+pub fn parse_as(path: &str, text: &str, tests: Option<bool>) -> Parsed {
     let Some(language) = language(path) else {
         return Parsed::default();
     };
@@ -367,7 +372,7 @@ pub fn parse(path: &str, text: &str) -> Parsed {
         text
     };
     let mut parsed = Parsed {
-        test: test_file(path, style),
+        test: tests.unwrap_or_else(|| test_pattern(path).is_some()),
         ..Parsed::default()
     };
     if text.len() / text.lines().count().max(1) < MAX_LINE_AVERAGE {
@@ -393,8 +398,11 @@ pub fn parse(path: &str, text: &str) -> Parsed {
                 types: HashSet::new(),
                 imports: HashMap::new(),
                 globs: HashMap::new(),
+                fields: HashMap::new(),
             },
             nesting: 0,
+            item: None,
+            call: None,
             out: Parsed::default(),
         };
         let top = Context {
@@ -430,19 +438,30 @@ pub fn parse(path: &str, text: &str) -> Parsed {
     parsed
 }
 
-fn test_file(path: &str, style: Style) -> bool {
-    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    folder.split('/').any(|part| {
+/// The folder or the kind of name that makes a code file a test file, as a pattern like those
+/// of `.gitignore`. None for other files.
+pub fn test_pattern(path: &str) -> Option<String> {
+    let style = language(path)?.style;
+    let folder = crate::labels::folder_pattern(path, |part| {
         matches!(part, "tests" | "test" | "__tests__")
             || style == Style::Typed && (part.ends_with("Tests") || part.ends_with(".Test"))
-    }) || match style {
-        Style::Python => stem.starts_with("test_") || stem.ends_with("_test"),
-        Style::Script => stem.ends_with(".test") || stem.ends_with(".spec"),
-        Style::Php => stem.ends_with("Test"),
-        Style::Typed => stem.split('.').any(|part| part.ends_with("Tests")),
-        _ => false,
+    });
+    if folder.is_some() {
+        return folder;
     }
+    let name = path.rsplit('/').next()?;
+    let (stem, extension) = name.rsplit_once('.')?;
+    let kind = match style {
+        Style::Python if stem.starts_with("test_") => "test_*",
+        Style::Python if stem.ends_with("_test") => "*_test",
+        Style::Script if stem.ends_with(".test") => "*.test",
+        Style::Script if stem.ends_with(".spec") => "*.spec",
+        Style::Php if stem.ends_with("Test") => "*Test",
+        Style::Typed if stem.ends_with("Tests") => "*Tests",
+        Style::Typed if stem.split('.').any(|part| part.ends_with("Tests")) => "*Tests.*",
+        _ => return None,
+    };
+    Some(format!("{kind}.{extension}"))
 }
 
 /// The crate or package root, and the file's module below it.
@@ -485,8 +504,25 @@ fn module_path(path: &str, language: &Language) -> (String, String) {
     (root, module)
 }
 
+/// What a file says of itself at its beginning, after a license notice and other comment lines.
 fn module_doc(text: &str, style: Style) -> String {
-    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let text = text.replace("\r\n", "\n");
+    let mut text = text.trim_start_matches('\u{feff}').trim_start();
+    let line = if style == Style::Python { "#" } else { "//" };
+    loop {
+        let rest = if text.starts_with(line) && !(style == Style::Rust && text.starts_with("//!")) {
+            text.split_once('\n').map_or("", |(_, rest)| rest)
+        } else if let Some((_, rest)) = text
+            .strip_prefix("/*")
+            .and_then(|text| text.split_once("*/"))
+            .filter(|(comment, _)| license(comment))
+        {
+            rest
+        } else {
+            break;
+        };
+        text = rest.trim_start();
+    }
     match style {
         Style::Rust => {
             let lines: Vec<_> = text
@@ -500,13 +536,11 @@ fn module_doc(text: &str, style: Style) -> String {
             .iter()
             .find_map(|quote| text.strip_prefix(quote)?.split(quote).next())
             .map_or(String::new(), summary),
-        // A file comment, unless it documents the first definition or is a license.
+        // A file comment, unless it documents the first definition.
         _ => text
             .strip_prefix("/*")
             .and_then(|text| text.split_once("*/"))
-            .filter(|(comment, after)| {
-                after.starts_with("\n\n") && !comment.to_lowercase().contains("copyright")
-            })
+            .filter(|(_, after)| after.starts_with("\n\n"))
             .map_or(String::new(), |(comment, _)| {
                 let lines: Vec<_> = comment
                     .lines()
@@ -515,6 +549,13 @@ fn module_doc(text: &str, style: Style) -> String {
                 summary(&lines.join("\n"))
             }),
     }
+}
+
+fn license(comment: &str) -> bool {
+    let comment = comment.to_lowercase();
+    ["copyright", "@license", "spdx-license"]
+        .iter()
+        .any(|word| comment.contains(word))
 }
 
 /// The first paragraph, shortened.
@@ -556,6 +597,8 @@ struct Names {
     types: HashSet<String>,
     imports: HashMap<(String, String), String>,
     globs: HashMap<String, Vec<String>>,
+    /// The types of C# fields and properties.
+    fields: HashMap<String, String>,
 }
 
 impl Names {
@@ -571,6 +614,11 @@ impl Names {
 
     /// Nothing means that a single name is not defined or imported in this file.
     fn absolute(&self, scope: &str, path: &str, level: usize) -> Option<String> {
+        self.find(scope, path, level, false)
+    }
+
+    /// With `types`, a C# property or constructor does not hide the type it is named like.
+    fn find(&self, scope: &str, path: &str, level: usize, types: bool) -> Option<String> {
         if level > 8 {
             return None;
         }
@@ -611,7 +659,9 @@ impl Names {
             // Only C# sees the members of a type by their bare name.
             if members || !self.types.contains(current) {
                 let local = join(current, first);
-                if self.definitions.contains(&local) {
+                if self.definitions.contains(&local)
+                    && (!types || !members || self.types.contains(&local))
+                {
                     return Some(extend(&local, rest));
                 }
                 let key = (current.to_owned(), first.to_owned());
@@ -733,6 +783,10 @@ struct Parser<'a> {
     groups: Groups,
     names: Names,
     nesting: usize,
+    /// The end of a call's arguments, and what a lambda directly in them is given.
+    item: Option<(usize, String)>,
+    /// The parentheses of the C# call whose arguments are read, and its steps.
+    call: Option<(usize, usize, String)>,
     out: Parsed,
 }
 
@@ -999,10 +1053,23 @@ impl<'a> Parser<'a> {
 
     /// A link to a path. Names that mean nothing in this file are left out.
     fn link(&mut self, context: &Context, kind: &'static str, path: &str, at: usize) {
+        let types = matches!(kind, "type" | "implements");
+        self.link_to(context, kind, path, at, types);
+    }
+
+    /// With `types`, the path stands where only a type can.
+    fn link_to(
+        &mut self,
+        context: &Context,
+        kind: &'static str,
+        path: &str,
+        at: usize,
+        types: bool,
+    ) {
         if self.builtin.contains(&path) {
             return;
         }
-        match self.names.absolute(&context.scope, path, 0) {
+        match self.names.find(&context.scope, path, 0, types) {
             Some(target) => {
                 let standard = ["std::", "core::", "alloc::"]
                     .iter()
@@ -1056,11 +1123,15 @@ impl<'a> Parser<'a> {
     }
 
     fn known(&self, context: &Context, path: &str) -> String {
+        self.known_as(context, path, false)
+    }
+
+    fn known_as(&self, context: &Context, path: &str, types: bool) -> String {
         if self.builtin.contains(&path) {
             return path.to_owned();
         }
         self.names
-            .absolute(&context.scope, path, 0)
+            .find(&context.scope, path, 0, types)
             .unwrap_or_else(|| path.to_owned())
     }
 
@@ -1117,7 +1188,7 @@ impl<'a> Parser<'a> {
                     }
                     text.push_str(&match (path.as_str(), &context.owner) {
                         ("Self" | "this", Some(owner)) => owner.clone(),
-                        _ => self.known(context, &path),
+                        _ => self.known_as(context, &path, true),
                     });
                 }
                 Kind::Lifetime | Kind::Mark(b'&' | b'*') => {}
@@ -1262,6 +1333,8 @@ impl<'a> Parser<'a> {
                 Some(Kind::Mark(b';' | b'{' | b',' | b')'))
             )
             || self.is(next, "else")
+            // `a ?? b` is what `a` is.
+            || self.style == Style::Typed && self.source(next, next + 1) == "??"
             // Let chains continue after the value.
             || self.style == Style::Rust && self.source(next, next + 1) == "&&"
             || matches!(self.style, Style::Script | Style::Python) && self.starts_line(next);
@@ -1279,27 +1352,64 @@ impl<'a> Parser<'a> {
         let place = at + 1;
         let (path, after) = self.path(place, end);
         let mut next = self.skip_angles(after);
-        self.link(context, "call", &path, place);
+        self.link_to(context, "call", &path, place, true);
         self.types(context, after, next);
-        let value = Some(format!("={}", self.known(context, &path)));
+        let value = Some(format!("={}", self.known_as(context, &path, true)));
         if self.mark(next, b'(') {
             next = self.group(next, end, context, variables);
         }
         if self.style == Style::Typed && self.mark(next, b'{') {
-            let close = self.closing(next, end);
-            for (from, to) in self.parts(next + 1, close) {
-                let mut from = from;
-                if let Some(name) = self.name(from)
-                    && self.mark(from + 1, b'=')
-                {
-                    self.member(context, "field", value.as_deref(), name, from);
-                    from += 2;
-                }
-                self.scan(from, to, context, variables);
-            }
-            next = close + 1;
+            next = self.initializer(next, end, value.as_deref(), context, variables);
         }
         self.postfix(next, end, value, context, variables)
+    }
+
+    /// `{ Name = value }` after what it gives its values to.
+    fn initializer(
+        &mut self,
+        open: usize,
+        end: usize,
+        value: Option<&str>,
+        context: &Context,
+        variables: &mut Variables,
+    ) -> usize {
+        let close = self.closing(open, end);
+        for (mut from, to) in self.parts(open + 1, close) {
+            if let Some(name) = self.name(from)
+                && self.mark(from + 1, b'=')
+            {
+                self.member(context, "field", value, name, from);
+                from += 2;
+            }
+            self.scan(from, to, context, variables);
+        }
+        close + 1
+    }
+
+    /// The arguments of a call, whose steps are `call`.
+    fn arguments(
+        &mut self,
+        open: usize,
+        end: usize,
+        call: Option<&str>,
+        context: &Context,
+        variables: &mut Variables,
+    ) -> usize {
+        let call = call.filter(|_| self.style == Style::Typed);
+        let call = call.map(|call| (open, self.closing(open, end), call.to_owned()));
+        let outer = std::mem::replace(&mut self.call, call);
+        let next = self.group(open, end, context, variables);
+        self.call = outer;
+        next
+    }
+
+    /// The types that a C# call gives a generic method, as in `Read<Order>()`.
+    fn given_types(&self, context: &Context, from: usize, to: usize) -> String {
+        if self.style == Style::Typed && from < to {
+            self.type_text(context, from, to)
+        } else {
+            String::new()
+        }
     }
 
     /// A path, a call or a variable with everything that follows it by dots. Gives the next
@@ -1374,16 +1484,23 @@ impl<'a> Parser<'a> {
                 return self.postfix(at + 1, end, Some(target), context, variables);
             }
         }
-        let type_end = self.call_angles(next);
-        if type_end > next {
-            self.types(context, next, type_end);
-            next = type_end;
+        let angles = next;
+        next = self.call_angles(next);
+        self.types(context, angles, next);
+        // Fields on the way of a path, such as those that another part of the type defines.
+        if self.style == Style::Typed {
+            let mut above = path.as_str();
+            while let Some((shorter, _)) = above.rsplit_once("::") {
+                above = shorter;
+                self.link(context, "through", above, at);
+            }
         }
         let name = last(&path);
         if self.mark(next, b'(') {
             self.link(context, "call", &path, at);
-            let value = format!("{}()", self.known(context, &path));
-            next = self.group(next, end, context, variables);
+            let given = self.given_types(context, angles, next);
+            let value = format!("{}{given}()", self.known(context, &path));
+            next = self.arguments(next, end, Some(&value), context, variables);
             return self.postfix(next, end, Some(value), context, variables);
         }
         if self.style == Style::Rust {
@@ -1418,7 +1535,8 @@ impl<'a> Parser<'a> {
         let step = |value: Option<String>, step: &str| {
             value
                 .map(|value| {
-                    if value == EXTERNAL {
+                    // A library's method tells its result only by the types it is given.
+                    if value == EXTERNAL && !step.contains('<') {
                         value
                     } else {
                         format!("{value}\t{step}")
@@ -1464,14 +1582,23 @@ impl<'a> Parser<'a> {
                     if name == "await" {
                         continue;
                     }
+                    let angles = at;
                     if self.kind(at) == Some(Kind::Colons) && self.style != Style::Php {
                         at = self.skip_angles(at + 1);
                     }
                     at = self.call_angles(at);
+                    self.types(context, angles, at);
                     if self.mark(at, b'(') {
                         self.member(context, "method", value.as_deref(), name, place);
-                        value = step(value, &format!(".{name}()"));
-                        at = self.group(at, end, context, variables);
+                        let item = (self.style == Style::Typed && typed::PER_ITEM.contains(&name))
+                            .then(|| step(value.clone(), "each"))
+                            .flatten()
+                            .map(|item| (self.closing(at, end), item));
+                        let given = self.given_types(context, angles, at);
+                        value = step(value, &format!(".{name}{given}()"));
+                        let outer = std::mem::replace(&mut self.item, item);
+                        at = self.arguments(at, end, value.as_deref(), context, variables);
+                        self.item = outer;
                     } else {
                         self.member(context, "field", value.as_deref(), name, place);
                         value = step(value, &format!(".{name}"));
@@ -1488,6 +1615,14 @@ impl<'a> Parser<'a> {
                 Kind::Mark(b'(') => {
                     value = value.filter(|value| value == EXTERNAL);
                     at = self.group(at, end, context, variables);
+                }
+                // `value with { Name = other }` in C#.
+                Kind::Word
+                    if self.style == Style::Typed
+                        && self.is(at, "with")
+                        && self.mark(at + 1, b'{') =>
+                {
+                    at = self.initializer(at + 1, end, value.as_deref(), context, variables);
                 }
                 _ => break,
             }

@@ -464,21 +464,30 @@ pub fn record_measured(
 }
 
 fn append_feedback(project: &Path, heading: &str, text: &str) -> Result<(), String> {
+    let entry = |time: &str| format!("## {time} {heading}\n\n{text}\n\n");
+    append(project, FEEDBACK, entry)
+}
+
+/// Add a line with its time to a log in the project, such as [`crate::edit_check::LOG`].
+pub fn record_line(project: &Path, log: &str, line: &str) -> Result<(), String> {
+    append(project, log, |time| format!("{time}  {line}\n"))
+}
+
+fn append(project: &Path, file: &str, entry: impl Fn(&str) -> String) -> Result<(), String> {
     let time: String = database(project)?
         .query_row("SELECT datetime('now', 'localtime')", [], |row| row.get(0))
         .map_err(|error| error.to_string())?;
-    let path = project.join(FEEDBACK);
+    let path = project.join(file);
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     }
-    let entry = format!("## {time} {heading}\n\n{text}\n\n");
     use std::io::Write as _;
     fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
-        .and_then(|mut file| file.write_all(entry.as_bytes()))
-        .map_err(|error| format!("Cannot keep the feedback: {error}"))
+        .and_then(|mut file| file.write_all(entry(&time).as_bytes()))
+        .map_err(|error| format!("Cannot write {file}: {error}"))
 }
 
 #[cfg(windows)]

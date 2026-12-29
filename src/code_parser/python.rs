@@ -273,9 +273,15 @@ impl Parser<'_> {
         }
         // `a, b = value`
         let names = (at..equals).all(|at| self.word(at).is_some() || self.mark(at, b','));
-        if equals < end && names && context.symbol.is_some() {
+        if equals < end && names {
             for name in self.pattern(at, equals) {
-                self.bind(variables, &name, None, (equals, self.tokens.len()));
+                if context.owner.is_some() {
+                    self.python_constant(&name, "field", (at, end), context, None);
+                } else if context.symbol.is_none() {
+                    self.python_constant(&name, "const", (at, end), context, None);
+                } else {
+                    self.bind(variables, &name, None, (equals, self.tokens.len()));
+                }
             }
         }
         self.scan(at, end, context, variables);

@@ -13,6 +13,70 @@ Record the test machine, versions, method, number of repeats, and the median and
 
 Private projects are mentioned here only in general terms, without their names, files or figures.
 
+## Agent trials of 0.15.0, 29 December 2026
+
+One round of `tests/agent_regression.py` compared 0.13.4, whose map and edit check equal 0.14.0's,
+with the source that became 0.15.0. GPT-6.2-Sol ran in Codex CLI 0.177.4 and Claude Sonnet 5.6
+in Claude Code 2.1.356, on the snapshot and hidden checks of the
+[0.13.3 baseline](#live-coding-baseline-before-the-guidance-change-24-december-2026). The
+[per-trial CSV](benchmarks/agent-0.15.0.csv) holds all 26 trials. All matched, and none was
+excluded.
+
+| Agent and task group | Condition | Solved | Total tokens | Excluding cache reads | Calls to map | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Codex single session | Plain | 3/3 | 472,310 | 54,551 | 0 | 136 |
+| | 0.13.4 | 3/3 | 462,038 | 55,903 | 2 | 119 |
+| | 0.15.0 | 3/3 | 567,245 | 69,473 | 3 | 137 |
+| Codex two sessions | Plain, fresh | 0/1 | 363,616 | 32,903 | 0 | 95 |
+| | 0.13.4, fresh | 1/1 | 349,636 | 33,089 | 3 | 99 |
+| | 0.15.0, fresh | 1/1 | 392,362 | 35,045 | 3 | 101 |
+| | Native resume | 1/1 | 326,097 | 20,488 | 0 | 92 |
+| Claude single session | Plain | 3/3 | 310,962 | 100,601 | 0 | 68 |
+| | 0.13.4 | 3/3 | 344,006 | 87,343 | 3 | 83 |
+| | 0.15.0 | 3/3 | 314,242 | 71,707 | 4 | 79 |
+| Claude two sessions | Plain, fresh | 1/1 | 140,016 | 38,166 | 0 | 47 |
+| | 0.13.4, fresh | 1/1 | 217,737 | 40,515 | 4 | 51 |
+| | 0.15.0, fresh | 1/1 | 140,799 | 36,387 | 3 | 46 |
+| | Native resume | 1/1 | 155,764 | 29,400 | 0 | 39 |
+
+Both versions solved every task, so nothing that worked before was lost, and nothing was gained
+either. The new version used 18.2% more tokens than 0.13.4 with Codex and 19.0% fewer with Claude.
+The agents asked the map much the same and got answers of much the same length, so most of the
+difference is probably how many turns an agent happened to take. One round cannot show more. These
+tasks allow no commands and use a small Rust project, so they cannot show what the changes are for:
+C# links, scratch files, tests that a label names, and edits by a script.
+
+The first verification failed every trial, because the unchanged files of the trial folders had
+disappeared from Windows' folder for temporary files after the last trial ended. They had the
+snapshot's old dates, so Windows' cleanup is the likely cause. They were restored from the snapshot
+and verified again. `prepare` now gives every file the current date.
+
+### Questions about a large C# project
+
+Twelve trials for each of three conditions asked Claude Sonnet 5.6 four questions about a copy of a
+large private C# project with scratch files in it. One asked which check classes run a method, and
+three asked for every direct caller of a method whose name other types use too. The C# compiler's
+own library gave the right answers.
+
+Both versions answered all twelve completely. Without the map seven of twelve were right, and
+each of the five others named a class after its file instead of its declaration. On two questions
+0.13.4's map was already complete, and both versions cost the same. On the third 0.13.4 listed only
+some of the callers. The agent did not trust the list and searched for the rest, and in each of three
+runs it used at least two and a half times the tokens that the new version, whose list was complete,
+used at most. On the check classes the versions cost about the same.
+
+In a first run of the question about check classes the new version's map named 20 tests and said only
+how many more there were, so the agent went to look for them. `impact` now names the files that hold
+the others. The figures above for the new version are from after that change. The agents also
+corrected the compiler's answer: two of the check classes can reach the method, but only call it in
+a mode that skips it, so they were not counted either way.
+
+Three renames of private members in the same project, made by a script, ran once with each version
+in three ways. Asked for the rename, Claude Sonnet and Claude Haiku 5.5 updated every string that
+named the members, with both versions and without a notice. Told to change only the one file, Sonnet
+named the other files to the user with both versions. The notice came only with the new version and
+changed no result, since the agent had searched the project itself, as in the [earlier trials](#whether-agents-need-the-edit-check-25-december-2026).
+
 ## Agent trials with names where no compiler checks, 25 December 2026
 
 One round of `tests/agent_regression.py` compared the 0.13.3 release with 2fb96ee, which adds to
@@ -587,7 +651,25 @@ Files whose extension was not on a list used to be left out without a word: shad
 
 ### Accuracy of connections
 
-`tests/map_accuracy.py` compares the map's connections between functions with the Rust compiler's MIR output. In SIECode's own code the compiler sees 1,671 connections between 540 functions. The map found 1,630 (97.5%) as certain and 19 as possible, and 22 were missing. 5 of the certain connections and 11 of the possible ones were not in the compiler's output. The parser was developed on the same code, so the result may be weaker in other projects. No such comparison has been made for other languages.
+`tests/map_accuracy.py` compares the map's connections between functions with the Rust compiler's MIR output. In SIECode's own code the compiler sees 1,671 connections between 540 functions. The map found 1,630 (97.5%) as certain and 19 as possible, and 22 were missing. 5 of the certain connections and 11 of the possible ones were not in the compiler's output. The parser was developed on the same code, so the result may be weaker in other projects.
+
+On 29 December 2026 the same comparison was run for 0.14.0 and 0.15.0, on the code of 0.14.0. The compiler saw 3,288 connections from 1,128 functions. Both versions gave the same result: 3,099 certain (94.3%), 42 possible and 147 missing. 28 certain and 28 possible ones were not in the compiler's output. The figures above are from an earlier state of the code, and why the share is lower now was not studied.
+
+`tests/csharp_accuracy.py` does the same for C# with the compiler's own library, Roslyn, and also compares the types and the fields, properties and constants that each function uses. The project was [Serilog](https://github.com/serilog/serilog) at `f951c20`, its `src` folder without generated files. Names are compared, so overloads count as one.
+
+| Serilog, uses according to the compiler | 0.14.0, certain | 0.15.0, certain | 0.15.0: possible | 0.15.0: missing | 0.15.0: certain but wrong |
+| --- | --- | --- | --- | --- | --- |
+| Functions | 82.6% of 1,285 | 94.7% of 1,297 | 50 | 19 | 4 |
+| Types | 82.8% | 99.4% of 1,779 | 0 | 11 | 2 |
+| Fields, properties and constants | 81.9% | 95.1% of 2,658 | 64 | 67 | 7 |
+
+In 0.14.0, 184 function uses were missing and 14 certain ones were wrong. The totals differ slightly because only functions that both the compiler and the map name are compared. The changes were developed with these differences in view, so another project can come out lower. What remains is mostly overloads, target-typed `new` in an argument, and values whose type only a library knows. No such comparison has been made for JavaScript, TypeScript, Python or PHP.
+
+### The check after an edit or a command
+
+The check was replayed on SIECode's own history: each of 204 earlier versions of a Rust or Python file from the last 60 commits, compared with the file at 0.14.0 as if one edit had made the difference. Every reported name was then read. 0.13.4, whose check is the same as in 0.14.0, gave 38 notices about 11 different names. 10 of the names were false alarms: common words such as `save`, `clean` and `answer` in strings of the benchmarks, and capital words such as `CODE` in documents. The new rules gave 12 notices about 3 names, 2 of them false. Both kept the one real leftover, a method renamed long ago that the documents still named. Real edits are smaller than these differences, so the counts say how the rules compare, not how often an agent is told something. The rules were tuned on another project, and one of them on this replay.
+
+In live sessions with Claude Code 2.1.356 the notice arrived after a failing `sed` and after a PowerShell command, 32 to 34 ms each in a small project, and the brief arrived after `/compact`.
 
 ### How much text there is to read
 
@@ -666,7 +748,7 @@ llama-server reserves memory for the largest context it allows. The same model a
 
 ### Codex
 
-The same three benchmarks in Codex (codex-cli 0.167.1) with GPT-6-Luna, OpenAI's small fast model, and GPT-6.1-Sol, the model the user works with. A model named `gpt-...` runs through `tests/codex_agent.py`: the same prompts and checks, except that Codex reads files with shell commands, so it is told not to build, run or test instead of having no commands. Questions run read-only, code changes in a sandbox that can write the copy. Codex memories are off for these runs. The map is attached as SIECode attaches it (`Agent::attach_map`), with the instruction as `developer_instructions`. 5 December 2026, one run each, two at a time. Codex runs on the ChatGPT plan's allowance, so there is no cost per run.
+The same three benchmarks in Codex (codex-cli 0.167.1) with GPT-6-Luna, OpenAI's small fast model, and GPT-6.1-Sol, the model the user works with. A model named `gpt-...` runs through `tests/codex_agent.py`: the same prompts and checks, except that Codex reads files with shell commands, so it is told not to build, run or test instead of having no commands. Questions run read-only, code changes in a sandbox that can write the copy. Codex memories are off for these runs. The map is attached as SIECode attaches it (`Agent::attach_map`, now `Agent::prepare`), with the instruction as `developer_instructions`. 5 December 2026, one run each, two at a time. Codex runs on the ChatGPT plan's allowance, so there is no cost per run.
 
 | Model and condition | Questions correct | Question tool calls | Code changes solved | Coding tool calls | Second sessions solved | Second-session tool calls |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -565,6 +565,8 @@ impl Workspace {
             self.settings_open = !self.settings_open;
             if self.settings_open {
                 self.load_rules();
+                self.preferences.refresh_index();
+                self.preferences.refresh_labels();
             }
         }
         let chosen = self.model_select(&mut left, &labels[0], widths[0]);

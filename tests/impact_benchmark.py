@@ -47,7 +47,7 @@ def rows(answer, count):
     result = [set() for _ in range(count)]
     section = None
     for line in answer.splitlines():
-        title = re.fullmatch(r"(.+) \(\d+\):", line)
+        title = re.fullmatch(r"(.+) \(\d+(?:, by file)?\):", line)
         if title:
             section = title[1]
         elif section and section != "Learned" and line.startswith("  "):

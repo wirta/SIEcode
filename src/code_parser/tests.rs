@@ -26,6 +26,43 @@ fn has(links: &[String], wanted: &str) {
     );
 }
 
+#[test]
+fn a_file_description_is_found_after_its_license() {
+    let doc = |path: &str, text: &str| parse(path, text).doc;
+    let notice = "// Copyright (C) 2026 Someone\n// SPDX-License-Identifier: MIT\n\n";
+    for text in [
+        "//! Keeps the log.\n//! Every line.\n\nfn a() {}\n".to_owned(),
+        format!("{notice}//! Keeps the log.\n//! Every line.\n\nfn a() {{}}\n"),
+        format!("{notice}//! Keeps the log.\n//! Every line.\n\nfn a() {{}}\n")
+            .replace('\n', "\r\n"),
+        "/* Copyright 2026 Someone */\n//! Keeps the log.\n//! Every line.\nfn a() {}\n".to_owned(),
+    ] {
+        assert!(
+            doc("src/a.rs", &text).starts_with("Keeps the log."),
+            "{text}"
+        );
+    }
+    let python = "#!/usr/bin/env python\n# Copyright 2026 Someone\n\n\"\"\"Reads the log.\n\nMore.\n\"\"\"\n";
+    assert_eq!(doc("a.py", python), "Reads the log.");
+    assert_eq!(doc("a.py", &python.replace('\n', "\r\n")), "Reads the log.");
+    let script = "/*!\n * Copyright 2026 Someone\n */\n\n/**\n * Shows the log.\n */\n\nexport function a() {}\n";
+    assert_eq!(doc("a.ts", script), "Shows the log.");
+    assert_eq!(
+        doc(
+            "a.ts",
+            &format!("{notice}/* Shows the log. */\n\nlet a = 1;\n")
+        ),
+        "Shows the log."
+    );
+    // The description of the first definition is not that of the file, nor is the license.
+    assert_eq!(doc("a.ts", "/** Adds. */\nexport function a() {}\n"), "");
+    assert_eq!(
+        doc("a.ts", "/* Copyright 2026 Someone */\n\nlet a = 1;\n"),
+        ""
+    );
+    assert_eq!(doc("a.rs", &format!("{notice}fn a() {{}}\n")), "");
+}
+
 fn definition<'a>(parsed: &'a Parsed, name: &str) -> &'a Definition {
     parsed
         .definitions
@@ -95,6 +132,26 @@ fn rust_tests_and_implementations_elsewhere_keep_their_owner() {
 }
 
 #[test]
+fn python_names_that_one_assignment_unpacks_are_all_defined() {
+    let text = "ROWS, COLUMNS = 1, 2\nclass Page:\n    left, right = 1, 2\n    def run(self):\n        first, last = 1, 2\n";
+    let parsed = parse("page.py", text);
+    let found: Vec<_> = parsed
+        .definitions
+        .iter()
+        .map(|definition| (definition.name.as_str(), definition.kind))
+        .collect();
+    let expected = [
+        ("ROWS", "const"),
+        ("COLUMNS", "const"),
+        ("Page", "class"),
+        ("left", "field"),
+        ("right", "field"),
+        ("run", "method"),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn python_modules_classes_and_fields_are_followed() {
     let text = r#""""Runs things."""
 import core, json
@@ -138,6 +195,36 @@ def main():
         "Runner implements py::app::core::Base|py::core::Base Base",
     );
     assert!(!links.iter().any(|link| link.contains("fake")));
+}
+
+#[test]
+fn a_byte_order_mark_does_not_hide_the_first_statement() {
+    let parsed = parse(
+        "a.cs",
+        "\u{feff}// Notice\nnamespace Shop;\nclass Till { }\n",
+    );
+    assert_eq!(definition(&parsed, "Till").scope, "cs::Shop");
+    let parsed = parse("a.cs", "\u{feff}using Shop.Data;\nclass Till { }\n");
+    assert_eq!(parsed.imports[0].target, "cs::Shop::Data");
+    let links = links("src/a.rs", "\u{feff}use crate::b::c;\nfn a() { c(); }\n");
+    has(&links, "a call crate::b::c c");
+}
+
+#[test]
+fn csharp_type_arguments_of_a_method_are_followed() {
+    let text = "namespace Shop;
+class Till {
+    void Open(Drawer drawer) {
+        drawer.Fill<Coin>().With<Note, List<Stamp>>(3);
+        Count<Receipt>();
+        if (drawer.Left < drawer.Right && drawer.Right > (1)) { }
+    }
+}";
+    let links = links("Till.cs", text);
+    for name in ["Coin", "Note", "Stamp", "Receipt"] {
+        has(&links, &format!("Open type ~{name} {name}"));
+    }
+    has(&links, "Open method =~Drawer Fill");
 }
 
 #[test]
@@ -200,7 +287,7 @@ public record Item(string Name, Store From);
     has(&links, "Place field =~Order Name");
     has(
         &links,
-        "Place method =~List<cs::Shop::Orders::Item> [] Reserve",
+        "Place method =~List<cs::Shop::Orders::Item> each Reserve",
     );
     has(&links, "Place method =~Order Cancel");
     has(&links, "Place method =~Store Save");

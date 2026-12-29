@@ -321,9 +321,12 @@ def claude(folder, model, prompt, warn, log):
                f"--append-system-prompt={codex_agent.instructions(SIECODE, folder)}"]
     if warn:
         program = '"' + str(SIECODE).replace("\\", "/") + '" hook'
-        command.append("--settings=" + json.dumps({"hooks": {"PostToolUse": [{
-            "matcher": "Edit|MultiEdit|Write",
-            "hooks": [{"type": "command", "command": program, "timeout": 30}]}]}}))
+        # As agent::settings registers it.
+        on = lambda tools: [{"matcher": tools, "hooks": [
+            {"type": "command", "command": program, "timeout": 30}]}]
+        command.append("--settings=" + json.dumps({"hooks": {
+            "PostToolUse": on("Edit|MultiEdit|Write|Bash|PowerShell"),
+            "PostToolUseFailure": on("Bash|PowerShell"), "SessionStart": on("compact")}}))
     command += ["--allowedTools", "Read", "Edit", "Write", "Glob", "Grep", "mcp__siecode__map",
                 *shell, "--", prompt]
     start = time.time()

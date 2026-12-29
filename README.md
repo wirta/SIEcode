@@ -107,7 +107,7 @@ answers the questions they actually have:
 | `duplicates invoice` | Possible copies of functions, including simple local renames |
 | `history invoice agent=codex since=2026-12-01` | Matching earlier messages. Also accepts `role=assistant` and `session=ID_PREFIX` |
 | `path Workspace::send local_model::complete` | How one piece of code leads to another |
-| `overview src` | The files, what each is for and which files they use |
+| `overview src` | The files, what each is for and which files they use. A large project is shown as its folders first |
 
 Before every answer SIECode rereads the files whose size or modification time changed, no matter
 which program changed them. There is no index to rebuild and no stale answer. It covers Rust, C#,
@@ -152,13 +152,30 @@ sessions without anyone writing anything. **SETTINGS → MEMORY → Open memory 
 network: the files and how they use each other, and the learned facts with the files they cite.
 Search it, and click a file or fact to see what it is linked to.
 
-### A warning when an edit leaves something behind
+### Tell it what is what
+
+**SETTINGS → PROJECT** shows which files SIECode takes for tests and archives, and lets you correct
+it. Give a folder such as `Tools/Checks/`, or a pattern such as `*Checks.cs`, one of four labels:
+
+| Label | What it does |
+| --- | --- |
+| Tests | `impact` lists its functions as tests that reach what you change |
+| Archive | Searchable, but left out of `duplicates`, `impact` and the warnings |
+| Ignored | Left out of the index |
+| Project code | Ordinary code, although its name says otherwise |
+
+SIECode suggests folders whose names look like tests or temporary work. Temporary folders that
+Git does not track are only searched as text, so a copy of a file in them never passes for the real
+one. **SETTINGS → MEMORY** shows how full the index is and which files were left out.
+
+### A warning when a change leaves something behind
 
 A compiler catches code that still calls a removed function. It misses a field named in a string
 for reflection, a shader parameter that code sets by name, a key in a data file and a mention in
-a document. After each edit an agent makes, SIECode compares the file's definitions before and
-after. When the edit removed a definition, or changed a function's parameters, and other places
-still name it, the agent is told where without asking:
+a document. After each edit an agent makes, and after each command that changed code, such as a
+script or `sed`, SIECode compares the definitions before and after. When a definition was removed,
+or a function's parameters changed, and other places still name it, the agent is told where
+without asking:
 
 ```text
 SIECode checked this edit. Other places still name what it removed or changed:
@@ -173,8 +190,14 @@ next build names each place. Code in Python, JavaScript, PHP or another language
 only counted code still names it, nothing is said. An archive folder holds history and is left out.
 
 Claude Code hears it through a hook that SIECode sets up for the sessions it starts, Codex while
-its turn runs and the local agent in the edit's result. Most edits remove nothing, and then
-nothing is said.
+its turn runs and the local agent in the result of the edit or command. Most changes remove
+nothing, and then nothing is said. Commands left running in the background are not checked.
+
+### Where the work stands after compaction
+
+When Claude Code or Codex compacts a conversation, SIECode looks up and tells the agent what the
+summary may have lost: which files are changed and not committed, which warnings from its edits
+still hold, and the last command that failed and has not succeeded since.
 
 ### Evidence, not guesses
 
@@ -324,12 +347,17 @@ In your project folder:
 claude mcp add siecode -- C:\path\to\siecode.exe mcp
 ```
 
-For the edit warnings too, add the hook to the project's `.claude/settings.json`, with forward
-slashes in the path:
+For the warnings and the brief after compaction too, add the hook to the project's
+`.claude/settings.json`, with forward slashes in the path:
 
 ```json
-{"hooks": {"PostToolUse": [{"matcher": "Edit|MultiEdit|Write",
-  "hooks": [{"type": "command", "command": "\"C:/path/to/siecode.exe\" hook"}]}]}}
+{"hooks": {
+  "PostToolUse": [{"matcher": "Edit|MultiEdit|Write|Bash|PowerShell",
+    "hooks": [{"type": "command", "command": "\"C:/path/to/siecode.exe\" hook"}]}],
+  "PostToolUseFailure": [{"matcher": "Bash|PowerShell",
+    "hooks": [{"type": "command", "command": "\"C:/path/to/siecode.exe\" hook"}]}],
+  "SessionStart": [{"matcher": "compact",
+    "hooks": [{"type": "command", "command": "\"C:/path/to/siecode.exe\" hook"}]}]}}
 ```
 
 Or ask from the command line:
@@ -414,7 +442,8 @@ recorded traffic and the agent's own session log. It contains your source code a
 To improve SIECode itself, turn on **SETTINGS → DEBUG → Debug learning**. Agents then report what
 in SIECode slowed them down in a turn and what would have helped. SIECode notes what each turn's
 tool calls were, such as how many asked the map, and waste it measures itself, such as repeated or
-failed calls or searching again after the map answered. Both go to `.siecode/debug/siecode-feedback.md` in the project. `SIECODE_DEBUG_LEARNING=1` does the same
+failed calls or searching again after the map answered. Both go to `.siecode/debug/siecode-feedback.md` in the project. `edit-check.log`
+beside it records each check after an edit or a command. `SIECODE_DEBUG_LEARNING=1` does the same
 for `siecode ask`.
 
 Measured feedback includes the SIECode version, session ID, short `find` queries, ranked

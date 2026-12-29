@@ -474,8 +474,8 @@ impl Agent {
 }
 
 /// Settings every Claude Code session gets from SIECode: no credit for Claude in commits and
-/// pull requests, and `siecode hook` after each edit, which tells the agent what still names a
-/// definition it removed. SIECode starts Claude Code without the user's own settings files, so
+/// pull requests, and `siecode hook` after each edit and command, which tells the agent what
+/// still names a definition it removed, and after a compaction, where the work stands. SIECode starts Claude Code without the user's own settings files, so
 /// a preference kept there does not reach it. `includeCoAuthoredBy` is the older name of the
 /// setting.
 pub fn claude_settings(program: &str) -> String {
@@ -486,10 +486,19 @@ pub fn claude_settings(program: &str) -> String {
     // Claude Code runs a hook through a shell, which would expand these characters.
     if !program.contains(['"', '$', '`', '%', '!']) {
         let command = format!("\"{}\" hook", program.replace('\\', "/"));
-        settings["hooks"] = serde_json::json!({"PostToolUse": [{
-            "matcher": "Edit|MultiEdit|Write",
-            "hooks": [{"type": "command", "command": command, "timeout": 30}],
-        }]});
+        let on = |tools: &str| {
+            serde_json::json!([{
+                "matcher": tools,
+                "hooks": [{"type": "command", "command": command, "timeout": 30}],
+            }])
+        };
+        settings["hooks"] = serde_json::json!({
+            "PostToolUse": on("Edit|MultiEdit|Write|Bash|PowerShell"),
+            // A command that fails may have changed files before it did.
+            "PostToolUseFailure": on("Bash|PowerShell"),
+            // The summary of a compacted conversation may have lost where the work stands.
+            "SessionStart": on("compact"),
+        });
     }
     settings.to_string()
 }
@@ -514,7 +523,13 @@ mod tests {
         assert_eq!(settings["includeCoAuthoredBy"], false);
         // After each edit Claude Code asks this program what the edit left behind.
         let hook = &settings["hooks"]["PostToolUse"][0];
-        assert_eq!(hook["matcher"], "Edit|MultiEdit|Write");
+        assert_eq!(hook["matcher"], "Edit|MultiEdit|Write|Bash|PowerShell");
+        let failed = &settings["hooks"]["PostToolUseFailure"][0];
+        assert_eq!(failed["matcher"], "Bash|PowerShell");
+        assert_eq!(failed["hooks"], hook["hooks"]);
+        let compacted = &settings["hooks"]["SessionStart"][0];
+        assert_eq!(compacted["matcher"], "compact");
+        assert_eq!(compacted["hooks"], hook["hooks"]);
         let program = std::env::current_exe().unwrap();
         assert_eq!(
             hook["hooks"][0]["command"],

@@ -843,10 +843,17 @@ fn arguments(call: &Value) -> Result<Map<String, Value>, String> {
 }
 
 /// An edit's result with what still names a definition the edit removed, if anything does.
-fn left_behind(project: &Path, path: &str, before: Option<String>, mut result: Value) -> Value {
-    if let Some(before) = before
-        && let Ok(after) = file_review::read_lossy(project, path)
-        && let Some(notice) = crate::edit_check::check(project, path, &before, &after)
+fn left_behind(project: &Path, path: &str, before: Option<String>, result: Value) -> Value {
+    let notice = before.and_then(|before| {
+        let after = file_review::read_lossy(project, path).ok()?;
+        crate::edit_check::check(project, path, &before, &after)
+    });
+    with_notice(result, notice)
+}
+
+/// The result of an edit or a command with the edit check's notice, if it has one.
+fn with_notice(mut result: Value, notice: Option<String>) -> Value {
+    if let Some(notice) = notice
         && let Some(fields) = result.as_object_mut()
     {
         fields.insert("left_behind".into(), Value::String(notice));
@@ -965,14 +972,18 @@ fn execute(
             };
             approve(run, &title, &command, kind)?;
             let timeout = number("timeout").unwrap_or(60).clamp(3, 600) as u64;
-            agent_process::run_command(
+            let began = std::time::Instant::now();
+            let result = agent_process::run_command(
                 project,
                 process,
                 &command,
                 timeout,
                 run.cancelled,
                 &|text| (run.report)(Progress::Output(text)),
-            )
+            )?;
+            let by = "local agent";
+            let notice = crate::edit_check::after_command(project, by, &command, began.elapsed());
+            Ok(with_notice(result, notice))
         }
         #[cfg(windows)]
         "process" => manage_process(project, journal.task(), arguments, run),
@@ -1602,6 +1613,30 @@ mod tests {
         let allowed = task(&project, "Run it", script(), true, true);
         assert!(reply(&allowed).contains("\"exit_code\":0"));
         assert!(made.exists());
+    }
+
+    #[test]
+    fn a_command_that_removes_a_name_is_told_what_still_names_it() {
+        let (_root, project) = project();
+        for (path, text) in [
+            ("Rain.cs", "class Rain { int _drops; }\n"),
+            (
+                "Checks.cs",
+                "class Checks { void Run(Rain rain) { Field(rain, \"_drops\"); } }\n",
+            ),
+        ] {
+            std::fs::write(project.join(path), text).unwrap();
+        }
+        crate::project_search::sync(&project, &AtomicBool::new(false)).unwrap();
+        let replies = vec![
+            call("", &[("run", json!({"command":"del Rain.cs & exit 3"}))]),
+            say("Finished."),
+        ];
+        let outcome = task(&project, "Run it", replies, true, true);
+        let messages = outcome.requests[1]["messages"].as_array().unwrap();
+        let reply = messages.last().unwrap()["content"].as_str().unwrap();
+        assert!(reply.contains("\"exit_code\":3"), "{reply}");
+        assert!(reply.contains("Checks.cs:1 in a string"), "{reply}");
     }
 
     #[test]

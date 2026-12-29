@@ -50,6 +50,49 @@ const QUERY: &[&str] = &[
     "remove",
 ];
 
+/// Methods of collections that give a lambda their items.
+pub(super) const PER_ITEM: &[&str] = &[
+    "All",
+    "Any",
+    "Average",
+    "Count",
+    "DistinctBy",
+    "Exists",
+    "Find",
+    "FindAll",
+    "FindIndex",
+    "FindLast",
+    "FindLastIndex",
+    "First",
+    "FirstOrDefault",
+    "ForEach",
+    "GroupBy",
+    "Last",
+    "LastOrDefault",
+    "Max",
+    "MaxBy",
+    "Min",
+    "MinBy",
+    "OrderBy",
+    "OrderByDescending",
+    "RemoveAll",
+    "Select",
+    "SelectMany",
+    "Single",
+    "SingleOrDefault",
+    "SkipWhile",
+    "Sort",
+    "Sum",
+    "TakeWhile",
+    "ThenBy",
+    "ThenByDescending",
+    "ToDictionary",
+    "ToHashSet",
+    "ToLookup",
+    "TrueForAll",
+    "Where",
+];
+
 impl Parser<'_> {
     /// The members of a file, a namespace or a type.
     pub(super) fn typed_members(&mut self, mut at: usize, end: usize, outer: &Context) {
@@ -254,8 +297,12 @@ impl Parser<'_> {
     /// The token after a type, if one starts here and a name follows it.
     fn typed_type_end(&self, at: usize, end: usize) -> Option<usize> {
         let mut next = if self.mark(at, b'(') {
-            // A tuple.
-            self.after(at)
+            // A tuple has several parts. `if (x) name...` is not one.
+            let close = self.closing(at, end);
+            if self.parts(at + 1, close).len() < 2 {
+                return None;
+            }
+            close + 1
         } else {
             let word = self.name(at)?;
             if QUERY.contains(&word) {
@@ -346,7 +393,11 @@ impl Parser<'_> {
             symbol: Some(symbol),
             ..context.clone()
         };
-        self.out.definitions[symbol].returns = self.type_text(&inner, kind, type_end);
+        let written = self.type_text(&inner, kind, type_end);
+        self.names
+            .fields
+            .insert(join(&context.home, name), written.clone());
+        self.out.definitions[symbol].returns = written;
         self.types(&inner, kind, type_end);
         let mut variables = Vec::new();
         self.bind(&mut variables, "value", None, (place, to));
@@ -423,6 +474,12 @@ impl Parser<'_> {
                     self.word(at - 2)
                         .and_then(|name| self.variable(variables, name, at))
                         .and_then(|v| v.value.as_deref()?.strip_prefix('='))
+                        // A field, given a value elsewhere than where it is declared.
+                        .or_else(|| {
+                            let name = self.name(at - 2)?;
+                            let path = self.names.absolute(&context.scope, name, 0)?;
+                            self.names.fields.get(&path).map(String::as_str)
+                        })
                         .or_else(|| {
                             owner
                                 .filter(|s| s.kind == "field")
@@ -433,7 +490,8 @@ impl Parser<'_> {
                 } else {
                     None
                 };
-                if let Some(target) = target.filter(|s| !s.is_empty()) {
+                let target = target.map(str::to_owned);
+                if let Some(target) = target.as_deref().filter(|s| !s.is_empty()) {
                     let path = target
                         .split('<')
                         .next()
@@ -444,7 +502,12 @@ impl Parser<'_> {
                         .to_owned();
                     self.push_link(context, "call", path.to_owned(), &name, at);
                 }
-                return Some(at + 1);
+                let made = target.filter(|s| !s.is_empty()).map(|s| format!("={s}"));
+                let next = self.group(at + 1, end, context, variables);
+                if !self.mark(next, b'{') {
+                    return Some(next);
+                }
+                return Some(self.initializer(next, end, made.as_deref(), context, variables));
             }
             Some("from" | "let" | "into" | "join") if self.name(at + 1).is_some() => {
                 // A query's own names.
@@ -467,6 +530,25 @@ impl Parser<'_> {
                 }
                 return Some(at + 1);
             }
+            // `var (a, b) = pair` and `foreach (var (key, value) in pairs)`.
+            Some("var") if self.mark(at + 1, b'(') => {
+                let close = self.closing(at + 1, end);
+                let each = self.is(close + 1, "in");
+                if !each && !self.mark(close + 1, b'=') {
+                    return None;
+                }
+                let until = self.declared_until(at);
+                let (next, value) = self.value(close + 2, end, context, variables);
+                for (index, (from, to)) in self.parts(at + 2, close).into_iter().enumerate() {
+                    if let Some(name) = self.name(from).filter(|_| from + 1 == to) {
+                        let each = if each { "\teach" } else { "" };
+                        let value = value.as_ref();
+                        let value = value.map(|value| format!("{value}{each}\tpart:{index}"));
+                        self.bind(variables, name, value, (close, until));
+                    }
+                }
+                return Some(next);
+            }
             Some("static" | "async") => return Some(at + 1),
             // The name of an argument.
             Some(_)
@@ -488,7 +570,11 @@ impl Parser<'_> {
             Some(Kind::Operator | Kind::Fat) => true,
             _ => false,
         };
-        if !starts {
+        // `a.b * c)` is a product. A pointer is declared in a statement of its own.
+        let product = self.mark(place - 1, b'*')
+            && matches!(previous, Some(Kind::Mark(b'(' | b',')))
+            && !(at > 1 && self.is(at - 2, "fixed"));
+        if !starts || product {
             return None;
         }
         if self.mark(self.skip_angles(after), b'(') {
@@ -500,19 +586,19 @@ impl Parser<'_> {
             }
             return None;
         }
+        // `x ? a : b` is not a variable `a` of the type `x?`.
+        let declares = matches!(
+            self.kind(after),
+            Some(Kind::Mark(b'=' | b';' | b',' | b')' | b'{') | Kind::Fat)
+        ) || self.is(after, "in");
+        if self.mark(place - 1, b'?') && !declares {
+            return None;
+        }
         self.types(context, at, place);
         let name = self.word(place)?;
         let typed = format!("={}", self.type_text(context, at, place));
         let implicit = self.is(at, "var") || self.is(at, "dynamic");
-        let until = self.block_end(at);
-        // What a `foreach` or a pattern in a condition names is also visible in the block.
-        let until = if self.mark(until, b')') && self.mark(until + 1, b'{') {
-            self.after(until + 1)
-        } else if self.mark(until, b')') {
-            self.block_end(until)
-        } else {
-            until
-        };
+        let until = self.declared_until(at);
         if self.mark(after, b'=') {
             let (next, value) = self.value(after + 1, end, context, variables);
             let value = if implicit { value } else { Some(typed) };
@@ -522,20 +608,44 @@ impl Parser<'_> {
         if self.is(after, "in") {
             let (next, value) = self.value(after + 1, end, context, variables);
             let value = if implicit {
-                value.map(|value| format!("{value}\t[]"))
+                value.map(|value| format!("{value}\teach"))
             } else {
                 Some(typed)
             };
             self.bind(variables, name, value, (after, until));
             return Some(next);
         }
-        self.bind(
-            variables,
-            name,
-            (!implicit).then_some(typed),
-            (place, until),
-        );
+        let value = if implicit {
+            self.given_out(at)
+        } else {
+            Some(typed)
+        };
+        self.bind(variables, name, value, (place, until));
         Some(after)
+    }
+
+    /// Up to where what a statement declares at `at` is visible. What a condition names, as in
+    /// `if (!map.TryGetValue(key, out var item)) return;`, is also visible after it.
+    fn declared_until(&self, at: usize) -> usize {
+        let mut until = self.block_end(at);
+        while self.mark(until, b')') && self.block_end(until) > until {
+            until = self.block_end(until);
+        }
+        until
+    }
+
+    /// What the call around `out var name` gives it: the call's steps, with the place of the
+    /// argument instead of its parentheses.
+    fn given_out(&self, at: usize) -> Option<String> {
+        let (open, close, call) = self.call.as_ref()?;
+        if at == 0 || !self.is(at - 1, "out") || *close != self.block_end(at) {
+            return None;
+        }
+        let parts = self.parts(open + 1, *close);
+        let index = parts
+            .iter()
+            .position(|(from, to)| (*from..*to).contains(&at))?;
+        Some(format!("{}#{index}", call.strip_suffix("()")?))
     }
 
     /// `x => ...` and `(a, b) => ...` in C# and JavaScript. The body is read as usual.
@@ -550,8 +660,13 @@ impl Parser<'_> {
             if self.kind(at + 1) != Some(Kind::Fat) {
                 return None;
             }
+            // `x switch { Constant => ... }`
+            let arm = at > 0 && matches!(self.kind(at - 1), Some(Kind::Mark(b'{' | b',')));
+            if arm && self.style == super::Style::Typed && name.starts_with(char::is_uppercase) {
+                return None;
+            }
             let visible = (at, self.arrow_end(at + 1));
-            self.bind(variables, name, None, visible);
+            self.bind(variables, name, self.lambda_item(at), visible);
             return Some(at + 2);
         }
         if !self.mark(at, b'(') {
@@ -576,13 +691,24 @@ impl Parser<'_> {
             .iter()
             .all(|(from, to)| from + 1 == *to);
         if untyped {
-            for name in self.pattern(at + 1, close) {
-                self.bind(variables, &name, None, visible);
+            // The first is the item and the second its number, except where two are compared.
+            let item = self.lambda_item(at).filter(|_| self.mark(at - 1, b'('));
+            for (index, name) in self.pattern(at + 1, close).iter().enumerate() {
+                let both = at > 1 && self.is(at - 2, "Sort");
+                let item = item.clone().filter(|_| index == 0 || both);
+                self.bind(variables, name, item, visible);
             }
         } else {
             self.parameters((at, close), context, variables, visible);
         }
         Some(fat + 1)
+    }
+
+    /// What a lambda that starts here is given, if it is directly among the arguments of a
+    /// collection's method.
+    fn lambda_item(&self, at: usize) -> Option<String> {
+        let (close, item) = self.item.as_ref()?;
+        (*close == self.block_end(at)).then(|| item.clone())
     }
 
     pub(super) fn arrow_end(&self, fat: usize) -> usize {

@@ -6,6 +6,7 @@ mod agent;
 mod agent_bridge;
 mod agent_history;
 mod agent_process;
+mod brief;
 mod code_map;
 mod code_parser;
 #[cfg(windows)]
@@ -16,8 +17,10 @@ mod desktop;
 mod edit_check;
 mod file_review;
 mod friction;
+mod hook;
 mod journal;
 mod knowledge;
+mod labels;
 mod local_agent;
 mod local_model;
 mod mcp;
@@ -151,8 +154,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         Some("approve") => Action::Decide(file_review::Decision::Approve),
         Some("revert") => Action::Decide(file_review::Decision::Revert),
         Some("hook") => {
-            // Claude Code waits for the answer after each edit, so a failure, even a panic,
-            // stays silent.
+            // Claude Code waits for the answer, so a failure, even a panic, stays silent.
             let mut event = String::new();
             let started = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|dir| !dir.is_empty());
             if args.next().is_none()
@@ -160,8 +162,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             {
                 std::panic::set_hook(Box::new(|_| {}));
                 let started = started.as_deref().map(Path::new);
-                if let Ok(Some(answer)) =
-                    std::panic::catch_unwind(|| edit_check::hook(&event, started))
+                if let Ok(Some(answer)) = std::panic::catch_unwind(|| hook::answer(&event, started))
                 {
                     println!("{answer}");
                 }

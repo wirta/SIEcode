@@ -116,6 +116,10 @@ fn save(
         if feedback.is_file() {
             copy(&feedback, &folder.join("siecode-feedback.md"))?;
         }
+        let checks = project.join(crate::edit_check::LOG);
+        if checks.is_file() {
+            copy(&checks, &folder.join("edit-check.log"))?;
+        }
         for log in agent_logs(provider, session) {
             let file = log.file_name().unwrap_or_default();
             copy(&log, &folder.join(file))?;

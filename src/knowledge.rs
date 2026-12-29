@@ -374,6 +374,8 @@ pub fn notes(project: &Path, target: &str) -> Result<String, String> {
             return Err(format!("Ask for at most {MAX_SHOWN} notes."));
         }
         related(&db, project, &ids)?
+    } else if target.trim().is_empty() {
+        return latest(&db, project);
     } else {
         recall(&db, project, target)?
     };
@@ -381,6 +383,27 @@ pub fn notes(project: &Path, target: &str) -> Result<String, String> {
         return Ok("No matching active notes.".into());
     }
     Ok(describe(&found))
+}
+
+/// The newest notes, and how many more there are.
+fn latest(db: &Connection, project: &Path) -> Result<String, String> {
+    let ids: Vec<i64> = db
+        .prepare("SELECT id FROM learned_facts WHERE forgotten IS NULL ORDER BY id DESC")
+        .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+        .map_err(error)?;
+    if ids.is_empty() {
+        return Ok("No active notes yet.".into());
+    }
+    let shown = &ids[..ids.len().min(MAX_SHOWN)];
+    let mut text = describe(&facts(db, project, shown)?);
+    if ids.len() > shown.len() {
+        let _ = writeln!(
+            text,
+            "{} older notes. Use notes WORDS to find one.",
+            ids.len() - shown.len()
+        );
+    }
+    Ok(text)
 }
 
 /// Bring back competing claims even if the query only matched one note.
@@ -765,6 +788,32 @@ mod tests {
             "No matching active notes."
         );
         assert!(reminder(root.path(), "Measure FPS").is_none());
+    }
+
+    #[test]
+    fn notes_without_words_list_the_latest() {
+        let root = project();
+        let db = db(&root);
+        assert_eq!(notes(root.path(), "").unwrap(), "No active notes yet.");
+        for at in 1..=MAX_SHOWN + 2 {
+            learn(
+                &db,
+                root.path(),
+                &format!("Topic {at}"),
+                &format!("Thing {at} is done here (site/style.css)."),
+                "claude",
+            )
+            .unwrap();
+        }
+        forget(&db, "1", "incorrect").unwrap();
+        let answer = notes(root.path(), " ").unwrap();
+        let newest = format!("#{}", MAX_SHOWN + 2);
+        assert!(answer.contains(&newest), "{answer}");
+        assert!(!answer.contains("Thing 2 is"), "{answer}");
+        assert!(
+            answer.ends_with("1 older notes. Use notes WORDS to find one.\n"),
+            "{answer}"
+        );
     }
 
     #[test]

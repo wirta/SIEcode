@@ -426,33 +426,56 @@ impl Codex {
                             finish_protected(&self.project, id, applied, &mut self.backups, turn);
                             changes.remove(id);
                             let edited = self.before_edit.remove(id).unwrap_or_default();
-                            let check = applied && self.check_edits;
-                            for (name, before) in edited.iter().filter(|_| check) {
-                                if let Ok(after) = file_review::read_lossy(&self.project, name)
-                                    && let Some(notice) = crate::edit_check::check_change(
-                                        &self.project,
-                                        name,
+                            let changed: Vec<_> = edited
+                                .into_iter()
+                                .filter(|_| applied && self.check_edits)
+                                .filter_map(|(path, before)| {
+                                    let after = file_review::read_lossy(&self.project, &path);
+                                    Some(crate::edit_check::Changed {
+                                        after: after.ok()?,
+                                        path,
                                         before,
-                                        &after,
-                                        &edited,
-                                    )
-                                {
-                                    (turn.activity)(
-                                        "SIECode told Codex what its edit left behind",
-                                        &notice,
-                                    );
-                                    // Codex records it as the user's message; a tag keeps it
-                                    // out of the requests that the history divides tasks by.
-                                    notices.push(format!(
-                                        "<siecode_edit_check>\n{notice}</siecode_edit_check>"
-                                    ));
-                                }
+                                    })
+                                })
+                                .collect();
+                            notices.extend(tell_codex(
+                                crate::edit_check::check_change(&self.project, &changed),
+                                turn,
+                            ));
+                        }
+                        // One that failed may have changed files before it did.
+                        "commandExecution" if completed && self.check_edits => {
+                            let command = item["command"].as_str().unwrap_or_default();
+                            crate::brief::ended(
+                                &self.project,
+                                &self.thread,
+                                command,
+                                item["status"] == "failed",
+                                item["aggregatedOutput"].as_str().unwrap_or_default(),
+                            );
+                            let ran = item["durationMs"].as_u64().map(Duration::from_millis);
+                            if let Some(ran) = ran {
+                                notices.extend(tell_codex(
+                                    crate::edit_check::after_command(
+                                        &self.project,
+                                        "Codex",
+                                        command,
+                                        ran,
+                                    ),
+                                    turn,
+                                ));
                             }
                         }
                         "fileChange" => {
                             changes.insert(id.to_owned(), item["changes"].clone());
                         }
-                        "contextCompaction" if completed => self.compactions += 1,
+                        "contextCompaction" if completed => {
+                            self.compactions += 1;
+                            if let Some(brief) = crate::brief::tell(&self.project, &self.thread) {
+                                (turn.activity)("SIECode told Codex where the work stands", &brief);
+                                notices.push(format!("<siecode_brief>\n{brief}</siecode_brief>"));
+                            }
+                        }
                         "agentMessage" if completed => {
                             let text = item["text"].as_str().unwrap_or_default();
                             // What Codex says along the way is shown at once; the final
@@ -1211,7 +1234,6 @@ fn codex_models(answer: &Value) -> Vec<Model> {
         .collect()
 }
 
-/// The name a Codex item is shown under, or None for messages and reasoning.
 /// An agent's error as the user is told it. An agent's status says it is signed in as long as it
 /// keeps credentials, even ones that expired, so a failed sign-in says where to sign in again.
 fn failure(agent: &str, error: &str) -> String {
@@ -1233,6 +1255,17 @@ fn failure(agent: &str, error: &str) -> String {
     }
 }
 
+/// Show the user a notice of the edit check, and make it a message to Codex. Codex records it
+/// as the user's message; a tag keeps it out of the requests that the history divides tasks by.
+fn tell_codex(notice: Option<String>, turn: &Turn<'_>) -> Option<String> {
+    let notice = notice?;
+    (turn.activity)("SIECode told Codex what its edit left behind", &notice);
+    Some(format!(
+        "<siecode_edit_check>\n{notice}</siecode_edit_check>"
+    ))
+}
+
+/// The name a Codex item is shown under, or None for messages and reasoning.
 fn codex_step(kind: &str, item: &Value) -> Option<String> {
     Some(match kind {
         "agentMessage" | "userMessage" | "reasoning" => return None,
@@ -1596,17 +1629,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(
             root.path().join("Renderer.cs"),
-            "class Renderer\n{\n    private int _rippleVertices;\n    public void Draw() { }\n}\n",
+            "class Renderer\n{\n    private int _rippleVertices;\n    private int _streaks;\n    public void Draw() { }\n}\n",
         )
         .unwrap();
         std::fs::write(
             root.path().join("Checks.cs"),
-            "class Checks\n{\n    void Run(Renderer r)\n    {\n        var n = Field<int>(r, \"_rippleVertices\");\n    }\n}\n",
+            "class Checks\n{\n    void Run(Renderer r)\n    {\n        var n = Field<int>(r, \"_rippleVertices\");\n        n = Field<int>(r, \"_streaks\");\n    }\n}\n",
         )
         .unwrap();
         crate::project_search::sync(root.path(), &AtomicBool::new(false)).unwrap();
         // Codex asks to change Renderer.cs, applies the change once allowed, and must then be
-        // told in the same turn that a string still names the field it removed.
+        // told in the same turn that a string still names the field it removed. Then a command
+        // removes another field before it fails.
         let wire = fixture(
             r#"
             $null = [Console]::ReadLine()
@@ -1628,6 +1662,14 @@ mod tests {
             if ($steer.method -ne 'turn/steer' -or $steer.params.expectedTurnId -ne 't1') { exit 3 }
             $notice = $steer.params.input[0].text
             if (-not $notice.StartsWith('<siecode_edit_check>') -or -not $notice.Contains('Checks.cs:5 in a string')) { exit 4 }
+            [Console]::WriteLine('{"id":' + $steer.id + ',"result":{"turnId":"t1"}}')
+            [Console]::WriteLine('{"method":"item/started","params":{"item":{"type":"commandExecution","id":"c2","command":"python tools/clean.py"}}}')
+            $text = [IO.File]::ReadAllText($path)
+            [IO.File]::WriteAllText($path, $text.Replace("    private int _streaks;`n", ""))
+            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"c2","command":"python tools/clean.py","status":"failed","exitCode":1,"durationMs":300}}}')
+            $steer = [Console]::ReadLine() | ConvertFrom-Json
+            $notice = $steer.params.input[0].text
+            if (-not $notice.Contains('what this command changed') -or -not $notice.Contains('Checks.cs:6 in a string')) { exit 5 }
             [Console]::WriteLine('{"id":' + $steer.id + ',"result":{"turnId":"t1"}}')
             [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"noted"}}}')
             [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}')

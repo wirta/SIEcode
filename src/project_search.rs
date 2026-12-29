@@ -2,18 +2,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The project's source on disk as a searchable index that is brought up to date on every use.
-use crate::{code_map, code_parser, data_outline, file_review, memory};
+use crate::labels::{Label, Labels};
+use crate::{code_map, code_parser, data_outline, edit_check, file_review, memory};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const MAX_FILES: usize = 12_000;
-const MAX_ENTRIES: usize = 50_000;
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// How much of a project is looked through, and how much of its text the index holds.
+struct Limits {
+    /// Files and folders looked through.
+    entries: usize,
+    /// Bytes of the project's own code. Only a guard against generated code: nothing else
+    /// takes room from the code.
+    code: u64,
+    /// Bytes of the project's other text, such as data and documents.
+    data: u64,
+    /// Bytes of text in scratch folders, taken from what the project's data leaves free.
+    scratch: u64,
+    /// Files of text besides the project's code.
+    files: usize,
+}
+const LIMITS: Limits = Limits {
+    entries: 50_000,
+    code: 256 * MB,
+    data: 64 * MB,
+    scratch: 8 * MB,
+    files: 12_000,
+};
+const MB: u64 = 1024 * 1024;
 /// Text that is not code, such as data and exports, is indexed whole up to this size. Of a larger
 /// file only an outline is kept, so that its values do not crowd out the rest.
 const MAX_TEXT_SIZE: u64 = 512 * 1024;
@@ -21,14 +41,183 @@ const MAX_TEXT_SIZE: u64 = 512 * 1024;
 const MAX_OUTLINED: u64 = 16 * 1024 * 1024;
 const BATCH: usize = 64;
 /// Raise the last digits when the tables change.
-const VERSION: i64 = code_parser::VERSION * 100 + 3;
+const VERSION: i64 = code_parser::VERSION * 100 + 4;
+/// How long the text that an update replaced waits for the edit check: ten minutes.
+const KEPT_REPLACED: i64 = 600_000_000_000;
 
-/// Visit the project's files by relative path until `visit` returns false, whatever their kind.
-/// What the project's `.gitignore` files leave out of Git is left out here too: builds, exports
-/// and backups. So are secrets and the folders of tools (`file_review::allowed_component`).
-/// False when the project has more entries than are looked through.
+/// Folders for temporary work, by their names without a dot or underscore before and a number
+/// after.
+const TEMPORARY: &[&str] = &[
+    "tmp",
+    "temp",
+    "scratch",
+    "sandbox",
+    "playground",
+    "backup",
+    "backups",
+    "trash",
+];
+
+/// Which top-level folders hold the project's own files. A folder where Git tracks nothing comes
+/// after the others, but may be new code that was not added yet. Only where its name also says
+/// that the work is temporary, or hides it, does it hold scratch, such as an agent's
+/// experiments. Scratch gets a small part of the index and is only searched as text: a copy of
+/// a file in it would otherwise pass for the project's own definition.
+///
+/// The user's labels come before all of this: a labelled file is never scratch, and an ignored
+/// one is not looked at.
+pub struct Scope {
+    pub labels: Labels,
+    /// In lowercase, as Git on Windows ignores case. None when Git does not tell, and then every
+    /// folder is the project's own.
+    tracked: Option<HashSet<String>>,
+    /// Files that Git tracks although a `.gitignore` names them, and the folders above them with
+    /// `/`, in lowercase. A usual rule for a build's `Debug` folder also fits one with source.
+    kept: HashSet<String>,
+}
+
+impl Scope {
+    /// Git is asked only after its index has changed. The answer is kept in the project's
+    /// database.
+    pub fn read(project: &Path, db: Option<&Connection>) -> Self {
+        let mut kept = HashSet::new();
+        let tracked = tracked(project, db).map(|(folders, files)| {
+            for file in files.split('\0').filter(|file| !file.is_empty()) {
+                kept.extend(
+                    file.match_indices('/')
+                        .map(|(end, _)| file[..=end].to_owned()),
+                );
+                kept.insert(file.to_owned());
+            }
+            let names = folders.split('/').filter(|name| !name.is_empty());
+            names.map(str::to_owned).collect::<HashSet<_>>()
+        });
+        Self {
+            labels: db.map(Labels::read).unwrap_or_default(),
+            tracked: tracked.filter(|folders| !folders.is_empty()),
+            kept,
+        }
+    }
+
+    /// Whether Git tracks nothing in the top-level folder of a file, by its relative path, or of
+    /// a folder, by its path and `/`.
+    fn untracked(&self, relative: &str) -> bool {
+        let Some((top, _)) = relative.split_once('/') else {
+            return false;
+        };
+        let tracked = self.tracked.as_ref();
+        tracked.is_some_and(|folders| !folders.contains(&top.to_lowercase()))
+    }
+
+    fn keeps(&self, relative: &str, folder: bool) -> bool {
+        !self.kept.is_empty() && {
+            let end = if folder { "/" } else { "" };
+            self.kept
+                .contains(&format!("{}{end}", relative.to_lowercase()))
+        }
+    }
+
+    pub fn scratch(&self, relative: &str) -> bool {
+        let top = relative.split('/').next().unwrap_or_default();
+        let name = top
+            .trim_start_matches('_')
+            .trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '-' | '_'))
+            .to_lowercase();
+        (top.starts_with('.') || TEMPORARY.contains(&name.as_str()))
+            && self.untracked(relative)
+            && self.labels.of(relative).is_none()
+    }
+}
+
+/// The top-level names that Git tracks, separated by `/`, and the tracked files that a
+/// `.gitignore` names, separated by a zero. All in lowercase.
+fn tracked(project: &Path, db: Option<&Connection>) -> Option<(String, String)> {
+    let index = fs::metadata(git_index(project)?).ok()?;
+    let stamp = format!("{} {}", index.len(), modified(&index));
+    let known = db.and_then(|db| {
+        db.query_row(
+            "SELECT folders, kept FROM git_scope WHERE stamp = ?1",
+            [&stamp],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()
+    });
+    if known.is_some() {
+        return known;
+    }
+    let listed = ask_git(project, &["ls-files", "-z"])?;
+    // A submodule is listed only as its folder, so names without a folder count too.
+    let folders: BTreeSet<&str> = listed
+        .split('\0')
+        .filter_map(|path| path.split('/').next())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let folders = folders.into_iter().collect::<Vec<_>>().join("/");
+    let kept = ask_git(project, &["ls-files", "-ci", "--exclude-standard", "-z"])?;
+    if let Some(db) = db {
+        // Without this the next question asks Git again.
+        let _ = db
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS git_scope(id INTEGER PRIMARY KEY,
+                    stamp TEXT NOT NULL, folders TEXT NOT NULL, kept TEXT NOT NULL)",
+            )
+            .and_then(|()| {
+                db.execute(
+                    "INSERT OR REPLACE INTO git_scope VALUES (1, ?1, ?2, ?3)",
+                    [&stamp, &folders, &kept],
+                )
+            });
+    }
+    Some((folders, kept))
+}
+
+/// Git's own index of the repository that the project is, or is a folder of. In a worktree
+/// `.git` is a file that names the folder.
+fn git_index(project: &Path) -> Option<PathBuf> {
+    let git = project
+        .ancestors()
+        .map(|folder| folder.join(".git"))
+        .find(|git| git.exists())?;
+    if git.is_dir() {
+        return Some(git.join("index"));
+    }
+    let text = fs::read_to_string(&git).ok()?;
+    let folder = text.trim().strip_prefix("gitdir:")?.trim();
+    Some(git.parent()?.join(folder).join("index"))
+}
+
+/// What Git answers about paths, in lowercase.
+fn ask_git(project: &Path, question: &[&str]) -> Option<String> {
+    let mut command = crate::review::git(project).ok()?;
+    command.args(question).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let output = command.output().ok()?;
+    let answer = String::from_utf8_lossy(&output.stdout).to_lowercase();
+    output.status.success().then_some(answer)
+}
+
+/// Visit the project's files by relative path until `visit` returns false, whatever their kind,
+/// untracked folders after the others and scratch last. What the project's `.gitignore` files leave out of Git is left out here
+/// too: builds, exports and backups. So are secrets and the folders of tools
+/// (`file_review::allowed_component`). False when the project has more entries than are looked
+/// through.
 pub fn walk(
     project: &Path,
+    cancel: &AtomicBool,
+    visit: &mut dyn FnMut(String, &fs::DirEntry) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let scope = Scope::read(project, memory::database(project).ok().as_ref());
+    walk_within(project, &scope, LIMITS.entries, cancel, visit)
+}
+
+fn walk_within(
+    project: &Path,
+    scope: &Scope,
+    limit: usize,
     cancel: &AtomicBool,
     visit: &mut dyn FnMut(String, &fs::DirEntry) -> Result<bool, String>,
 ) -> Result<bool, String> {
@@ -36,9 +225,10 @@ pub fn walk(
     if let Ok(text) = fs::read_to_string(project.join(".git/info/exclude")) {
         top.extend(ignore_rules(&text, ""));
     }
-    let mut dirs = vec![(project.to_owned(), String::new(), Rc::new(top))];
+    let mut dirs = vec![(project.to_owned(), String::new(), Rc::new(top), false)];
+    let mut later = Vec::new();
     let mut entries = 0;
-    while let Some((dir, folder, inherited)) = dirs.pop() {
+    while let Some((dir, folder, inherited, hidden)) = dirs.pop().or_else(|| later.pop()) {
         let listing: Vec<fs::DirEntry> = match fs::read_dir(&dir) {
             Ok(listing) => listing.flatten().collect(),
             Err(err) if dir == project => return Err(error(err)),
@@ -61,7 +251,7 @@ pub fn walk(
             if cancel.load(Ordering::Acquire) {
                 return Err("Project scan cancelled".into());
             }
-            if entries >= MAX_ENTRIES {
+            if entries >= limit {
                 return Ok(false);
             }
             entries += 1;
@@ -75,12 +265,30 @@ pub fn walk(
                 continue;
             }
             let relative = format!("{folder}{name}");
-            if ignored(&rules, &relative, kind.is_dir()) {
+            // In an ignored folder only what Git tracks all the same is the project's.
+            let hidden = hidden || ignored(&rules, &relative, kind.is_dir());
+            if hidden && !scope.keeps(&relative, kind.is_dir()) {
+                continue;
+            }
+            let left_out = if kind.is_dir() {
+                scope.labels.ignores_folder(&relative)
+            } else {
+                scope.labels.of(&relative) == Some(Label::Ignore)
+            };
+            if left_out {
                 continue;
             }
             if kind.is_dir() {
                 if memory::ensure_contained(project, &path).is_ok() {
-                    dirs.push((path, format!("{relative}/"), Rc::clone(&rules)));
+                    let folder = format!("{relative}/");
+                    let next = (path, folder, Rc::clone(&rules), hidden);
+                    if scope.scratch(&next.1) {
+                        later.insert(0, next);
+                    } else if scope.untracked(&next.1) {
+                        later.push(next);
+                    } else {
+                        dirs.push(next);
+                    }
                 }
                 continue;
             }
@@ -169,6 +377,25 @@ fn ignored(rules: &[IgnoreRule], relative: &str, folder: bool) -> bool {
     ignored
 }
 
+/// One pattern as a line of a `.gitignore` file, for labels.
+pub struct Pattern(IgnoreRule);
+
+impl Pattern {
+    /// None for an empty line, a comment and a pattern that takes a path back.
+    pub fn new(text: &str) -> Option<Self> {
+        let rule = ignore_rules(text, "").into_iter().next()?;
+        (!rule.keep).then_some(Self(rule))
+    }
+
+    /// Whether it matches a file or a folder, or a folder above it.
+    pub fn covers(&self, path: &str, folder: bool) -> bool {
+        let rule = std::slice::from_ref(&self.0);
+        path.match_indices('/')
+            .any(|(end, _)| ignored(rule, &path[..end], true))
+            || ignored(rule, path, folder)
+    }
+}
+
 /// Git's wildcards: `*` and `?` within one name, `**` across folders, and `[a-z]` classes.
 fn glob(pattern: &[u8], text: &[u8]) -> bool {
     match pattern {
@@ -228,6 +455,8 @@ pub enum Held {
     Name = 2,
     /// Text left out for its size, or because the project has too much of it: its name.
     Unread = 3,
+    /// The text of a file in a folder for temporary work, whose definitions the map leaves out.
+    Scratch = 4,
 }
 
 impl From<i64> for Held {
@@ -236,6 +465,7 @@ impl From<i64> for Held {
             1 => Self::Outline,
             2 => Self::Name,
             3 => Self::Unread,
+            4 => Self::Scratch,
             _ => Self::Whole,
         }
     }
@@ -304,19 +534,188 @@ fn unchanged(known: Option<Known>, info: &fs::Metadata) -> Option<Held> {
         .map(|known| known.held)
 }
 
-/// Visit every file with how much of it the index is to hold, without bringing it up to date.
+/// Visit each of the project's own files with how much of it the index is to hold, without
+/// bringing it up to date.
 pub fn each(project: &Path, visit: &mut dyn FnMut(String, Held)) -> Result<(), String> {
+    let db = open(project).ok();
+    let scope = Scope::read(project, db.as_ref());
     // What the index knows spares opening the files; without it they are all opened.
-    let mut known = open(project).and_then(|db| known(&db)).unwrap_or_default();
-    walk(project, &AtomicBool::new(false), &mut |path, entry| {
-        if let Ok(info) = entry.metadata() {
-            let unchanged = unchanged(known.remove(&path), &info);
-            let held = held(project, &path, info.len(), unchanged);
-            visit(path, held);
-        }
-        Ok(true)
-    })?;
+    let mut known = db.and_then(|db| known(&db).ok()).unwrap_or_default();
+    let cancel = AtomicBool::new(false);
+    walk_within(
+        project,
+        &scope,
+        LIMITS.entries,
+        &cancel,
+        &mut |path, entry| {
+            if !scope.scratch(&path)
+                && let Ok(info) = entry.metadata()
+            {
+                let unchanged = unchanged(known.remove(&path), &info);
+                let held = held(project, &path, info.len(), unchanged);
+                visit(path, held);
+            }
+            Ok(true)
+        },
+    )?;
     Ok(())
+}
+
+/// How much of one part of the project's text the index holds.
+#[derive(Default)]
+pub struct Part {
+    pub files: usize,
+    pub bytes: u64,
+    pub limit: u64,
+    /// Text files known only by name, for their size or because the part is full.
+    pub left_out: Vec<String>,
+}
+
+/// What fills the index: the project's own code, its other text, and the text of scratch folders.
+#[derive(Default)]
+pub struct Usage {
+    pub code: Part,
+    pub data: Part,
+    pub scratch: Part,
+}
+
+/// The parts of [`Usage`], in the order in which they are given room.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Share {
+    Code,
+    Data,
+    Scratch,
+}
+
+impl Usage {
+    fn new(limits: &Limits) -> Self {
+        let part = |limit| Part {
+            limit,
+            ..Part::default()
+        };
+        Self {
+            code: part(limits.code),
+            data: part(limits.data),
+            scratch: part(limits.scratch),
+        }
+    }
+
+    /// Whether a file that takes this many bytes still fits.
+    fn fits(&self, share: Share, bytes: u64, limits: &Limits) -> bool {
+        if share == Share::Code {
+            return self.code.bytes + bytes <= limits.code;
+        }
+        self.data.files + self.scratch.files < limits.files
+            && self.data.bytes + self.scratch.bytes + bytes <= limits.data
+            && (share == Share::Data || self.scratch.bytes + bytes <= limits.scratch)
+    }
+
+    fn count(&mut self, share: Share, path: &str, size: u64, held: Held) {
+        let part = match share {
+            Share::Code => &mut self.code,
+            Share::Data => &mut self.data,
+            Share::Scratch => &mut self.scratch,
+        };
+        match held {
+            Held::Whole | Held::Outline | Held::Scratch => {
+                part.files += 1;
+                part.bytes += room(size, held);
+            }
+            Held::Unread => part.left_out.push(path.to_owned()),
+            Held::Name => {}
+        }
+    }
+}
+
+fn share(scope: &Scope, path: &str) -> Share {
+    if scope.scratch(path) {
+        Share::Scratch
+    } else if code_parser::supports(path) {
+        Share::Code
+    } else {
+        Share::Data
+    }
+}
+
+/// How many bytes of the index a file is counted as.
+fn room(size: u64, held: Held) -> u64 {
+    match held {
+        Held::Whole | Held::Scratch => size,
+        Held::Outline => data_outline::MAX_OUTLINE as u64,
+        Held::Name | Held::Unread => 0,
+    }
+}
+
+/// How much of the project the index holds, as it was last brought up to date.
+pub fn usage(project: &Path) -> Result<Usage, String> {
+    let db = open(project)?;
+    let scope = Scope::read(project, Some(&db));
+    let mut usage = Usage::new(&LIMITS);
+    let mut files: Vec<_> = known(&db)?.into_iter().collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, known) in files {
+        usage.count(share(&scope, &path), &path, known.size, known.held);
+    }
+    Ok(usage)
+}
+
+/// A file as it is on disk now, and how much of it the index has and is to have.
+struct Found {
+    path: String,
+    size: u64,
+    modified: i64,
+    before: Option<Held>,
+    held: Held,
+}
+
+fn look(
+    project: &Path,
+    scope: &Scope,
+    path: String,
+    info: &fs::Metadata,
+    known: &mut HashMap<String, Known>,
+) -> Found {
+    let before = unchanged(known.remove(&path), info);
+    let held = match held(project, &path, info.len(), before) {
+        Held::Whole if scope.scratch(&path) => Held::Scratch,
+        held => held,
+    };
+    Found {
+        path,
+        size: info.len(),
+        modified: modified(info),
+        before,
+        held,
+    }
+}
+
+/// Give the files room in the index: the project's code first, then its other text and scratch
+/// last. Within a part what stands beside tracked files comes first, and then the smallest, so
+/// that a few large files are left out rather than many small ones.
+fn allot(found: &mut [Found], scope: &Scope, limits: &Limits) -> Usage {
+    let mut usage = Usage::new(limits);
+    found.sort_by_cached_key(|file| {
+        let path = &file.path;
+        let room = room(file.size, file.held);
+        (
+            share(scope, path),
+            scope.untracked(path),
+            room,
+            path.clone(),
+        )
+    });
+    for file in found {
+        let share = share(scope, &file.path);
+        let read = !matches!(file.held, Held::Name | Held::Unread);
+        if read && !usage.fits(share, room(file.size, file.held), limits) {
+            file.held = Held::Unread;
+        }
+        usage.count(share, &file.path, file.size, file.held);
+    }
+    for part in [&mut usage.code, &mut usage.data, &mut usage.scratch] {
+        part.left_out.sort();
+    }
+    usage
 }
 
 /// What is in the index and how it got there.
@@ -326,8 +725,11 @@ pub struct Index {
     /// Files read for this call, because they were new or had changed.
     pub updated: usize,
     pub removed: usize,
-    /// Text files not held whole: large ones, and those past what a project may have.
+    /// Text files not held whole: large ones, and those past what a project may have. The
+    /// project's own come before scratch.
     pub skipped: Vec<String>,
+    pub usage: Usage,
+    pub scope: Scope,
     /// False when the project has more entries than were looked through.
     pub whole: bool,
 }
@@ -335,46 +737,51 @@ pub struct Index {
 /// Bring the index up to date with the files on disk. Only changed files are read, whoever
 /// changed them. Every query starts here, so nothing else needs to announce its edits.
 pub fn sync(project: &Path, cancel: &AtomicBool) -> Result<Index, String> {
+    sync_within(project, &LIMITS, cancel)
+}
+
+fn sync_within(project: &Path, limits: &Limits, cancel: &AtomicBool) -> Result<Index, String> {
     let mut db = open(project)?;
+    let scope = Scope::read(project, Some(&db));
     let mut known = known(&db)?;
-    let mut changed = Vec::new();
-    let mut files = 0;
-    let mut texts = 0;
-    let mut bytes = 0;
-    let mut skipped = Vec::new();
-    let whole = walk(project, cancel, &mut |relative, entry| {
-        let Ok(info) = entry.metadata() else {
-            return Ok(true);
-        };
-        let size = info.len();
-        let before = unchanged(known.remove(&relative), &info);
-        let mut now = held(project, &relative, size, before);
-        let read = match now {
-            Held::Whole => size,
-            Held::Outline => data_outline::MAX_OUTLINE as u64,
-            Held::Name | Held::Unread => 0,
-        };
-        if matches!(now, Held::Whole | Held::Outline) {
-            if texts >= MAX_FILES || bytes + read > MAX_BYTES {
-                now = Held::Unread;
-            } else {
-                texts += 1;
-                bytes += read;
-            }
-        }
-        if matches!(now, Held::Outline | Held::Unread) {
-            skipped.push(relative.clone());
-        }
-        files += 1;
-        if before != Some(now) {
-            changed.push((relative, size, modified(&info), now));
+    let mut found = Vec::new();
+    let entries = limits.entries;
+    let whole = walk_within(project, &scope, entries, cancel, &mut |relative, entry| {
+        if let Ok(info) = entry.metadata() {
+            found.push(look(project, &scope, relative, &info, &mut known));
         }
         Ok(true)
     })?;
+    if !whole {
+        // The scan stopped before it had seen everything, so a file it did not see may still be
+        // there. Only one that is gone from disk leaves the index.
+        for path in known.keys().cloned().collect::<Vec<_>>() {
+            if let Ok(info) = fs::symlink_metadata(project.join(&path))
+                && info.is_file()
+            {
+                found.push(look(project, &scope, path, &info, &mut known));
+            }
+        }
+    }
+    let usage = allot(&mut found, &scope, limits);
+    let files = found.len();
+    let mut skipped: Vec<String> = found
+        .iter()
+        .filter(|file| matches!(file.held, Held::Outline | Held::Unread))
+        .map(|file| file.path.clone())
+        .collect();
+    skipped.sort_by_cached_key(|path| (scope.scratch(path), path.clone()));
+    let changed: Vec<Found> = found
+        .into_iter()
+        .filter(|file| file.before != Some(file.held))
+        .collect();
     let removed = known.len();
     if removed > 0 {
         let tx = write(&mut db)?;
-        for Known { id, .. } in known.values() {
+        for (path, Known { id, held, .. }) in &known {
+            if *held == Held::Whole && edit_check::defines(path) {
+                keep_replaced(&tx, path, now(), None)?;
+            }
             forget(&tx, *id)?;
             tx.execute("DELETE FROM source_files WHERE id = ?1", [id])
                 .map_err(error)?;
@@ -384,35 +791,45 @@ pub fn sync(project: &Path, cancel: &AtomicBool) -> Result<Index, String> {
     // Short transactions let the conversation be saved while a large project is indexed.
     for batch in changed.chunks(BATCH) {
         let tx = write(&mut db)?;
-        for (path, size, modified, held) in batch {
+        for file in batch {
+            let (path, held) = (&file.path, file.held);
             if cancel.load(Ordering::Acquire) {
                 return Err("Project scan cancelled".into());
+            }
+            let body = match held {
+                Held::Whole | Held::Scratch => file_review::read_lossy(project, path).ok(),
+                Held::Outline => file_review::read_up_to(project, path, MAX_OUTLINED)
+                    .ok()
+                    .map(|text| data_outline::outline(path, &text)),
+                Held::Name | Held::Unread => None,
+            };
+            if held == Held::Whole
+                && let Some(body) = &body
+                && edit_check::defines(path)
+            {
+                keep_replaced(&tx, path, file.modified, Some(body))?;
             }
             let id = tx
                 .query_row(
                     "INSERT INTO source_files(path, size, modified, held) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(path) DO UPDATE SET size = ?2, modified = ?3, held = ?4
                      RETURNING id",
-                    params![path, size, modified, *held as i64],
+                    params![path, file.size, file.modified, held as i64],
                     |row| row.get(0),
                 )
                 .map_err(error)?;
             forget(&tx, id)?;
             // A file that cannot be read is remembered, but has no content. One in an older
             // encoding is read with its unknown characters replaced.
-            let body = match held {
-                Held::Whole => file_review::read_lossy(project, path),
-                Held::Outline => file_review::read_up_to(project, path, MAX_OUTLINED)
-                    .map(|text| data_outline::outline(path, &text)),
-                Held::Name | Held::Unread => continue,
-            };
-            let Ok(body) = body else {
+            let Some(body) = body else {
                 continue;
             };
             tx.prepare_cached("INSERT INTO source_text(rowid, body) VALUES (?1, ?2)")
                 .and_then(|mut statement| statement.execute(params![id, body]))
                 .map_err(error)?;
-            code_map::store(&tx, id, path, &body)?;
+            if held != Held::Scratch {
+                code_map::store(&tx, id, path, &body, scope.labels.tests(path))?;
+            }
         }
         tx.commit().map_err(error)?;
     }
@@ -422,8 +839,102 @@ pub fn sync(project: &Path, cancel: &AtomicBool) -> Result<Index, String> {
         updated: changed.len(),
         removed,
         skipped,
+        usage,
+        scope,
         whole,
     })
+}
+
+/// Keep the text that the index has of a file before an update replaces it, unless the text
+/// stays the same. A question about the project may update the index between a command and the
+/// edit check that follows it.
+fn keep_replaced(
+    tx: &Connection,
+    path: &str,
+    modified: i64,
+    body: Option<&str>,
+) -> Result<(), String> {
+    tx.prepare_cached(
+        "INSERT INTO source_replaced(path, modified, body)
+         SELECT f.path, ?2, t.body FROM source_files f JOIN source_text t ON t.rowid = f.id
+         WHERE f.path = ?1 AND f.held = 0 AND t.body IS NOT ?3",
+    )
+    .and_then(|mut statement| statement.execute(params![path, modified, body]))
+    .map_err(error)?;
+    tx.prepare_cached("DELETE FROM source_replaced WHERE modified < ?1")
+        .and_then(|mut statement| statement.execute([now() - KEPT_REPLACED]))
+        .map(|_| ())
+        .map_err(error)
+}
+
+/// The code files that changed on disk after `since`, in nanoseconds of Unix time, with the
+/// text that the index had of each before the first of its changes. The index is up to date
+/// after this, and each change is given once.
+pub fn replaced(
+    project: &Path,
+    since: i64,
+    cancel: &AtomicBool,
+) -> Result<(Index, Vec<(String, String)>), String> {
+    let index = sync(project, cancel)?;
+    let found = index
+        .db
+        .prepare(
+            "SELECT path, body FROM source_replaced WHERE id IN
+                (SELECT min(id) FROM source_replaced WHERE modified >= ?1 GROUP BY path)
+             ORDER BY path",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<(String, String)>, _>>()
+        })
+        .map_err(error)?;
+    if !found.is_empty() {
+        let paths: Vec<&str> = found.iter().map(|(path, _)| path.as_str()).collect();
+        looked_into(&index.db, &paths)?;
+    }
+    Ok((index, found))
+}
+
+/// Forget what an update replaced in some files, whose changes were looked into already.
+pub fn looked_into(db: &Connection, paths: &[&str]) -> Result<(), String> {
+    for path in paths {
+        db.execute("DELETE FROM source_replaced WHERE path = ?1", [path])
+            .map_err(error)?;
+    }
+    Ok(())
+}
+
+/// Nanoseconds of Unix time, as `source_files.modified` has them.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos() as i64)
+}
+
+/// The project's files as they are on disk now, by path, and its scratch folders as patterns.
+pub fn paths(project: &Path) -> Result<(Vec<String>, BTreeSet<String>), String> {
+    let index = sync(project, &AtomicBool::new(false))?;
+    let mut paths: Vec<String> = known(&index.db)?.into_keys().collect();
+    paths.sort();
+    let scratch = paths
+        .iter()
+        .filter(|path| index.scope.scratch(path))
+        .filter_map(|path| Some(format!("/{}/", path.split_once('/')?.0)))
+        .collect();
+    Ok((paths, scratch))
+}
+
+/// Have some files read again before the next question, even if they look unchanged.
+pub fn read_again(project: &Path, chosen: impl Fn(&str) -> bool) -> Result<(), String> {
+    let mut db = open(project)?;
+    let known = known(&db)?;
+    let tx = write(&mut db)?;
+    for (_, Known { id, .. }) in known.iter().filter(|(path, _)| chosen(path)) {
+        tx.execute("UPDATE source_files SET modified = -1 WHERE id = ?1", [id])
+            .map_err(error)?;
+    }
+    tx.commit().map_err(error)
 }
 
 /// Read every file again, even if it looks unchanged.
@@ -457,14 +968,16 @@ pub struct Match {
     /// The file's text, or the outline of a large one.
     pub body: String,
     pub outline: bool,
+    /// Whether the file is in a folder for temporary work.
+    pub scratch: bool,
 }
 
 /// The indexed files that best match any of the words. Outlines come after the files held whole:
-/// they are lists of names, which match many words.
+/// they are lists of names, which match many words. Scratch comes last.
 pub fn best_files(db: &Connection, query: &str, limit: usize) -> Result<Vec<Match>, String> {
     let terms = match_any(query)?;
     db.prepare_cached(
-        "SELECT f.id, f.path, source_text.body, f.held = 1
+        "SELECT f.id, f.path, source_text.body, f.held = 1, f.held = 4
          FROM source_text JOIN source_files f ON f.id = source_text.rowid
          WHERE source_text MATCH ?1 ORDER BY f.held, bm25(source_text) LIMIT ?2",
     )
@@ -476,6 +989,7 @@ pub fn best_files(db: &Connection, query: &str, limit: usize) -> Result<Vec<Matc
                     path: row.get(1)?,
                     body: row.get(2)?,
                     outline: row.get(3)?,
+                    scratch: row.get(4)?,
                 })
             })?
             .collect()
@@ -553,7 +1067,14 @@ fn open(project: &Path) -> Result<Connection, String> {
          DROP TABLE IF EXISTS source_version;
          DROP TABLE IF EXISTS source_text;
          DROP TABLE IF EXISTS source_files;
+         DROP TABLE IF EXISTS source_replaced;
          CREATE VIRTUAL TABLE source_text USING fts5(body);
+         CREATE TABLE source_replaced(
+            id INTEGER PRIMARY KEY,
+            path TEXT NOT NULL,
+            modified INTEGER NOT NULL,
+            body TEXT NOT NULL
+         );
          CREATE TABLE source_files(
             id INTEGER PRIMARY KEY,
             path TEXT NOT NULL UNIQUE,
@@ -576,7 +1097,7 @@ fn error(message: impl std::fmt::Display) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[test]
     fn search_indexes_regular_source_without_include_secrets() {
@@ -710,6 +1231,208 @@ mod tests {
         assert!(found("second_name").contains("main.rs"));
         assert!(!found("first_name").contains("main.rs"));
         assert!(!found("other_name").contains("other.rs"));
+    }
+
+    /// A project of files with their text, by relative path.
+    pub(crate) fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        root
+    }
+
+    /// Make a folder a Git repository that tracks these paths.
+    pub(crate) fn track(root: &Path, paths: &[&str]) {
+        for args in [&["init", "-q"][..], &[&["add", "-f", "--"], paths].concat()] {
+            let status = crate::review::git(root)
+                .unwrap()
+                .args(["-c", "core.autocrlf=false"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn what_git_tracks_is_read_although_an_ignore_rule_names_it() {
+        let root = project(&[
+            (".gitignore", "[Dd]ebug/\n*.local.cs\n"),
+            ("src/Sinks/Debug/DebugSink.cs", "class DebugSink { }"),
+            ("src/Sinks/Debug/Notes.cs", "class Notes { }"),
+            ("src/Debug/Build.cs", "class Build { }"),
+            ("src/Set.local.cs", "class Set { }"),
+            ("src/Other.local.cs", "class Other { }"),
+        ]);
+        track(
+            root.path(),
+            &["src/Sinks/Debug/DebugSink.cs", "src/Set.local.cs"],
+        );
+        let index = sync(root.path(), &AtomicBool::new(false)).unwrap();
+        let mut found: Vec<String> = index
+            .db
+            .prepare("SELECT path FROM source_files WHERE path LIKE 'src/%' ORDER BY path")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        found.dedup();
+        assert_eq!(found, ["src/Set.local.cs", "src/Sinks/Debug/DebugSink.cs"]);
+    }
+
+    #[test]
+    fn scratch_never_takes_room_from_the_project_whatever_its_folder_is_called() {
+        let cancel = AtomicBool::new(false);
+        let limits = Limits {
+            data: 400,
+            scratch: 150,
+            ..LIMITS
+        };
+        let filler = "x".repeat(97);
+        for name in [".tmp", "Scratch", "_temp2"] {
+            let root = project(&[
+                ("app/Till.cs", "class Till { void Open() {} }"),
+                ("lists/names.json", &format!("\"{filler}\"")),
+                ("lists/prices.json", &format!("\"{filler}\"")),
+            ]);
+            track(root.path(), &["app", "lists"]);
+            for at in 0..9 {
+                let path = root.path().join(name).join(format!("{at}.cs"));
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, format!("// {filler}")).unwrap();
+            }
+            let index = sync_within(root.path(), &limits, &cancel).unwrap();
+            let usage = &index.usage;
+            assert_eq!((usage.code.files, usage.data.files), (1, 2), "{name}");
+            let symbols: usize = index
+                .db
+                .query_row("SELECT count(*) FROM code_files", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(symbols, 1, "the map holds only the project's code");
+            assert_eq!((usage.data.bytes, usage.scratch.files), (198, 1), "{name}");
+            assert!(usage.code.left_out.is_empty() && usage.data.left_out.is_empty());
+            assert_eq!(usage.scratch.left_out.len(), 8, "{name}");
+            assert_eq!(index.skipped.len(), 8, "{name}");
+            // The scan reaches scratch last, so it cannot use up the limit either.
+            let limits = Limits {
+                entries: 9,
+                ..limits
+            };
+            // An open database cannot be deleted on Windows.
+            drop(index);
+            fs::remove_file(root.path().join(".siecode/local.sqlite")).unwrap();
+            let index = sync_within(root.path(), &limits, &cancel).unwrap();
+            assert!(!index.whole);
+            assert_eq!((index.usage.code.files, index.usage.data.files), (1, 2));
+        }
+    }
+
+    #[test]
+    fn data_never_pushes_code_out_and_large_data_goes_first() {
+        let root = project(&[
+            ("a.json", &format!("\"{}\"", "x".repeat(300))),
+            ("b.json", "\"small\""),
+            ("main.rs", &format!("fn main() {{}} // {}", "x".repeat(300))),
+        ]);
+        let limits = Limits {
+            data: 100,
+            ..LIMITS
+        };
+        let index = sync_within(root.path(), &limits, &AtomicBool::new(false)).unwrap();
+        assert_eq!(index.usage.code.files, 1);
+        assert_eq!(index.usage.data.files, 1);
+        assert_eq!(index.usage.data.left_out, ["a.json"]);
+        // The settings read the same from the index alone, by the limits of a real project.
+        let usage = usage(root.path()).unwrap();
+        assert_eq!((usage.code.files, usage.data.files), (1, 1));
+        assert_eq!(usage.data.left_out, ["a.json"]);
+    }
+
+    #[test]
+    fn new_code_is_the_projects_own_before_git_tracks_it() {
+        let root = project(&[
+            ("Tools/kept.py", "kept = 1"),
+            ("Tools/new/added.py", "added = 1"),
+            ("fresh.py", "fresh = 1"),
+            ("server/main.py", "def unique_serve(): pass"),
+            ("tmp/server.py", "def unique_serve(): pass"),
+            ("templates/page.py", "page = 1"),
+        ]);
+        let db = memory::database(root.path()).unwrap();
+        // Before Git tracks anything, all of it is the project's own.
+        assert!(!Scope::read(root.path(), Some(&db)).untracked("tmp/server.py"));
+        track(root.path(), &["Tools/kept.py"]);
+        let scope = Scope::read(root.path(), Some(&db));
+        for path in ["tools/new/added.py", "fresh.py"] {
+            assert!(!scope.untracked(path) && !scope.scratch(path), "{path}");
+        }
+        for path in ["server/main.py", "templates/page.py"] {
+            assert!(scope.untracked(path) && !scope.scratch(path), "{path}");
+        }
+        assert!(scope.scratch("tmp/server.py"));
+        // The new folder is mapped in full. The copy in the scratch folder is found as text,
+        // after the project's own.
+        let index = sync(root.path(), &AtomicBool::new(false)).unwrap();
+        let found = best_files(&index.db, "unique_serve", 5).unwrap();
+        let found: Vec<_> = found.iter().map(|m| (m.path.as_str(), m.scratch)).collect();
+        assert_eq!(found, [("server/main.py", false), ("tmp/server.py", true)]);
+        // A project may be a folder of a repository.
+        let inner = Scope::read(&root.path().join("Tools"), None);
+        assert!(inner.untracked("new/added.py"));
+        // Git's answer is kept until its index changes. Then the folder's definitions are read.
+        db.execute("UPDATE git_scope SET folders = 'tmp'", [])
+            .unwrap();
+        assert!(!Scope::read(root.path(), Some(&db)).scratch("tmp/server.py"));
+        track(root.path(), &["tmp"]);
+        let index = sync(root.path(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(index.updated, 1);
+        let mut found = best_files(&index.db, "unique_serve", 5).unwrap();
+        found.retain(|found| found.scratch);
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn files_past_the_scan_limit_stay_until_they_are_gone_from_disk() {
+        let root = project(&[
+            ("a/one.rs", "fn first_name() {}"),
+            ("a/two.rs", "fn second_name() {}"),
+        ]);
+        let cancel = AtomicBool::new(false);
+        assert!(sync(root.path(), &cancel).unwrap().whole);
+        // Folders are visited in either order, so new files on both sides use up the limit.
+        for folder in ["0", "z"] {
+            for at in 0..10 {
+                let path = root.path().join(folder).join(format!("{at}.txt"));
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, "filler").unwrap();
+            }
+        }
+        let limits = Limits {
+            entries: 8,
+            ..LIMITS
+        };
+        let index = sync_within(root.path(), &limits, &cancel).unwrap();
+        assert!(!index.whole);
+        for word in ["first_name", "second_name"] {
+            assert_eq!(best_files(&index.db, word, 5).unwrap().len(), 1, "{word}");
+        }
+        // What is out of reach is still read again when it changes, and leaves when deleted.
+        fs::write(root.path().join("a/one.rs"), "fn renamed_first() {}").unwrap();
+        fs::remove_file(root.path().join("a/two.rs")).unwrap();
+        let index = sync_within(root.path(), &limits, &cancel).unwrap();
+        let found = |word: &str| best_files(&index.db, word, 5).unwrap().len();
+        assert_eq!(
+            [
+                found("renamed_first"),
+                found("first_name"),
+                found("second_name")
+            ],
+            [1, 0, 0]
+        );
     }
 
     #[test]

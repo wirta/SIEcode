@@ -194,6 +194,30 @@ fn failed(call: &Call) -> bool {
     })
 }
 
+/// How a command failed, by what it printed. One that `failed` always gives something. The end
+/// of another may hide that a program before it did, so only what a compiler, a test run or a
+/// traceback says of a failure counts there.
+pub(crate) fn diagnosed(output: &str, failed: bool) -> Option<String> {
+    static CERTAIN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^\s*(?:error(?:\[\w+\])?: .+|.*\berror (?:CS|TS|MSB)\d+: .+|",
+            r"test result: FAILED.*|Build FAILED.*|FAILED \(.*|npm ERR! .+|",
+            r"Traceback \(most recent call last\).*)$"
+        ))
+        .expect("certain failure pattern")
+    });
+    if failed {
+        // Claude Code puts the exit code before what the command printed.
+        let printed = output
+            .strip_prefix("Exit code ")
+            .and_then(|rest| rest.split_once('\n'))
+            .map_or(output, |(_, printed)| printed);
+        return Some(failure_summary(printed));
+    }
+    let found = CERTAIN.find(output)?;
+    Some(short_text(found.as_str().trim(), 160))
+}
+
 /// Prefer the diagnostic to a command envelope or the build progress preceding it.
 fn failure_summary(result: &str) -> String {
     let json = serde_json::from_str::<serde_json::Value>(result).ok();
@@ -439,18 +463,22 @@ fn structured_read(call: &Call) -> Option<Location> {
     Some(Location::new(&path, lines))
 }
 
-/// Split literal statements, keeping quoted paths and search patterns intact.
-fn statements(command: &str) -> impl Iterator<Item = &str> {
+/// What a command that only starts PowerShell with `-Command` has it run, or the command.
+pub(crate) fn script(command: &str) -> &str {
     static WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)^.*?(?:powershell|pwsh)(?:\.exe)?['"]?\s+[^;]*?-command\s+"#).unwrap()
     });
     let command = command.trim();
-    let script = WRAPPER.find(command).map_or(command, |prefix| {
+    WRAPPER.find(command).map_or(command, |prefix| {
         let body = &command[prefix.end()..];
         unquote(body)
-    });
+    })
+}
+
+/// Split literal statements, keeping quoted paths and search patterns intact.
+fn statements(command: &str) -> impl Iterator<Item = &str> {
     let mut quote = None;
-    script
+    script(command)
         .split(move |c| {
             if let Some(q) = quote {
                 if c == q {

@@ -66,7 +66,8 @@ pub fn tokenize(text: &str, style: Style) -> (Vec<Token>, HashMap<usize, String>
         style,
         tokens: Vec::new(),
         docs: HashMap::new(),
-        at: 0,
+        // Visual Studio begins its files with a byte order mark.
+        at: text.len() - text.trim_start_matches('\u{feff}').len(),
         line: 0,
         depth: 0,
         fresh: true,

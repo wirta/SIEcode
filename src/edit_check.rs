@@ -5,19 +5,26 @@
 //! changed, that other places still name. A compiler sees the code that names it, but not a
 //! member named in a string for reflection, a shader parameter set by name, data or a
 //! document. The notice lists those first and only counts the code that a compiler checks.
-//! The agent hears it without asking: Claude Code runs `siecode hook` after each edit, Codex
-//! is told while its turn runs and the local agent finds it in the edit's result.
+//! The agent hears it without asking: Claude Code runs `siecode hook` (`hook.rs`) after each edit
+//! and command, Codex is told while its turn runs and the local agent finds it in the result.
+//!
+//! An edit tool says which file it changed and what the file held before. A command does not,
+//! so [`after_command`] compares the files that changed on disk while it ran with the text that
+//! the index had of them. That way a script, `sed` and `git apply` are checked alike.
 
-use crate::{code_map, code_parser, file_review, project_search, short_text};
+pub mod command;
+
+use crate::labels::Labels;
+use crate::{code_parser, file_review, memory, project_search, short_text};
 use regex::Regex;
 use rusqlite::Connection;
-use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::LazyLock;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 /// Names reported for one edit.
 const MAX_NAMES: usize = 4;
@@ -27,57 +34,111 @@ const MAX_CHECKED: usize = 64;
 const MAX_PLACES: usize = 5;
 /// Files searched for one name, best matches first.
 const MAX_FILES: usize = 200;
+/// Files looked into after one command. One that changes more is a rewrite of the project.
+const MAX_CHANGED: usize = 200;
+/// How long the agent waits for the check after a command. The index keeps what it has read by
+/// then, so a large project's first check goes on after the next command.
+const MAX_WAIT: Duration = Duration::from_secs(8);
+/// How much earlier than a command a file's time may be, as clocks and file systems round it.
+const SLACK: Duration = Duration::from_secs(2);
+/// What each check did, in the project, while debug learning is on.
+pub const LOG: &str = ".siecode/debug/edit-check.log";
 
-/// Claude Code's PostToolUse hook. `event` is what Claude Code sends on standard input; the
-/// answer, for standard output, adds the notice to the agent's context. `started` is the
-/// folder Claude Code started in, which it names in `CLAUDE_PROJECT_DIR`: the event names
-/// only the current folder, which a `cd` may have moved into the project's subfolder. Any
-/// failure says nothing, so the hook never stands in the way of an edit.
-pub fn hook(event: &str, started: Option<&Path>) -> Option<String> {
-    let event: Value = serde_json::from_str(event).ok()?;
-    let tool = event["tool_name"].as_str()?;
-    if event["hook_event_name"] != "PostToolUse" || !matches!(tool, "Edit" | "MultiEdit" | "Write")
-    {
-        return None;
-    }
-    let project = match started {
-        Some(started) => started,
-        None => Path::new(event["cwd"].as_str()?),
-    };
-    let file = event["tool_input"]["file_path"].as_str()?;
-    let name = file_review::project_relative(project, file).ok()?;
-    let after = file_review::read_lossy(project, &name).ok()?;
-    let original = event["tool_response"]["originalFile"].as_str();
-    // Claude Code reports the text with "\n" line ends where the file keeps "\r\n". Unless
-    // both texts end lines alike, every line would differ. Line numbers stay the same.
-    let after = if original.is_none_or(|text| !text.contains('\r')) && after.contains("\r\n") {
-        after.replace("\r\n", "\n")
-    } else {
-        after
-    };
-    // A new file has no earlier text, and nothing can have named it yet.
-    let before = match original {
-        Some(before) => before.to_owned(),
-        None => undo(&after, &event["tool_input"])?,
-    };
-    let notice = check(project, &name, &before, &after)?;
-    Some(
-        json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": notice}})
-            .to_string(),
-    )
+/// What the edit of one file left behind, as [`check`]. `by` names the tool, for the log.
+pub fn after_edit(
+    project: &Path,
+    by: &str,
+    path: &str,
+    before: &str,
+    after: &str,
+) -> Option<String> {
+    let began = Instant::now();
+    let notice = check(project, path, before, after);
+    note(project, by, began, path, notice.as_deref());
+    notice
 }
 
-/// The text before one replacement, for a client that sends only the replaced text.
-fn undo(after: &str, input: &Value) -> Option<String> {
-    let (old, new) = (input["old_string"].as_str()?, input["new_string"].as_str()?);
-    if new.is_empty() || !after.contains(new) {
+/// What a command left behind that ran for `ran` until now: as [`check`], for every file that
+/// changed on disk meanwhile. `by` names who ran it, for the log.
+pub fn after_command(project: &Path, by: &str, command: &str, ran: Duration) -> Option<String> {
+    if command::only_reads(command) || !project.join(".siecode/local.sqlite").is_file() {
         return None;
     }
-    Some(if input["replace_all"] == true {
-        after.replace(new, old)
-    } else {
-        after.replacen(new, old, 1)
-    })
+    let began = Instant::now();
+    let since = Duration::from_nanos(project_search::now().max(0) as u64)
+        .saturating_sub(ran + SLACK)
+        .as_nanos() as i64;
+    let (outcome, notice) = match changed_since(project, since) {
+        Err(error) => (error, None),
+        // Moving between versions changes files on both sides of a name.
+        Ok(_) if command::moves_versions(command) => ("moved between versions".into(), None),
+        Ok((_, files)) if files.is_empty() => ("no code changed".into(), None),
+        Ok((_, files)) if files.len() > MAX_CHANGED => {
+            (format!("{} files, too many to check", files.len()), None)
+        }
+        Ok((index, files)) => {
+            let names: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+            let names = names.join(", ");
+            let until = Some(began + MAX_WAIT);
+            (names, check_files(project, &files, Some(index), until))
+        }
+    };
+    note(project, by, began, &outcome, notice.as_deref());
+    notice
+}
+
+/// The code files that changed on disk since a time, with the index of what they hold now.
+fn changed_since(
+    project: &Path,
+    since: i64,
+) -> Result<(project_search::Index, Vec<Changed>), String> {
+    let (index, files) = in_time(|late| project_search::replaced(project, since, late))?;
+    let files = files
+        .into_iter()
+        .map(|(path, before)| {
+            // A file that is gone defines nothing.
+            let after = file_review::read_lossy(project, &path).unwrap_or_default();
+            Changed {
+                path,
+                before,
+                after,
+            }
+        })
+        .collect();
+    Ok((index, files))
+}
+
+/// Do something with the index that is told to stop when the agent has waited long enough.
+fn in_time<T>(act: impl FnOnce(&AtomicBool) -> T) -> T {
+    let late = Arc::new(AtomicBool::new(false));
+    let (done, waits) = std::sync::mpsc::channel::<()>();
+    let timer = std::thread::spawn({
+        let late = Arc::clone(&late);
+        move || {
+            if waits.recv_timeout(MAX_WAIT) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                late.store(true, Ordering::Release);
+            }
+        }
+    });
+    let result = act(&late);
+    drop(done);
+    let _ = timer.join();
+    result
+}
+
+/// With debug learning on, keep what a check looked at and whether it said something, so that a
+/// check that saw nothing can be told from one that found nothing.
+fn note(project: &Path, by: &str, began: Instant, what: &str, notice: Option<&str>) {
+    if crate::model_settings::ModelSettings::debug_learning() {
+        record(project, by, began.elapsed(), what, notice);
+    }
+}
+
+fn record(project: &Path, by: &str, took: Duration, what: &str, notice: Option<&str>) {
+    let said = notice.map_or("silent", |_| "notice");
+    let what = short_text(what, 300);
+    let line = format!("{by}  {} ms  {said}  {what}", took.as_millis());
+    let _ = memory::record_line(project, LOG, &line);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -86,8 +147,17 @@ enum Change {
     Parameters,
 }
 
+/// A file that an edit or a command changed.
+pub struct Changed {
+    pub path: String,
+    pub before: String,
+    /// Empty when the file is gone.
+    pub after: String,
+}
+
 /// What the notice after an edit says about one name.
 struct Left<'a> {
+    path: &'a str,
     name: &'a str,
     change: Change,
     /// Whether other files define the name too.
@@ -135,6 +205,11 @@ struct Place {
     /// Whether the line writes the name after its type or module, as in
     /// `project_search::walk`, which names the definition as plainly as a distinctive name.
     qualified: bool,
+    /// Whether the line writes the name as a member of something: after a dot.
+    member: bool,
+    /// Whether the line gives the name to something that reaches a member by its name, or
+    /// names the definition's type too.
+    reaches: bool,
 }
 
 impl Place {
@@ -209,31 +284,107 @@ fn calls_by_name(family: &str, callable: bool) -> bool {
     !(callable && family == "crate")
 }
 
-/// Whether a place in another file may name a definition of `family` called `name`, as far
-/// as its language tells. Code in another language that names a common word means its own,
-/// unless it writes the word after the definition's type or module.
-fn may_name(place: &Place, family: &str, name: &str, callable: bool) -> bool {
+/// Whether a place in a file, whose text is `body`, may name a definition of `family`
+/// called `name`, as far as its language tells. Code in another language that names a common
+/// word means its own, unless it writes the word after the definition's type or module. A
+/// common word in a string is more often text than a name, so the line must also name the type
+/// or give the word to something that reaches a member by its name, or the file import the module.
+fn may_name(place: &Place, family: &str, name: &str, defined: &Defined, body: &str) -> bool {
     let same = code_parser::family(&place.path) == family;
     match place.how {
-        How::String => place.qualified || !same || calls_by_name(family, callable),
+        How::String => {
+            // Code sets what a shader declares by its name as a rule.
+            let means = distinctive(name)
+                || place.reaches
+                || defined.owners.is_empty()
+                || same && imports(body, defined);
+            place.qualified || (!same || calls_by_name(family, defined.callable)) && means
+        }
+        // `image.paste(...)` calls a method of something else than the module's own function.
+        How::Code if same && defined.free && place.member && !place.qualified => {
+            imports(body, defined)
+        }
         How::Code => place.qualified || same || distinctive(name),
         _ => true,
     }
+}
+
+/// Whether another file now has what an edit removed from the same type: a file of the same
+/// change, or another part of a C# class. A file that had a type of its own by that name all
+/// along is a copy.
+fn moved(db: &Connection, name: &str, file: &Changed, all: &[Changed], defined: &Defined) -> bool {
+    let found = db
+        .prepare_cached(
+            "SELECT s.scope, f.path, EXISTS(SELECT 1 FROM code_symbols t WHERE t.file = s.file
+                AND t.signature LIKE '%partial %' AND s.scope LIKE '%' || t.name)
+             FROM code_symbols s JOIN source_files f ON f.id = s.file
+             WHERE s.name = ?1 AND f.path <> ?2 AND s.kind <> 'impl'",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([name, file.path.as_str()], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<Result<Vec<(String, String, bool)>, _>>()
+        });
+    found.is_ok_and(|found| {
+        found.iter().any(|(scope, path, partial)| {
+            defined.owners.contains(owner(scope))
+                && (*partial || all.iter().any(|other| other.path == *path))
+        })
+    })
+}
+
+/// Whether a file imports a module that holds the definition itself, not in a type. The
+/// module's name alone may be any word.
+fn imports(text: &str, defined: &Defined) -> bool {
+    defined.free
+        && text.lines().any(|line| {
+            let line = line.trim_start();
+            ["from ", "import ", "use ", "mod ", "using "]
+                .iter()
+                .any(|start| line.starts_with(start))
+                && names_owner(line, &defined.owners)
+        })
+}
+
+/// Whether code that ends right before a string takes the string as the name of something to
+/// reach, as in `invoke("walk")` or `GetMethod("Walk")`.
+fn reaches_by_name(before: &str) -> bool {
+    static REACHES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)(?:attr|bind|call|command|dispatch|field|function|handler|invoke|member|method|",
+            r"parameters?|property|rpc|symbol|type)\w*\s*(?:<[^<>]*>)?\s*[(\[][^()\[\]]*$"
+        ))
+        .expect("reach by name pattern")
+    });
+    REACHES.is_match(before)
+}
+
+/// Whether the string after this code is a name in stored data, as in
+/// `[JsonPropertyName("price")]`, which stays when the member gets another name.
+fn names_data(before: &str) -> bool {
+    static STORED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)\b(?:json|xml|yaml|bson|csv|column|table)\w*\s*\(\s*[^()]*$"#)
+            .expect("stored name pattern")
+    });
+    STORED.is_match(before)
 }
 
 /// Where other files name `name` in ways that no compiler checks: strings that may bind it
 /// by name, data, code in another language that names a distinctive name or writes the name
 /// after the definition's type or module, and comments and documents that do. An archive
 /// folder holds history and is left out. `definitions` holds the path and scope of each part
-/// of the definition, and `callable` says whether it is a function or a macro. The map links
-/// code in the definition's own language. Each place is its `path:line` and its row as the
-/// notice after an edit reads. Where other files define the name too, only strings and lines
-/// that write the name after the type or module count, in files that name the type or module.
-/// The flag then says that a string among the places may still mean the other definition.
+/// of the definition, and `kind` is the map's word for what it is. The map links code in the
+/// definition's own language. Each place is its `path:line` and its row as the notice after an
+/// edit reads. Where other files define the name too, only strings and lines that write the
+/// name after the type or module count, in files that name the type or module. The flag then
+/// says that a string among the places may still mean the other definition.
 pub fn named_outside_code(
     db: &Connection,
+    labels: &Labels,
     name: &str,
-    callable: bool,
+    kind: &str,
     definitions: &[(&str, &str)],
 ) -> (Vec<(String, String)>, bool) {
     // As after an edit, shorter names are too common to look for.
@@ -247,6 +398,13 @@ pub fn named_outside_code(
         .filter(|owner| !owner.is_empty())
         .map(str::to_owned)
         .collect();
+    let defined = Defined {
+        owners,
+        callable: matches!(kind, "fn" | "method" | "macro"),
+        free: !in_type(kind),
+        ..Defined::default()
+    };
+    let owners = &defined.owners;
     let files = project_search::best_files(db, name, MAX_FILES).unwrap_or_default();
     let elsewhere = shared(Some(db), &files, name, &paths);
     let family = code_parser::family(paths[0]);
@@ -255,21 +413,26 @@ pub fn named_outside_code(
         .filter(|file| {
             !paths.contains(&file.path.as_str())
                 && !file.outline
-                && !code_map::archived(&file.path)
-                && (!elsewhere || names_owner(&file.body, &owners))
+                && !file.scratch
+                && !labels.history(&file.path)
+                && (!elsewhere || names_owner(&file.body, owners))
         })
-        .flat_map(|file| scan(&file.path, &file.body, name, &owners))
-        .filter(|place| match place.how {
-            How::String => may_name(place, family, name, callable),
+        .flat_map(|file| {
+            let places = scan(&file.path, &file.body, name, &defined);
+            places.into_iter().map(move |place| (place, &file.body))
+        })
+        .filter(|(place, body)| match place.how {
+            How::String => may_name(place, family, name, &defined, body),
             // Where other files define the name, a line that writes it after the type or
             // module still means this definition.
             _ if elsewhere && !place.qualified => false,
             How::Code => {
                 code_parser::family(&place.path) != family
-                    && may_name(place, family, name, callable)
+                    && may_name(place, family, name, &defined, body)
             }
             _ => true,
         })
+        .map(|(place, _)| place)
         .collect();
     order(&mut places);
     let ambiguous = elsewhere && places.iter().any(|place| place.how == How::String);
@@ -284,22 +447,41 @@ pub fn named_outside_code(
 /// the agent. Nothing when nothing does. Other files are searched only in a project that
 /// SIECode already indexes.
 pub fn check(project: &Path, path: &str, before: &str, after: &str) -> Option<String> {
-    check_change(project, path, before, after, &[])
+    let file = Changed {
+        path: path.to_owned(),
+        before: before.to_owned(),
+        after: after.to_owned(),
+    };
+    check_change(project, &[file])
 }
 
-/// As [`check`], for `path` in a change of several files. `edited` holds each of its files
-/// with the text before it. Where a function's parameters changed, a string on a line that
-/// the change rewrote in another of its files is the agent's own update of the call.
-pub fn check_change(
-    project: &Path,
-    path: &str,
-    before: &str,
-    after: &str,
-    edited: &[(String, String)],
-) -> Option<String> {
-    let old = definitions(path, before);
+/// As [`check`], for an edit of several files at once.
+pub fn check_change(project: &Path, files: &[Changed]) -> Option<String> {
+    check_files(project, files, None, None)
+}
+
+/// A name that an edit removed or changed.
+struct Asked<'a> {
+    file: &'a Changed,
+    name: String,
+    change: Change,
+    defined: Defined,
+}
+
+/// What the edit of one file removed or changed.
+fn asked<'a>(labels: &Labels, file: &'a Changed) -> Vec<Asked<'a>> {
+    let Changed {
+        path,
+        before,
+        after,
+    } = file;
+    if labels.archive(path) {
+        return Vec::new();
+    }
+    let tests = labels.tests(path);
+    let old = definitions(path, before, tests);
     if old.is_empty() {
-        return None;
+        return Vec::new();
     }
     // Most edits change only a body, and a large file takes long to read again. A definition
     // can go only where its name is written less often, and parameters change only where
@@ -325,16 +507,16 @@ pub fn check_change(
             || (defined.lists.is_some() && (gone != added || defined.headers.iter().any(header)))
     });
     if !reached {
-        return None;
+        return Vec::new();
     }
-    let new = definitions(path, after);
+    let new = definitions(path, after, tests);
     let mut asked = Vec::new();
-    for (name, defined) in &old {
-        let change = match new.get(name) {
+    for (name, defined) in old {
+        let change = match new.get(&name) {
             // A parser that lost its place in a broken edit forgets definitions it still
             // reads, so the name itself must have gone from the text too.
             None if {
-                let (gone, added) = times(name);
+                let (gone, added) = times(&name);
                 added < gone
             } =>
             {
@@ -345,81 +527,279 @@ pub fn check_change(
             }
             _ => continue,
         };
-        asked.push((name.as_str(), change, defined));
+        asked.push(Asked {
+            file,
+            name,
+            change,
+            defined,
+        });
     }
-    if asked.is_empty() || asked.len() > MAX_CHECKED {
+    if asked.len() > MAX_CHECKED {
+        asked.clear();
+    }
+    asked
+}
+
+/// As [`check`], for all the files of one change. `index` is the project's index, if the caller
+/// just brought it up to date, and the search ends at `until`. Where a function's parameters
+/// changed, a string on a line that the change rewrote in another of its files is the agent's
+/// own update of the call.
+fn check_files(
+    project: &Path,
+    files: &[Changed],
+    index: Option<project_search::Index>,
+    until: Option<Instant>,
+) -> Option<String> {
+    let late = || until.is_some_and(|until| Instant::now() > until);
+    let command = index.is_some();
+    let indexed = command || project.join(".siecode/local.sqlite").is_file();
+    let labels = indexed
+        .then(|| memory::database(project).ok())
+        .flatten()
+        .map_or_else(Labels::default, |db| Labels::read(&db));
+    let mut asked_all = Vec::new();
+    for file in files {
+        if late() {
+            break;
+        }
+        asked_all.extend(asked(&labels, file));
+    }
+    if asked_all.is_empty() {
         return None;
     }
-    let index = project
-        .join(".siecode/local.sqlite")
-        .is_file()
-        .then(|| project_search::sync(project, &AtomicBool::new(false)).ok())
-        .flatten();
-    let family = code_parser::family(path);
+    let index = index.or_else(|| {
+        let never = AtomicBool::new(false);
+        let index = indexed.then(|| project_search::sync(project, &never).ok())??;
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        let _ = project_search::looked_into(&index.db, &paths);
+        Some(index)
+    });
+    let db = index.as_ref().map(|index| &index.db);
     let mut found = Vec::new();
-    for (name, change, defined) in asked {
-        let callable = defined.callable;
-        let files = index.as_ref().map_or_else(Vec::new, |index| {
-            project_search::best_files(&index.db, name, MAX_FILES).unwrap_or_default()
-        });
-        let elsewhere = shared(index.as_ref().map(|index| &index.db), &files, name, &[path]);
-        // Code elsewhere may name another definition of the same name, and a changed
-        // parameter list is the compiler's to check, except where a string names it.
-        let strings_only = elsewhere || change == Change::Parameters;
-        let mut places = Vec::new();
-        if !strings_only {
-            places.extend(scan(path, after, name, &defined.owners));
+    for asked in &asked_all {
+        if late() {
+            break;
         }
-        // An archive holds history, which an edit must not change.
-        for file in files.iter().filter(|file| {
-            file.path != path
-                && !file.outline
-                && !code_map::archived(&file.path)
-                && (!elsewhere || names_owner(&file.body, &defined.owners))
-        }) {
-            places.extend(
-                scan(&file.path, &file.body, name, &defined.owners)
-                    .into_iter()
-                    .filter(|place| {
-                        // A removed name written after its type or module means this
-                        // definition even where other files define the name.
-                        !strings_only
-                            || place.how == How::String
-                            || (place.qualified && change == Change::Removed)
-                    })
-                    .filter(|place| may_name(place, family, name, callable))
-                    .filter(|place| {
-                        change == Change::Removed || !rewritten(edited, place, &file.body)
-                    }),
-            );
-        }
-        order(&mut places);
-        // The next build names the code that a compiler checks, so it is only counted, and a
-        // name that nothing else names is left out.
-        let (checked, listed): (Vec<_>, Vec<_>) = places
-            .into_iter()
-            .partition(|place| place.how == How::Code && compiled(&place.path, path));
-        if !listed.is_empty() {
-            found.push(Left {
-                name,
-                change,
-                elsewhere,
-                listed,
-                checked,
-            });
-        }
+        found.extend(left(index.as_ref(), &labels, files, asked));
     }
     if found.is_empty() {
         return None;
     }
+    if let Some(db) = db {
+        let _ = remember(db, &found, &asked_all);
+    }
+    Some(notice(found, command))
+}
+
+/// What still names one name that a change of `files` removed or changed.
+fn left<'a>(
+    index: Option<&project_search::Index>,
+    labels: &Labels,
+    files: &[Changed],
+    asked: &'a Asked<'_>,
+) -> Option<Left<'a>> {
+    let Asked {
+        file,
+        name,
+        change,
+        defined,
+    } = asked;
+    let db = index.map(|index| &index.db);
+    let path = file.path.as_str();
+    // What a scratch file defines is a copy or a trial, which nothing in the project means.
+    if index.is_some_and(|index| index.scope.scratch(path)) {
+        return None;
+    }
+    // Another part of the same type or module has it now.
+    if *change == Change::Removed && db.is_some_and(|db| moved(db, name, file, files, defined)) {
+        return None;
+    }
+    let family = code_parser::family(path);
+    let named = db.map_or_else(Vec::new, |db| {
+        project_search::best_files(db, name, MAX_FILES).unwrap_or_default()
+    });
+    let elsewhere = shared(db, &named, name, &[path]);
+    // Code elsewhere may name another definition of the same name, and a changed
+    // parameter list is the compiler's to check, except where a string names it.
+    let strings_only = elsewhere || *change == Change::Parameters;
+    let mut places = Vec::new();
+    if !strings_only {
+        places.extend(
+            scan(path, &file.after, name, defined)
+                .into_iter()
+                .filter(|place| may_name(place, family, name, defined, &file.after)),
+        );
+    }
+    // An archive holds history, which an edit must not change.
+    for other in named.iter().filter(|other| {
+        other.path != path
+            && !other.outline
+            && !other.scratch
+            && !labels.history(&other.path)
+            && (!elsewhere || names_owner(&other.body, &defined.owners))
+    }) {
+        places.extend(
+            scan(&other.path, &other.body, name, defined)
+                .into_iter()
+                .filter(|place| {
+                    // A removed name written after its type or module means this
+                    // definition even where other files define the name.
+                    !strings_only
+                        || place.how == How::String
+                        || (place.qualified && *change == Change::Removed)
+                })
+                .filter(|place| may_name(place, family, name, defined, &other.body))
+                .filter(|place| {
+                    *change == Change::Removed || !rewritten(files, place, &other.body)
+                }),
+        );
+    }
+    order(&mut places);
+    // The next build names the code that a compiler checks, so it is only counted, and a
+    // name that nothing else names is left out.
+    let (checked, listed): (Vec<_>, Vec<_>) = places
+        .into_iter()
+        .partition(|place| place.how == How::Code && compiled(&place.path, path));
+    (!listed.is_empty()).then_some(Left {
+        path,
+        name,
+        change: *change,
+        elsewhere,
+        listed,
+        checked,
+    })
+}
+
+/// Keep what a notice told of removed names, so that it can be looked up again later.
+fn remember(db: &Connection, found: &[Left<'_>], asked: &[Asked<'_>]) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS open_warnings(id INTEGER PRIMARY KEY, path TEXT NOT NULL,
+            name TEXT NOT NULL, owners TEXT NOT NULL, callable INTEGER NOT NULL,
+            free INTEGER NOT NULL, time TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(path, name));
+         DELETE FROM open_warnings WHERE time < datetime('now', '-1 day')",
+    )?;
+    for left in found.iter().filter(|left| left.change == Change::Removed) {
+        let same = |asked: &&Asked<'_>| asked.file.path == left.path && asked.name == left.name;
+        let Some(Asked { defined, .. }) = asked.iter().find(same) else {
+            continue;
+        };
+        let owners: Vec<&str> = defined.owners.iter().map(String::as_str).collect();
+        db.execute(
+            "INSERT OR REPLACE INTO open_warnings(path, name, owners, callable, free)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                left.path,
+                left.name,
+                owners.join("\n"),
+                defined.callable,
+                defined.free
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// The names that a notice of the last day told of and that other places still name, the
+/// latest first. Each is looked up again, and one that is settled is forgotten.
+pub fn still_left(project: &Path) -> Vec<String> {
+    let warnings = |db: &Connection| {
+        db.prepare(
+            "SELECT id, path, name, owners, callable, free FROM open_warnings
+             WHERE time > datetime('now', '-1 day') ORDER BY id DESC LIMIT 16",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| {
+                    let owners: String = row.get(3)?;
+                    let defined = Defined {
+                        owners: owners.lines().map(str::to_owned).collect(),
+                        callable: row.get(4)?,
+                        free: row.get(5)?,
+                        ..Defined::default()
+                    };
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, defined))
+                })?
+                .collect::<Result<Vec<(i64, String, String, Defined)>, _>>()
+        })
+        .unwrap_or_default()
+    };
+    if memory::database(project).is_ok_and(|db| warnings(&db).is_empty()) {
+        return Vec::new();
+    }
+    let Ok(index) = in_time(|late| project_search::sync(project, late)) else {
+        return Vec::new();
+    };
+    let labels = Labels::read(&index.db);
+    let mut rows = Vec::new();
+    for (id, path, name, defined) in warnings(&index.db) {
+        // A file that is gone defines nothing.
+        let after = file_review::read_lossy(project, &path).unwrap_or_default();
+        let back = definitions(&path, &after, labels.tests(&path)).contains_key(&name);
+        let file = Changed {
+            path,
+            before: String::new(),
+            after,
+        };
+        let asked = Asked {
+            file: &file,
+            name,
+            change: Change::Removed,
+            defined,
+        };
+        let left = left(Some(&index), &labels, &[], &asked).filter(|_| !back);
+        let Some(left) = left else {
+            let _ = index
+                .db
+                .execute("DELETE FROM open_warnings WHERE id = ?1", [id]);
+            continue;
+        };
+        let places: Vec<String> = left
+            .listed
+            .iter()
+            .take(2)
+            .map(|place| format!("{}:{} {}", place.path, place.line, place.how.label()))
+            .collect();
+        let more = match left.listed.len() - places.len() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        rows.push(format!(
+            "{}, once in {}: {}{more}",
+            left.name,
+            left.path,
+            places.join(", ")
+        ));
+    }
+    if rows.len() > MAX_NAMES {
+        let more = rows.len() - MAX_NAMES + 1;
+        rows.truncate(MAX_NAMES - 1);
+        rows.push(format!("{more} more names that earlier notices told of"));
+    }
+    rows
+}
+
+/// What the agent is told of the names that are left. `command` says that a command made the
+/// change, not an edit tool.
+fn notice(mut found: Vec<Left<'_>>, command: bool) -> String {
     // What no compiler would catch first, then the names that reach the most files.
     found.sort_by_cached_key(|left| {
         let files: BTreeSet<_> = left.listed.iter().map(|place| &place.path).collect();
         let strings = left.listed.iter().any(|place| place.how == How::String);
-        (!strings, std::cmp::Reverse(files.len()), left.name)
+        (
+            !strings,
+            std::cmp::Reverse(files.len()),
+            left.name,
+            left.path,
+        )
     });
-    let mut notice = String::from(
-        "SIECode checked this edit. Other places still name what it removed or changed:\n",
+    let mut notice = format!(
+        "SIECode checked {}. Other places still name what it removed or changed:\n",
+        if command {
+            "what this command changed"
+        } else {
+            "this edit"
+        }
     );
     for left in found.iter().take(MAX_NAMES) {
         let what = match left.change {
@@ -432,7 +812,7 @@ pub fn check_change(
         } else {
             ""
         };
-        let _ = writeln!(notice, "{} {what} {path}{also}:", left.name);
+        let _ = writeln!(notice, "{} {what} {}{also}:", left.name, left.path);
         for place in left.listed.iter().take(MAX_PLACES) {
             let _ = writeln!(notice, "  {}", place.row());
         }
@@ -465,17 +845,17 @@ pub fn check_change(
             "A name in a string is often reflection or a binding by name, which no compiler checks.\n",
         );
     }
-    Some(notice)
+    notice
 }
 
 /// Whether a change rewrote the line of `place`, whose file now reads `body`: the change
 /// edited that file, and its text before held no such line.
-fn rewritten(edited: &[(String, String)], place: &Place, body: &str) -> bool {
-    let Some((_, before)) = edited.iter().find(|(name, _)| *name == place.path) else {
+fn rewritten(files: &[Changed], place: &Place, body: &str) -> bool {
+    let Some(file) = files.iter().find(|file| file.path == place.path) else {
         return false;
     };
     let line = body.lines().nth(place.line - 1).unwrap_or_default();
-    !before.lines().any(|old| old == line)
+    !file.before.lines().any(|old| old == line)
 }
 
 /// What a file defines under one name.
@@ -489,24 +869,53 @@ struct Defined {
     owners: BTreeSet<String>,
     /// Whether one of the definitions is a function or a macro.
     callable: bool,
+    /// Whether all of them stand in a module, not in a type.
+    free: bool,
 }
 
-/// The names a file defines, with each function's parameter lists.
-fn definitions(path: &str, text: &str) -> BTreeMap<String, Defined> {
+/// Whether a definition of this kind stands in a type rather than in a module.
+fn in_type(kind: &str) -> bool {
+    matches!(kind, "method" | "field" | "variant")
+}
+
+/// Whether the check reads what a file of this name defines.
+pub fn defines(path: &str) -> bool {
+    code_parser::supports(path) || shader(path)
+}
+
+/// The names a file defines, with each function's parameter lists. `tests` is what the user says
+/// of whether it holds tests.
+fn definitions(path: &str, text: &str, tests: Option<bool>) -> BTreeMap<String, Defined> {
     let mut found = BTreeMap::new();
     if code_parser::supports(path) {
-        for definition in code_parser::parse(path, text).definitions {
-            if definition.test || definition.kind == "impl" || definition.name.chars().count() < 3 {
+        let definitions = code_parser::parse_as(path, text, tests).definitions;
+        // What a function defines for itself has no name outside it.
+        let mut functions: Vec<(usize, usize)> = Vec::new();
+        for definition in definitions {
+            let function = matches!(definition.kind, "fn" | "method");
+            let span = (definition.start, definition.end);
+            let local = functions
+                .iter()
+                .any(|&(start, end)| start <= span.0 && span.1 <= end && (start, end) != span);
+            if function {
+                functions.push(span);
+            }
+            if local
+                || definition.test
+                || definition.kind == "impl"
+                || definition.name.chars().count() < 3
+            {
                 continue;
             }
-            let function = matches!(definition.kind, "fn" | "method");
             let entry = found
                 .entry(definition.name.clone())
                 .or_insert_with(|| Defined {
                     lists: function.then(BTreeSet::new),
+                    free: true,
                     ..Defined::default()
                 });
             entry.callable |= function || definition.kind == "macro";
+            entry.free &= !in_type(definition.kind);
             let owner = owner(&definition.scope);
             if !owner.is_empty() {
                 entry.owners.insert(owner.to_owned());
@@ -649,10 +1058,11 @@ fn words(text: &str) -> HashMap<&str, usize> {
 }
 
 /// A name that a word of prose rarely is: it has an inner capital, a digit or an underscore.
+/// A word in capitals only, such as a heading, is still a word.
 fn distinctive(name: &str) -> bool {
     name.contains('_')
         || name.chars().any(|c| c.is_ascii_digit())
-        || name.chars().skip(1).any(char::is_uppercase)
+        || name.chars().skip(1).any(char::is_uppercase) && name.chars().any(char::is_lowercase)
 }
 
 fn extension(path: &str) -> String {
@@ -694,10 +1104,10 @@ fn after_owner(line: &str, at: usize, owners: &BTreeSet<String>) -> bool {
     })
 }
 
-/// The lines of a file that name `name`, one place per line. `owners` are the types or
-/// modules of the definition: a comment or document that writes the name after one counts
-/// as if the name were distinctive.
-fn scan(path: &str, text: &str, name: &str, owners: &BTreeSet<String>) -> Vec<Place> {
+/// The lines of a file that name `name`, one place per line. A comment or document that writes
+/// the name after the definition's type or module counts as if the name were distinctive.
+fn scan(path: &str, text: &str, name: &str, defined: &Defined) -> Vec<Place> {
+    let owners = &defined.owners;
     if !text.contains(name) || lock_file(path) {
         return Vec::new();
     }
@@ -737,6 +1147,7 @@ fn scan(path: &str, text: &str, name: &str, owners: &BTreeSet<String>) -> Vec<Pl
                     // Prose in a string, such as a label, is not a binding.
                     Position::String(literal) if literal.chars().any(char::is_whitespace) => None,
                     Position::String(_) if hyphenated(line, at, name) => None,
+                    Position::String(_) if !data && names_data(&line[..at]) => None,
                     Position::String(_) if data => Some(How::Data),
                     Position::String(_) => Some(How::String),
                     Position::Comment => plain.then_some(How::Comment),
@@ -754,6 +1165,10 @@ fn scan(path: &str, text: &str, name: &str, owners: &BTreeSet<String>) -> Vec<Pl
                 line: index + 1,
                 text: excerpt(line, at, name),
                 qualified: qualified.is_some(),
+                member: line[..at].ends_with('.'),
+                reaches: how == How::String
+                    && (reaches_by_name(&line[..at])
+                        || !defined.free && !owners.is_empty() && names_owner(line, owners)),
             });
         }
     }
@@ -1048,6 +1463,8 @@ fn uncommented(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hook::answer;
+    use serde_json::{Value, json};
     use std::fs;
 
     const RENDERER: &str = "class Renderer\n{\n    private int _rippleVertices;\n    public void Rain(float time, int wind) { _rippleVertices = wind; }\n    public void Draw() { Rain(1, 2); }\n}\n";
@@ -1071,6 +1488,33 @@ mod tests {
         assert_ne!(before, after, "the edit must change {path}");
         fs::write(root.join(path), &after).unwrap();
         (before, after)
+    }
+
+    #[test]
+    fn archives_and_scratch_neither_warn_nor_are_warned_about() {
+        let field = "    private int _rippleVertices;\n";
+        let root = indexed(&[
+            ("Renderer.cs", RENDERER),
+            ("Old/Checks.cs", CHECKS),
+            ("Old/Renderer.cs", RENDERER),
+            ("tmp/Checks.cs", CHECKS),
+        ]);
+        let root = root.path();
+        project_search::tests::track(root, &["Renderer.cs", "Old"]);
+        let notice = |path: &str| {
+            let (before, after) = edit(root, path, field, "");
+            let notice = check(root, path, &before, &after);
+            fs::write(root.join(path), before).unwrap();
+            notice
+        };
+        assert!(notice("Renderer.cs").unwrap().contains("Old/Checks.cs"));
+        crate::labels::set(root, "Old/", Some(crate::labels::Label::Archive)).unwrap();
+        assert_eq!(notice("Renderer.cs"), None);
+        assert_eq!(notice("Old/Renderer.cs"), None);
+        // A trial copy that loses a field says nothing about the project's own.
+        crate::labels::set(root, "Old/", None).unwrap();
+        fs::write(root.join("tmp/Renderer.cs"), RENDERER).unwrap();
+        assert_eq!(notice("tmp/Renderer.cs"), None);
     }
 
     #[test]
@@ -1165,26 +1609,33 @@ mod tests {
             "Rain(float time, int wind)",
             "Rain(int wind)",
         );
-        let (checks, _) = edit(root.path(), "Checks.cs", "\"Rain\", 1f, 2", "\"Rain\", 2");
-        let edited = [
-            ("Renderer.cs".to_owned(), before.clone()),
-            ("Checks.cs".to_owned(), checks),
+        let checks = edit(root.path(), "Checks.cs", "\"Rain\", 1f, 2", "\"Rain\", 2");
+        let changed = |path: &str, (before, after): &(String, String)| Changed {
+            path: path.to_owned(),
+            before: before.clone(),
+            after: after.clone(),
+        };
+        let both = [
+            changed("Renderer.cs", &(before.clone(), after.clone())),
+            changed("Checks.cs", &checks),
         ];
-        let change = check_change(root.path(), "Renderer.cs", &before, &after, &edited);
-        assert_eq!(change, None);
+        assert_eq!(check_change(root.path(), &both), None);
         // Edited one file at a time, as Claude Code edits, the call is still reported.
         let notice = check(root.path(), "Renderer.cs", &before, &after).unwrap();
         assert!(notice.contains("Checks.cs:6 in a string:"), "{notice}");
         // A removed name stays reported where the change left it written.
-        let (before, after) = edit(
+        let renderer = edit(
             root.path(),
             "Renderer.cs",
             "    private int _rippleVertices;\n",
             "",
         );
-        let (checks, _) = edit(root.path(), "Checks.cs", "var count", "var vertices");
-        let edited = [("Checks.cs".to_owned(), checks)];
-        let notice = check_change(root.path(), "Renderer.cs", &before, &after, &edited).unwrap();
+        let checks = edit(root.path(), "Checks.cs", "var count", "var vertices");
+        let both = [
+            changed("Renderer.cs", &renderer),
+            changed("Checks.cs", &checks),
+        ];
+        let notice = check_change(root.path(), &both).unwrap();
         assert!(notice.contains("Checks.cs:5 in a string:"), "{notice}");
     }
 
@@ -1359,7 +1810,7 @@ mod tests {
                 "fn main() { link(\"--shared\"); link(\"wasm-bindgen-shared\"); }\n",
             ),
             ("deps.json", "{\"foreign-types-shared\": \"1.0\"}\n"),
-            ("scripts/calls.py", "CALLS = [\"shared\"]\n"),
+            ("scripts/calls.py", "library.call(\"shared\")\n"),
         ]);
         let (before, after) = edit(root.path(), "src/store.rs", "pub fn shared() {}\n", "");
         let notice = check(root.path(), "src/store.rs", &before, &after).unwrap();
@@ -1376,7 +1827,10 @@ mod tests {
     #[test]
     fn a_rust_string_or_a_common_word_in_another_language_does_not_call_a_rust_function() {
         let root = indexed(&[
-            ("src/search.rs", "pub fn walk() {}\npub fn keep() {}\n"),
+            (
+                "src/search.rs",
+                "pub fn walk() {}\npub fn keep() { say(\"walk\"); }\n",
+            ),
             (
                 "src/main.rs",
                 "mod search;\nfn main() { search::walk(); }\n",
@@ -1413,9 +1867,11 @@ mod tests {
                 && notice.contains("  and 1 code reference in 1 file, which the compiler checks\n"),
             "{notice}"
         );
-        // The Rust string names a tool, and Python's os.walk is its own.
+        // The Rust strings name a tool, also in the file itself, and Python's os.walk is its own.
         assert!(
-            !notice.contains("src/tools.rs") && !notice.contains("tests/bench.py"),
+            !notice.contains("src/tools.rs")
+                && !notice.contains("  src/search.rs:")
+                && !notice.contains("tests/bench.py"),
             "{notice}"
         );
         // Written after its module, the common word names this function.
@@ -1517,7 +1973,7 @@ mod tests {
             "    Check({}, Field<int>(game, \"_surfaceColorStamps\"));",
             "\"_surfaceBaseKnown\", ".repeat(8)
         );
-        let none = BTreeSet::new();
+        let none = Defined::default();
         let places = scan("Checks.cs", &line, "_surfaceColorStamps", &none);
         let text = &places[0].text;
         assert!(
@@ -1603,7 +2059,8 @@ mod tests {
             "tool_response": {"originalFile": before},
         });
         let notice = |event: &Value, started: Option<&Path>| {
-            let answer: Value = serde_json::from_str(&hook(&event.to_string(), started)?).unwrap();
+            let answer: Value =
+                serde_json::from_str(&answer(&event.to_string(), started)?).unwrap();
             assert_eq!(answer["hookSpecificOutput"]["hookEventName"], "PostToolUse");
             Some(
                 answer["hookSpecificOutput"]["additionalContext"]
@@ -1635,29 +2092,253 @@ mod tests {
         // Another event, a new file or a file outside the project says nothing.
         let mut other = event.clone();
         other["hook_event_name"] = json!("PreToolUse");
-        assert_eq!(hook(&other.to_string(), None), None);
+        assert_eq!(answer(&other.to_string(), None), None);
         let mut created = event.clone();
         created["tool_name"] = json!("Write");
         created["tool_response"] = json!({"originalFile": null});
         created["tool_input"] = json!({"file_path": file, "content": "class Renderer {}"});
-        assert_eq!(hook(&created.to_string(), None), None);
+        assert_eq!(answer(&created.to_string(), None), None);
         let mut outside = event;
         outside["tool_input"]["file_path"] = json!(r"C:\elsewhere\Renderer.cs");
-        assert_eq!(hook(&outside.to_string(), None), None);
-        assert_eq!(hook("not json", None), None);
+        assert_eq!(answer(&outside.to_string(), None), None);
+        assert_eq!(answer("not json", None), None);
+    }
+
+    /// What Claude Code tells its hook after a command.
+    fn command_event(root: &Path, command: &str, failed: bool) -> Value {
+        json!({
+            "hook_event_name": if failed { "PostToolUseFailure" } else { "PostToolUse" },
+            "tool_name": "Bash",
+            "cwd": root,
+            "duration_ms": 400,
+            "tool_input": {"command": command},
+        })
+    }
+
+    fn told(event: &Value) -> Option<String> {
+        let answer: Value = serde_json::from_str(&answer(&event.to_string(), None)?).unwrap();
+        let answer = &answer["hookSpecificOutput"];
+        assert_eq!(answer["hookEventName"], event["hook_event_name"]);
+        Some(answer["additionalContext"].as_str()?.to_owned())
+    }
+
+    /// Set a file's time as if it was written some seconds ago.
+    fn written_ago(path: &Path, seconds: u64) {
+        let time = std::time::SystemTime::now() - Duration::from_secs(seconds);
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
     }
 
     #[test]
-    fn an_older_client_without_the_original_file_is_undone_once() {
-        let input = json!({"old_string": "fn a() {}", "new_string": "fn b() {}"});
-        assert_eq!(
-            undo("fn b() {}\nfn b() {}\n", &input).as_deref(),
-            Some("fn a() {}\nfn b() {}\n")
+    fn a_command_that_changes_a_file_is_told_the_same_as_an_edit() {
+        let root = indexed(&[("Renderer.cs", RENDERER), ("Checks.cs", CHECKS)]);
+        let root = root.path();
+        let file = root.join("Renderer.cs");
+        let field = "    private int _rippleVertices;\n";
+        let rows = |notice: &str| notice.split_once('\n').unwrap().1.to_owned();
+        let (before, after) = edit(root, "Renderer.cs", field, "");
+        let expected = check(root, "Renderer.cs", &before, &after).unwrap();
+        assert!(expected.starts_with("SIECode checked this edit."));
+        let restore = || {
+            fs::write(&file, RENDERER).unwrap();
+            written_ago(&file, 60);
+            project_search::sync(root, &AtomicBool::new(false)).unwrap();
+        };
+        for (command, failed, asked) in [
+            ("python tools/clean.py", false, false),
+            ("sed -i '/_rippleVertices;/d' Renderer.cs", false, false),
+            ("git apply clean.patch", false, false),
+            // It changed the file and failed later.
+            ("python tools/clean.py && cargo test", true, false),
+            // A question about the project updated the index before the hook ran.
+            ("python tools/clean.py", false, true),
+        ] {
+            restore();
+            fs::write(&file, &after).unwrap();
+            if asked {
+                project_search::sync(root, &AtomicBool::new(false)).unwrap();
+            }
+            let event = command_event(root, command, failed);
+            let notice = told(&event).unwrap_or_else(|| panic!("nothing after {command}"));
+            assert!(
+                notice.starts_with("SIECode checked what this command changed."),
+                "{notice}"
+            );
+            assert_eq!(rows(&notice), rows(&expected), "{command}");
+            // Each change is told once.
+            assert_eq!(told(&event), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn commands_that_changed_nothing_themselves_say_nothing() {
+        let root = indexed(&[("Renderer.cs", RENDERER), ("Checks.cs", CHECKS)]);
+        let root = root.path();
+        let file = root.join("Renderer.cs");
+        let changed = RENDERER.replace("    private int _rippleVertices;\n", "");
+        let write = |seconds: u64| {
+            fs::write(&file, &changed).unwrap();
+            written_ago(&file, seconds);
+        };
+        // The user changed the file earlier.
+        write(120);
+        assert_eq!(told(&command_event(root, "python tools/x.py", false)), None);
+        fs::write(&file, RENDERER).unwrap();
+        written_ago(&file, 60);
+        project_search::sync(root, &AtomicBool::new(false)).unwrap();
+        // Another version of the files, a command that only reads, and one that goes on.
+        write(0);
+        assert_eq!(told(&command_event(root, "git checkout main", false)), None);
+        fs::write(&file, RENDERER).unwrap();
+        written_ago(&file, 60);
+        project_search::sync(root, &AtomicBool::new(false)).unwrap();
+        write(0);
+        assert_eq!(told(&command_event(root, "cat Renderer.cs", false)), None);
+        let mut background = command_event(root, "python tools/x.py", false);
+        background["tool_input"]["run_in_background"] = json!(true);
+        assert_eq!(told(&background), None);
+        // The change is still there to be told of.
+        assert!(told(&command_event(root, "python tools/x.py", false)).is_some());
+        // Without an index there is nothing to compare with, and none is made.
+        let bare = tempfile::tempdir().unwrap();
+        fs::write(bare.path().join("Renderer.cs"), &changed).unwrap();
+        let event = command_event(bare.path(), "python tools/x.py", false);
+        assert_eq!(told(&event), None);
+        assert!(!bare.path().join(".siecode").exists());
+    }
+
+    #[test]
+    fn a_command_over_several_files_gets_one_notice() {
+        let root = indexed(&[
+            ("Renderer.cs", RENDERER),
+            ("Checks.cs", CHECKS),
+            ("Rain.cs", "class Rain\n{\n    int _drops;\n}\n"),
+            (
+                "More.cs",
+                "class More { void Run(Rain rain) { Field<int>(rain, \"_drops\"); } }\n",
+            ),
+            ("Part.cs", "partial class Sky\n{\n    int _clouds;\n}\n"),
+            ("Part.More.cs", "partial class Sky\n{\n}\n"),
+            (
+                "See.cs",
+                "class See { void Run(Sky sky) { Field<int>(sky, \"_clouds\"); } }\n",
+            ),
+        ]);
+        let root = root.path();
+        // Renamed everywhere: nothing is left behind.
+        for file in ["Renderer.cs", "Checks.cs"] {
+            let text = fs::read_to_string(root.join(file)).unwrap();
+            fs::write(root.join(file), text.replace("_rippleVertices", "_ripples")).unwrap();
+        }
+        let event = command_event(root, "python tools/rename.py", false);
+        assert_eq!(told(&event), None);
+        // Moved to another part of the same class.
+        fs::write(root.join("Part.cs"), "partial class Sky\n{\n}\n").unwrap();
+        fs::write(
+            root.join("Part.More.cs"),
+            "partial class Sky\n{\n    int _clouds;\n}\n",
+        )
+        .unwrap();
+        assert_eq!(told(&event), None);
+        // One field is gone and one file with another.
+        edit(root, "Renderer.cs", "    private int _ripples;\n", "");
+        fs::remove_file(root.join("Rain.cs")).unwrap();
+        let notice = told(&event).unwrap();
+        assert!(
+            notice.contains("_ripples is no longer defined in Renderer.cs:"),
+            "{notice}"
         );
-        let all = json!({"old_string": "x", "new_string": "y", "replace_all": true});
-        assert_eq!(undo("y y", &all).as_deref(), Some("x x"));
-        let deleted = json!({"old_string": "fn a() {}", "new_string": ""});
-        assert_eq!(undo("", &deleted), None);
+        assert!(
+            notice.contains("_drops is no longer defined in Rain.cs:"),
+            "{notice}"
+        );
+        assert_eq!(notice.matches("SIECode checked").count(), 1, "{notice}");
+    }
+
+    #[test]
+    fn a_word_that_only_looks_like_the_name_is_not_reported() {
+        let root = indexed(&[
+            (
+                "tools/page.py",
+                "ROWS = 1\nCOLUMNS, PAGE_SIZE = 2, 3\n\ndef card(size):\n    def hidden():\n        pass\n    hidden()\n\ndef paste(part):\n    pass\n\ndef keep(im):\n    im.paste(1)\n",
+            ),
+            (
+                "tools/canvas.py",
+                "import image\n\ndef run(canvas):\n    canvas.paste(image.new(), (0, 0))\n    text = 'hidden'\n",
+            ),
+            (
+                "tools/use.py",
+                "import page\n\ndef run(size):\n    page.paste(size)\n    call(page, 'card')\n",
+            ),
+            (
+                "Shop/Pay.cs",
+                "class Pay { string Kind() => Pick(\"card\", \"cash\"); string Mode => \"hidden\"; }\n",
+            ),
+            (
+                "Shop/Print.cs",
+                "class Print {\n    void Run() { Use(\"PAGE_SIZE\"); }\n    [JsonPropertyName(\"PAGE_SIZE\")] int Size;\n}\n",
+            ),
+        ]);
+        let root = root.path();
+        let notice = |old: &str, new: &str| {
+            let (before, after) = edit(root, "tools/page.py", old, new);
+            let notice = check(root, "tools/page.py", &before, &after);
+            fs::write(root.join("tools/page.py"), before).unwrap();
+            notice
+        };
+        // Still defined, now together with another.
+        assert_eq!(
+            notice(
+                "ROWS = 1\nCOLUMNS, PAGE_SIZE = 2, 3\n",
+                "ROWS, COLUMNS, PAGE_SIZE = 1, 2, 3\n"
+            ),
+            None
+        );
+        assert!(
+            notice("COLUMNS, PAGE_SIZE = 2, 3", "COLUMNS = 2")
+                .unwrap()
+                .contains(concat!(
+                    "  Shop/Print.cs:2 in a string: void Run() { Use(\"PAGE_SIZE\"); }\n",
+                    "A name in a string"
+                ))
+        );
+        // A function inside a function has no name outside it.
+        assert_eq!(
+            notice(
+                "    def hidden():\n        pass\n    hidden()\n",
+                "    pass\n"
+            ),
+            None
+        );
+        // The word for a way to pay is not the function, but a file that names its module may
+        // mean it.
+        let card = notice("def card(size):", "def ticket(size):").unwrap();
+        assert!(card.contains("tools/use.py:5 in a string"), "{card}");
+        assert!(!card.contains("Pay.cs"), "{card}");
+        // Neither is a method of an image.
+        let paste = notice("def paste(part):\n    pass\n\n", "").unwrap();
+        assert!(paste.contains("tools/use.py:4 code"), "{paste}");
+        assert!(!paste.contains("canvas.py"), "{paste}");
+        assert!(!paste.contains("  tools/page.py:"), "{paste}");
+    }
+
+    #[test]
+    fn each_check_can_be_followed_in_the_log() {
+        let root = indexed(&[("Renderer.cs", RENDERER)]);
+        let took = Duration::from_millis(12);
+        record(root.path(), "Bash", took, "no code changed", None);
+        record(root.path(), "Codex", took, "Renderer.cs", Some("notice"));
+        let log = fs::read_to_string(root.path().join(LOG)).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(
+            lines[0].ends_with("  Bash  12 ms  silent  no code changed"),
+            "{log}"
+        );
+        assert!(
+            lines[1].ends_with("  Codex  12 ms  notice  Renderer.cs"),
+            "{log}"
+        );
     }
 
     #[test]
