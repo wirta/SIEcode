@@ -467,47 +467,7 @@ impl Parser<'_> {
                 return Some(self.construct(at, end, context, variables).0);
             }
             Some("new") if at > 0 && self.mark(at + 1, b'(') => {
-                // Target-typed new in a declaration, return or expression body.
-                // Leave argument inference to the compiler.
-                let owner = context.symbol.map(|id| &self.out.definitions[id]);
-                let target = if self.mark(at - 1, b'=') && at >= 2 {
-                    self.word(at - 2)
-                        .and_then(|name| self.variable(variables, name, at))
-                        .and_then(|v| v.value.as_deref()?.strip_prefix('='))
-                        // A field, given a value elsewhere than where it is declared.
-                        .or_else(|| {
-                            let name = self.name(at - 2)?;
-                            let path = self.names.absolute(&context.scope, name, 0)?;
-                            self.names.fields.get(&path).map(String::as_str)
-                        })
-                        .or_else(|| {
-                            owner
-                                .filter(|s| s.kind == "field")
-                                .map(|s| s.returns.as_str())
-                        })
-                } else if self.is(at - 1, "return") || self.kind(at - 1) == Some(Kind::Fat) {
-                    owner.map(|s| s.returns.as_str())
-                } else {
-                    None
-                };
-                let target = target.map(str::to_owned);
-                if let Some(target) = target.as_deref().filter(|s| !s.is_empty()) {
-                    let path = target
-                        .split('<')
-                        .next()
-                        .unwrap_or_default()
-                        .trim_end_matches('?');
-                    let name = super::last(path)
-                        .trim_start_matches(super::RELATIVE)
-                        .to_owned();
-                    self.push_link(context, "call", path.to_owned(), &name, at);
-                }
-                let made = target.filter(|s| !s.is_empty()).map(|s| format!("={s}"));
-                let next = self.group(at + 1, end, context, variables);
-                if !self.mark(next, b'{') {
-                    return Some(next);
-                }
-                return Some(self.initializer(next, end, made.as_deref(), context, variables));
+                return Some(self.target_typed(at, end, context, variables));
             }
             Some("from" | "let" | "into" | "join") if self.name(at + 1).is_some() => {
                 // A query's own names.
@@ -532,22 +492,7 @@ impl Parser<'_> {
             }
             // `var (a, b) = pair` and `foreach (var (key, value) in pairs)`.
             Some("var") if self.mark(at + 1, b'(') => {
-                let close = self.closing(at + 1, end);
-                let each = self.is(close + 1, "in");
-                if !each && !self.mark(close + 1, b'=') {
-                    return None;
-                }
-                let until = self.declared_until(at);
-                let (next, value) = self.value(close + 2, end, context, variables);
-                for (index, (from, to)) in self.parts(at + 2, close).into_iter().enumerate() {
-                    if let Some(name) = self.name(from).filter(|_| from + 1 == to) {
-                        let each = if each { "\teach" } else { "" };
-                        let value = value.as_ref();
-                        let value = value.map(|value| format!("{value}{each}\tpart:{index}"));
-                        self.bind(variables, name, value, (close, until));
-                    }
-                }
-                return Some(next);
+                return self.taken_apart(at, end, context, variables);
             }
             Some("static" | "async") => return Some(at + 1),
             // The name of an argument.
@@ -622,6 +567,82 @@ impl Parser<'_> {
         };
         self.bind(variables, name, value, (place, until));
         Some(after)
+    }
+
+    /// `new(...)` in a declaration, a return or an expression body, whose type is written there.
+    /// The type of an argument is left to the compiler.
+    fn target_typed(
+        &mut self,
+        at: usize,
+        end: usize,
+        context: &Context,
+        variables: &mut Variables,
+    ) -> usize {
+        let owner = context.symbol.map(|id| &self.out.definitions[id]);
+        let target = if self.mark(at - 1, b'=') && at >= 2 {
+            self.word(at - 2)
+                .and_then(|name| self.variable(variables, name, at))
+                .and_then(|v| v.value.as_deref()?.strip_prefix('='))
+                // A field, given a value elsewhere than where it is declared.
+                .or_else(|| {
+                    let name = self.name(at - 2)?;
+                    let path = self.names.absolute(&context.scope, name, 0)?;
+                    self.names.fields.get(&path).map(String::as_str)
+                })
+                .or_else(|| {
+                    owner
+                        .filter(|s| s.kind == "field")
+                        .map(|s| s.returns.as_str())
+                })
+        } else if self.is(at - 1, "return") || self.kind(at - 1) == Some(Kind::Fat) {
+            owner.map(|s| s.returns.as_str())
+        } else {
+            None
+        };
+        let target = target.map(str::to_owned);
+        if let Some(target) = target.as_deref().filter(|s| !s.is_empty()) {
+            let path = target
+                .split('<')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches('?');
+            let name = super::last(path)
+                .trim_start_matches(super::RELATIVE)
+                .to_owned();
+            self.push_link(context, "call", path.to_owned(), &name, at);
+        }
+        let made = target.filter(|s| !s.is_empty()).map(|s| format!("={s}"));
+        let next = self.group(at + 1, end, context, variables);
+        if !self.mark(next, b'{') {
+            return next;
+        }
+        self.initializer(next, end, made.as_deref(), context, variables)
+    }
+
+    /// `var (a, b) = pair` and `foreach (var (key, value) in pairs)`.
+    fn taken_apart(
+        &mut self,
+        at: usize,
+        end: usize,
+        context: &Context,
+        variables: &mut Variables,
+    ) -> Option<usize> {
+        let close = self.closing(at + 1, end);
+        let each = self.is(close + 1, "in");
+        if !each && !self.mark(close + 1, b'=') {
+            return None;
+        }
+        let until = self.declared_until(at);
+        let (next, value) = self.value(close + 2, end, context, variables);
+        for (index, (from, to)) in self.parts(at + 2, close).into_iter().enumerate() {
+            if let Some(name) = self.name(from).filter(|_| from + 1 == to) {
+                let each = if each { "\teach" } else { "" };
+                let value = value.as_ref();
+                let value = value.map(|value| format!("{value}{each}\tpart:{index}"));
+                self.bind(variables, name, value, (close, until));
+            }
+        }
+        Some(next)
     }
 
     /// Up to where what a statement declares at `at` is visible. What a condition names, as in

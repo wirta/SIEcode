@@ -1,45 +1,100 @@
-# SIECode 0.14.0 handoff
+# SIECode handoff: 0.15.0
 
 ## Current state
 
-The local agent can use a model server that someone else runs, on this computer
-or another one. SETTINGS > LOCAL MODEL has **Connect to a model server** with an
-address and an API key. It works with OpenAI-compatible servers such as Strata
-and llama-server. The [architecture](../architecture.md) names the owners.
+0.15.0 is released with the changes below. The [architecture](../architecture.md)
+names the owners and explains each rule.
 
-- `local_model` alone contacts the server and adds the key, and only for an
-  external server. It accepts only addresses on this computer, the local
-  network or a VPN, because the connection is plain HTTP.
-- `credentials` keeps each key in Windows Credential Manager under its server's
-  address. The key is not in `settings.json` or in the session export.
-- The server decides the model, its context size and the temperature unless the
-  user chooses them. `ModelSettings::fitted` fits the other limits to the context.
-- A refused key and a loading model have their own status. SIECode starts its
-  own llama-server only when no server answers.
+- **Index scope.** The project's code, its data and scratch have limits of their
+  own, so data and temporary copies no longer push code out of the map.
+  SETTINGS > MEMORY shows how full each part is and what was left out.
+- **SETTINGS > PROJECT.** The user can label folders and patterns as tests,
+  archive, ignored or project code. The page shows what SIECode decides by
+  itself and what it only suggests.
+- **Map answers.** A large project's `overview` shows folders in two levels.
+  `impact` groups many users by file, names the nearest tests first and says
+  which files hold the others. A right name under a wrong type is answered and
+  said. `notes` without words lists the latest, and the end of a background task
+  is no longer recorded as the user's message.
+- **C#.** The map follows generic calls, `out` arguments, tuples, extension
+  methods, `with` and initializers, inherited members and collections of the
+  project's own. `tests/csharp_accuracy.py` compares it with the C# compiler.
+- **Edit check.** It also covers what a command changed, for Claude Code, Codex
+  and the local agent, and after a command that failed. Its rules give fewer
+  false names. With debug learning on it writes `.siecode/debug/edit-check.log`.
+- **After a compaction** Claude Code and Codex are told which files are changed
+  and not committed, which warnings still hold and which command failed last.
+- **Code layout.** The map, the project index, the edit check and the settings
+  window are split by job into files of their own. Git is asked in one place
+  (`review::ask`), and one function tells whether a project has an index
+  (`memory::exists`). Every agent reports a change by `edit_check::after_edit` or
+  `after_command`.
 
-The settings for SIECode's own llama-server no longer have built-in personal
-values. Empty fields are automatic and show what that means. The file fields
-have a Browse button. Values already saved on a computer still apply.
+`code_parser::VERSION` is 6, so each project is indexed again on its first
+question.
 
 ## Verification
 
-Before the final rewrapping of comments and documents and the version change,
-formatting, Clippy and 178 Rust tests passed, with eight ignored. Both smoke
-checks and the knowledge, search and impact checks passed. The release program
-completed a turn with a tool call against Strata 0.1.96's own server with its
-scripted mock engine. It reported missing and wrong keys, a model that was not
-offered and a public address correctly. Screenshots of both forms of the
-settings page were checked. The user then reported the build tested and working.
+On 29 December 2026, with the released code: formatting and Clippy are clean and
+213 Rust tests passed, with eight ignored. The release program passed both smoke
+checks, the knowledge, search and impact checks and the self-test of
+`left_behind_benchmark.py`. The accuracy of C# links and the replay of the edit
+check are in [performance](../performance.md#accuracy-of-connections). Rust links
+are as accurate as in 0.14.0. No Python or JavaScript link was lost in the
+sampled functions of a private project.
 
-No tests were run during finalization. These have no recorded result of their
-own:
+Splitting the files changed no answer: the program from before it and the one
+after it built the same index of SIECode and of Serilog and answered 196
+questions alike.
 
-- Strata's sharing port between two computers, and a real model behind it.
-- Starting a real llama-server with every limit left empty.
-- The Browse, Save settings and Remove saved key buttons.
-- An external llama-server that needs a key.
+The problems reported from a long real session were repeated one by one with
+0.13.4 and this version. The same edits by the edit tool, `sed`, a Python
+script, `git apply` and PowerShell now give the same notice. 100 MB of scratch
+no longer takes any project code out of the map.
 
-## Unresolved
+In live Claude Code sessions with a small model, the notice arrived after a
+failing `sed` command and after a PowerShell command, and the brief after a real
+`/compact`. The PROJECT and MEMORY pages were checked by screenshot in a small
+and a large project.
+
+[Live agents](../performance.md#agent-trials-of-0150-29-december-2026) solved
+all four benchmark tasks with both 0.13.4 and this version. One round shows no
+clear difference in cost. In a large private C# project this version answered a
+question about callers with less than half the tokens where 0.13.4's list was
+incomplete, and cost the same where it was complete.
+
+Not verified:
+
+- The Codex notice and brief in a live Codex session. The bridge is tested with
+  a simulated server only.
+- A click through SETTINGS > PROJECT by a person. Adding, removing and
+  correcting labels is tested in code, and the page was checked by screenshot.
+- A gain from the notice after an edit or a command. In every trial so far the
+  agent had already searched for the same places.
+- The effect of the brief after a compaction on the work that follows it.
+
+## Known gaps
+
+- Some older functions are still long, at 175 to 260 lines: `main::run`,
+  `Codex::follow` and `Codex::turn`, `local_agent`'s `execute` and `Map::impact`.
+- `impact` of a class that most of a large C# project uses is slow enough to
+  keep an agent waiting, as it was in 0.14.0. Where the time goes has not been
+  studied.
+- `find` with a description in ordinary words can still put an unrelated method
+  first, and files that every task touches still lead "Earlier tasks".
+- C# overloads are one name, and the type of `new` in an argument is unknown.
+- The edit check still gives some false names, mostly for a function whose
+  common name another language passes to something like `call`.
+- A command that runs in the background is not checked.
+- On SETTINGS > PROJECT a long row at a large text size cuts off the file count.
+
+## Postponed by the user's agreement
+
+A check before each commit, reminders of the user's earlier decisions, hints
+about repeated errors, comparing images, build and test commands in the project
+settings, and a switch for the edit check.
+
+## Unresolved from 0.14.0
 
 - HTTPS servers are refused. The HTTP client is built without TLS.
 - Keys are saved only on Windows. Elsewhere only `SIECODE_LLAMA_API_KEY` works.
@@ -55,14 +110,16 @@ own:
   change, or for Codex.
 - The effect of automatic note hints on real work is unmeasured. Keep
   `SIECODE_NOTE_HINTS` unset by default.
+- No result is recorded for Strata's sharing port between two computers with a
+  real model behind it, a real llama-server started with every limit left empty,
+  an external llama-server that needs a key, or the Browse, Save settings and
+  Remove saved key buttons.
 - The live Codex approval stall was not reproduced. If it recurs, capture the
   request ID, reply and next agent event around `Workspace::answer` and
   `Codex::follow`.
 
 ## Resume here
 
-No implementation is unfinished. Start with the open decision: ask the user
-whether llama-server should decide the sampling options, and if so, remove them
-from the argument list in `local_model::start_server`. Then cover the
-unrecorded cases under Verification, beginning with a real llama-server and
-empty limits.
+Return to the open decision from 0.14.0: whether llama-server should decide the
+sampling options. If so, remove them from the argument list in
+`local_model::start_server`.

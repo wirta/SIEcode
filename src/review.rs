@@ -3,7 +3,7 @@
 
 use crate::executable;
 use std::path::Path;
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 
 const VIEWS: [(&str, &[&str]); 3] = [
     (
@@ -19,7 +19,7 @@ const VIEWS: [(&str, &[&str]); 3] = [
 
 /// Git in the project's folder, set to only read: it takes no locks and starts no program that
 /// the repository's settings name.
-pub fn git(project: &Path) -> Result<Command, String> {
+fn git(project: &Path) -> Result<Command, String> {
     let mut command = Command::new(executable("git", None)?);
     command.current_dir(project).args([
         "--no-optional-locks",
@@ -28,6 +28,20 @@ pub fn git(project: &Path) -> Result<Command, String> {
         "core.fsmonitor=false",
     ]);
     Ok(command)
+}
+
+/// What Git answers without showing a window. None when it fails or is not installed.
+pub fn ask(project: &Path, question: &[&str]) -> Option<String> {
+    let mut command = git(project).ok()?;
+    command.args(question).stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let output = command.output().ok()?;
+    let answer = String::from_utf8_lossy(&output.stdout).into_owned();
+    output.status.success().then_some(answer)
 }
 
 pub fn print(project: &Path) -> Result<ExitStatus, String> {

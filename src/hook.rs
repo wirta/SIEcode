@@ -5,7 +5,8 @@
 //! it has compacted the conversation. Any failure says nothing, so the hook never stands in
 //! the way of the agent.
 
-use crate::{brief, edit_check, file_review};
+use crate::edit_check::{self, Changed};
+use crate::{brief, file_review};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
@@ -70,7 +71,12 @@ fn edited(project: &Path, tool: &str, event: &Value) -> Option<String> {
         Some(before) => before.to_owned(),
         None => undo(&after, &event["tool_input"])?,
     };
-    edit_check::after_edit(project, tool, &name, &before, &after)
+    let file = Changed {
+        path: name,
+        before,
+        after,
+    };
+    edit_check::after_edit(project, tool, &[file])
 }
 
 /// The text before one replacement, for a client that sends only the replaced text.

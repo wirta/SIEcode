@@ -2131,13 +2131,7 @@ impl Workspace {
             }
             Some(Action::ReadIndex) => {
                 if let Some(project) = self.project.clone() {
-                    let read = Arc::clone(&self.preferences.index);
-                    let ctx = ctx.clone();
-                    std::thread::spawn(move || {
-                        let usage = crate::project_search::usage(&project);
-                        *read.lock().expect("index lock") = Some(usage);
-                        ctx.request_repaint();
-                    });
+                    self.preferences.read_index(ctx, project);
                 }
             }
             Some(Action::Labels(change)) => {

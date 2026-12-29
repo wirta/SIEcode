@@ -13,6 +13,11 @@ pub struct Context {
     pub messages: Vec<Value>,
 }
 
+/// Whether the project has a memory. Asking must not make one, as [`database`] does.
+pub fn exists(project: &Path) -> bool {
+    project.join(".siecode/local.sqlite").is_file()
+}
+
 pub(crate) fn database(project: &Path) -> Result<Connection, String> {
     let dir = project.join(".siecode");
     match fs::create_dir(&dir) {

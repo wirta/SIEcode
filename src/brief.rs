@@ -19,7 +19,7 @@ const MAX_CHANGED: usize = 12;
 /// Keep how a command ended, unless it only reads: a failure until the same work succeeds in
 /// the same session. `output` is what it printed, or the error.
 pub fn ended(project: &Path, session: &str, asked: &str, failed: bool, output: &str) {
-    if command::only_reads(asked) || !project.join(".siecode/local.sqlite").is_file() {
+    if command::only_reads(asked) || !memory::exists(project) {
         return;
     }
     let work = command::work(asked);
@@ -74,7 +74,7 @@ pub fn tell(project: &Path, session: &str) -> Option<String> {
         }
         text.push('\n');
     }
-    if project.join(".siecode/local.sqlite").is_file() {
+    if memory::exists(project) {
         for row in edit_check::still_left(project) {
             let _ = writeln!(text, "Still named after an edit removed it: {row}");
         }
@@ -92,26 +92,18 @@ pub fn tell(project: &Path, session: &str) -> Option<String> {
 /// The project's files that Git calls changed or new, the latest first. Temporary work can be
 /// thousands of files, which would hide them, so Git does not look into it.
 fn changed(project: &Path) -> Vec<String> {
-    // Asking must not make a memory for a project that has none.
-    let db = project.join(".siecode/local.sqlite").is_file();
-    let db = db.then(|| memory::database(project).ok()).flatten();
-    let scope = project_search::Scope::read(project, db.as_ref());
+    let db = memory::exists(project).then(|| memory::database(project).ok());
+    let scope = project_search::Scope::read(project, db.flatten().as_ref());
     let folders = std::fs::read_dir(project).into_iter().flatten().flatten();
     let aside = folders
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| name == ".siecode" || scope.scratch(&format!("{name}/")))
-        .map(|name| format!(":(exclude,literal){name}"));
-    let output = review::git(project).and_then(|mut git| {
-        git.args(["status", "--porcelain", "-z", "--untracked-files=all"])
-            .args(["--", "."])
-            .args(aside)
-            .output()
-            .map_err(|error| error.to_string())
-    });
-    let Some(output) = output.ok().filter(|output| output.status.success()) else {
-        return Vec::new();
-    };
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        .map(|name| format!(":(exclude,literal){name}"))
+        .collect::<Vec<_>>();
+    let mut question = vec!["status", "--porcelain", "-z", "--untracked-files=all"];
+    question.extend(["--", "."]);
+    question.extend(aside.iter().map(String::as_str));
+    let text = review::ask(project, &question).unwrap_or_default();
     let mut parts = text.split('\0').filter(|part| part.len() > 3);
     let mut found = Vec::new();
     while let Some(part) = parts.next() {
@@ -224,8 +216,12 @@ mod tests {
         assert!(!before.contains("Still named"), "{before}");
         // An edit removes two fields that a string still names, and then one string goes.
         fs::write(root.join("Rain.cs"), "class Rain\n{\n}\n").unwrap();
-        let after = "class Rain\n{\n}\n";
-        let notice = edit_check::after_edit(root, "Edit", "Rain.cs", rain, after).unwrap();
+        let edited = edit_check::Changed {
+            path: "Rain.cs".into(),
+            before: rain.into(),
+            after: "class Rain\n{\n}\n".into(),
+        };
+        let notice = edit_check::after_edit(root, "Edit", &[edited]).unwrap();
         assert!(notice.contains("_wind is no longer defined"), "{notice}");
         fs::write(root.join("Checks.cs"), checks.replace("\"_wind\"", "\"x\"")).unwrap();
         fs::remove_file(root.join("Old.cs")).unwrap();

@@ -475,9 +475,9 @@ impl Agent {
 
 /// Settings every Claude Code session gets from SIECode: no credit for Claude in commits and
 /// pull requests, and `siecode hook` after each edit and command, which tells the agent what
-/// still names a definition it removed, and after a compaction, where the work stands. SIECode starts Claude Code without the user's own settings files, so
-/// a preference kept there does not reach it. `includeCoAuthoredBy` is the older name of the
-/// setting.
+/// still names a definition it removed, and after a compaction, where the work stands. SIECode
+/// starts Claude Code without the user's own settings files, so a preference kept there does not
+/// reach it. `includeCoAuthoredBy` is the older name of the setting.
 pub fn claude_settings(program: &str) -> String {
     let mut settings = serde_json::json!({
         "attribution": {"commit": "", "pr": ""},

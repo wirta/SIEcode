@@ -307,6 +307,16 @@ impl Codex {
         self.follow(started, turn)
     }
 
+    /// Keep how a command ended, and check what it left behind.
+    fn command_ended(&self, item: &Value) -> Option<String> {
+        let command = item["command"].as_str().unwrap_or_default();
+        let failed = item["status"] == "failed";
+        let output = item["aggregatedOutput"].as_str().unwrap_or_default();
+        crate::brief::ended(&self.project, &self.thread, command, failed, output);
+        let ran = Duration::from_millis(item["durationMs"].as_u64()?);
+        crate::edit_check::after_command(&self.project, "Codex", command, ran)
+    }
+
     /// Follow the turn that request `started` began until Codex completes it.
     fn follow(&mut self, mut started: u64, turn: &Turn<'_>) -> Result<Inspection, String> {
         let mut limits = Value::Null;
@@ -439,32 +449,13 @@ impl Codex {
                                 })
                                 .collect();
                             notices.extend(tell_codex(
-                                crate::edit_check::check_change(&self.project, &changed),
+                                crate::edit_check::after_edit(&self.project, "Codex", &changed),
                                 turn,
                             ));
                         }
                         // One that failed may have changed files before it did.
                         "commandExecution" if completed && self.check_edits => {
-                            let command = item["command"].as_str().unwrap_or_default();
-                            crate::brief::ended(
-                                &self.project,
-                                &self.thread,
-                                command,
-                                item["status"] == "failed",
-                                item["aggregatedOutput"].as_str().unwrap_or_default(),
-                            );
-                            let ran = item["durationMs"].as_u64().map(Duration::from_millis);
-                            if let Some(ran) = ran {
-                                notices.extend(tell_codex(
-                                    crate::edit_check::after_command(
-                                        &self.project,
-                                        "Codex",
-                                        command,
-                                        ran,
-                                    ),
-                                    turn,
-                                ));
-                            }
+                            notices.extend(tell_codex(self.command_ended(item), turn));
                         }
                         "fileChange" => {
                             changes.insert(id.to_owned(), item["changes"].clone());
