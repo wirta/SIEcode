@@ -463,16 +463,23 @@ fn structured_read(call: &Call) -> Option<Location> {
     Some(Location::new(&path, lines))
 }
 
-/// What a command that only starts PowerShell with `-Command` has it run, or the command.
+/// What a command that only starts a shell has it run, or the command. Codex on Windows starts
+/// PowerShell or `cmd`, and one may start the other.
 pub(crate) fn script(command: &str) -> &str {
     static WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)^.*?(?:powershell|pwsh)(?:\.exe)?['"]?\s+[^;]*?-command\s+"#).unwrap()
+        Regex::new(
+            r#"(?ix)^ (?:&\s*)? (?: "[^"]*[\\/] | '[^']*[\\/] | [^\s"';&|]*[\\/] | ["'] )?
+            (?: (?:powershell|pwsh)(?:\.exe)?["']? \s+ [^;&|]*? -command
+              | cmd(?:\.exe)?["']? \s+ (?:/\S+\s+)*? /{1,2}c
+              | (?:ba|z)?sh(?:\.exe)?["']? \s+ -l?c ) \s+"#,
+        )
+        .expect("shell wrapper pattern")
     });
-    let command = command.trim();
-    WRAPPER.find(command).map_or(command, |prefix| {
-        let body = &command[prefix.end()..];
-        unquote(body)
-    })
+    let mut command = command.trim();
+    while let Some(prefix) = WRAPPER.find(command) {
+        command = unquote(command[prefix.end()..].trim());
+    }
+    command
 }
 
 /// Split literal statements, keeping quoted paths and search patterns intact.

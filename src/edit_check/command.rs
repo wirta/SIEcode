@@ -264,6 +264,8 @@ mod tests {
             "echo \"a > b\"",
             "LC_ALL=C sort names.txt | uniq -c",
             r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command 'rg -n "fn main" src'"#,
+            r#""C:\WINDOWS\system32\cmd.exe" /d /c 'type src\main.rs'"#,
+            "bash -lc 'ls src'",
         ] {
             assert!(only_reads(command), "{command}");
         }
@@ -281,6 +283,9 @@ mod tests {
             "Set-Content a.txt b",
             "cat a | tee b",
             r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command 'python tools/rename.py'"#,
+            r#""C:\WINDOWS\system32\cmd.exe" /c 'python tools\rename.py'"#,
+            // What comes before another shell counts too.
+            "rm src/old.rs; powershell -Command 'ls'",
             "",
         ] {
             assert!(!only_reads(command), "{command}");
@@ -301,6 +306,9 @@ mod tests {
             "git add -A && git -C sub commit --amend --no-edit",
             "git commit -m \"$(cat <<'EOF'\nFix `it` (again)\nEOF\n)\"",
             "python tools/fix.py; git.exe commit -F message.txt",
+            // As Codex on Windows writes it.
+            r#""C:\\WINDOWS\\System32\\cmd.exe" /c 'git add -A && git commit -q -m "Fix it"'"#,
+            r#""C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe" -Command "cmd.exe /c 'git add -A && git commit -q -m \"Fix it\"'""#,
         ] {
             assert!(commits(command), "{command}");
         }

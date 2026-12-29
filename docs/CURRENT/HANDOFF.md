@@ -24,7 +24,14 @@ Results of the first two are in
 [performance](../performance.md#search-ranking-and-the-check-of-a-commit-29-december-2026).
 With this code 221 Rust tests passed, with eight ignored, and formatting and
 Clippy are clean. The release program passed the checks in
-[development](../development.md#before-handing-over) before the PHP fix.
+[development](../development.md#before-handing-over) before the PHP fix and the
+one below.
+
+In live sessions the notice after a commit reached Claude Code once and Codex
+three times of three, and both quoted it. In the first Codex session it was
+missing: Codex on Windows runs a command through `cmd`, Git Bash or one shell
+inside another, and SIECode only looked inside PowerShell. `friction::script`
+now looks inside all of them.
 
 What 0.15.0 brought:
 
@@ -88,15 +95,14 @@ incomplete, and cost the same where it was complete.
 
 Not verified:
 
-- The Codex notice and brief in a live Codex session. The bridge is tested with
-  a simulated server only.
+- The Codex brief after a compaction, and the notice of what a command left
+  behind, in a live Codex session. The bridge is tested with a simulated server.
 - A click through SETTINGS > PROJECT by a person. Adding, removing and
   correcting labels is tested in code, and the page was checked by screenshot.
 - A gain from the notice after an edit or a command. In every trial so far the
   agent had already searched for the same places.
 - The effect of the brief after a compaction on the work that follows it.
-- The notice after a commit in a live agent session, and whether an agent does
-  better work with it.
+- Whether an agent does better work with the notice after a commit.
 
 ## Known gaps
 
