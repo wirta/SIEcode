@@ -11,6 +11,23 @@ no size, so it keeps its last frame. In 24 openings each, normal, maximized and
 with OpenGL, no picture of the screen showed the stretched buttons. With
 0.15.0's code, 23 pictures of 24 openings did.
 
+After 0.15.1, committed but not released:
+
+- **The check of a commit.** After a command that commits, the agent is told
+  which long functions grew, which new functions do the same as another and
+  which code the commit spreads to several places (`edit_check::commit`).
+- **`find` ranking.** Common words are left out, word endings do not matter, and
+  a file's own rank and name count. `tests/find_commit_benchmark.py` measures it.
+- **PHP.** A letter such as "é" right after a short tag no longer stops the index.
+
+Results of the first two are in
+[performance](../performance.md#search-ranking-and-the-check-of-a-commit-29-december-2026).
+With this code 221 Rust tests passed, with eight ignored, and formatting and
+Clippy are clean. The release program passed the checks in
+[development](../development.md#before-handing-over) before the PHP fix.
+
+What 0.15.0 brought:
+
 - **Index scope.** The project's code, its data and scratch have limits of their
   own, so data and temporary copies no longer push code out of the map.
   SETTINGS > MEMORY shows how full each part is and what was left out.
@@ -78,6 +95,8 @@ Not verified:
 - A gain from the notice after an edit or a command. In every trial so far the
   agent had already searched for the same places.
 - The effect of the brief after a compaction on the work that follows it.
+- The notice after a commit in a live agent session, and whether an agent does
+  better work with it.
 
 ## Known gaps
 
@@ -96,9 +115,9 @@ Not verified:
 
 ## Postponed by the user's agreement
 
-A check before each commit, reminders of the user's earlier decisions, hints
-about repeated errors, comparing images, build and test commands in the project
-settings, and a switch for the edit check.
+Reminders of the user's earlier decisions, hints about repeated errors,
+comparing images, build and test commands in the project settings, and a switch
+for the edit check.
 
 ## Unresolved from 0.14.0
 

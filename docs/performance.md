@@ -13,6 +13,48 @@ Record the test machine, versions, method, number of repeats, and the median and
 
 Private projects are mentioned here only in general terms, without their names, files or figures.
 
+## Search ranking and the check of a commit, 29 December 2026
+
+Not released yet. Windows 11 build 26300, release profile. "Before" ranks as 0.15.1 does.
+
+### Search ranking
+
+`tests/find_commit_benchmark.py` asks `find` for the files that a commit changed, with the
+commit's title as the query and the project as it was before all the commits asked about. The
+rules were chosen on five projects and then checked on five others. Both used the last 170
+commits of public clones.
+
+| Projects | Searches | Right file first | In the first 3 | In the first 10 | Mean 1/rank |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Chosen on (Flask, Composer, SIECode, Polly, Hono), before | 294 | 23% | 34% | 60% | 0.329 |
+| The same, after | 294 | 41% | 50% | 67% | 0.484 |
+| Checked on (Serilog, Express, HTTPX, Monolog, ripgrep), before | 268 | 33% | 46% | 68% | 0.428 |
+| The same, after | 268 | 47% | 60% | 81% | 0.566 |
+
+Leaving out common words gave most of it (mean 1/rank 0.334 to 0.430 on the first group), then
+word endings (0.452), then the file's own rank and name (0.488). Four further ideas gave nothing
+and were left out: matching whole words only, prefix matches in the text index, a bonus for how
+many of the words a file has, and one for a file named after two adjacent words. Serilog, with 13
+searches, did not improve, and Flask has fewer right files in the first ten. A title is not a
+query that an agent wrote.
+
+### The check of a commit
+
+Commits were made again one by one in a copy of their project, and `siecode hook` was asked after
+each. In 157 commits with code of six public projects (Flask, Hono, HTTPX, Monolog, Polly and
+ripgrep) it spoke after two, both of ripgrep: a new function with the body of the one beside it,
+and a piece of code that stood in three places. In 35 commits of SIECode it spoke after ten. One
+was the 0.15.0 feature commit: it named the test for the index that was written five times and
+three long functions, which had been found by hand before the release. Each of these notices was
+read and was true. Whether an agent then does better work was not measured.
+
+In a large private project the first rules told every use of a pattern that the project already
+repeats everywhere. Since then a repetition counts only when the commit spreads it, and the notices
+there are mostly about long functions that grew. The hook took a median of 0.6 to 0.9 s after a
+commit in the public projects. In the large one it takes a few seconds and can reach its limit.
+
+`find` takes no longer than before, in small projects and in the large one.
+
 ## Agent trials of 0.15.0, 29 December 2026
 
 One round of `tests/agent_regression.py` compared 0.13.4, whose map and edit check equal 0.14.0's,

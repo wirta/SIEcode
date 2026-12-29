@@ -193,6 +193,26 @@ Claude Code hears it through a hook that SIECode sets up for the sessions it sta
 its turn runs and the local agent in the result of the edit or command. Most changes remove
 nothing, and then nothing is said. Commands left running in the background are not checked.
 
+### A look at each commit
+
+When an agent commits, SIECode compares the code with what it was before and tells the agent what
+the commit made harder to maintain, while it still knows the code:
+
+```text
+SIECode compared the committed code with the code before it. If one of these is not intended, fix it in a new commit:
+Long functions that grew:
+  shop::checkout  src/shop.rs:40: 171 lines, 32 more
+Functions that do the same:
+  desk::short  src/desk.rs:170, shop::clean  src/shop.rs:520
+The same code in several places:
+  project.join(".shop/orders.db").is_file()
+    5 places: src/brief.rs:22, :77, :96, src/desk.rs:64, :555
+```
+
+It never stops a commit. Code that was only moved does not count, nor do tests, archives or code
+that the project already repeated in many places. Most commits have nothing of this, and then
+nothing is said.
+
 ### Where the work stands after compaction
 
 When Claude Code or Codex compacts a conversation, SIECode looks up and tells the agent what the

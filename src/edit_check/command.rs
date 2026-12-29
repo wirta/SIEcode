@@ -1,9 +1,9 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Which of an agent's shell commands can have changed code. Looking at every file after a
-//! command that only reads would make the agent wait for nothing. When a command is not
-//! understood, it counts as one that may have changed something.
+//! Which of an agent's shell commands can have changed code, and which commit it. Looking at
+//! every file after a command that only reads would make the agent wait for nothing. When a
+//! command is not understood, it counts as one that may have changed something.
 
 use crate::friction::{READ_PROGRAMS, SEARCH_PROGRAMS, script};
 use regex::Regex;
@@ -230,8 +230,18 @@ pub fn work(command: &str) -> Vec<String> {
 /// Whether a command has Git put other versions of files in place, which says nothing about
 /// what the agent changed.
 pub fn moves_versions(command: &str) -> bool {
+    asks_git(command, GIT_MOVES)
+}
+
+/// Whether a command makes a commit.
+pub fn commits(command: &str) -> bool {
+    asks_git(command, &["commit"])
+}
+
+/// Whether a command asks Git for one of these.
+fn asks_git(command: &str, wanted: &[&str]) -> bool {
     programs(command).iter().any(|words| {
-        program(&words[0]) == "git" && git(words).is_some_and(|asked| GIT_MOVES.contains(&asked))
+        program(&words[0]) == "git" && git(words).is_some_and(|asked| wanted.contains(&asked))
     })
 }
 
@@ -285,6 +295,17 @@ mod tests {
         }
         for command in ["git commit -m 'git checkout main'", "git apply a.patch"] {
             assert!(!moves_versions(command), "{command}");
+        }
+        for command in [
+            "git commit -m 'Fix it'",
+            "git add -A && git -C sub commit --amend --no-edit",
+            "git commit -m \"$(cat <<'EOF'\nFix `it` (again)\nEOF\n)\"",
+            "python tools/fix.py; git.exe commit -F message.txt",
+        ] {
+            assert!(commits(command), "{command}");
+        }
+        for command in ["git log --grep commit", "echo 'git commit'", "git status"] {
+            assert!(!commits(command), "{command}");
         }
     }
 }

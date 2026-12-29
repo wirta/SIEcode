@@ -461,6 +461,19 @@ export { ids, view as View };
 }
 
 #[test]
+fn any_character_can_follow_a_short_php_tag() {
+    for text in [
+        "<?été(); function helper() {}",
+        "<? é(); function helper() {}",
+        "<?PHP function helper() {}",
+    ] {
+        definition(&parse("a.php", text), "helper");
+    }
+    // Text that is no code at all.
+    parse("a.php", "<?éé");
+}
+
+#[test]
 fn php_namespaces_classes_and_hooks_are_followed() {
     let text = r#"<?php
 /**

@@ -14,8 +14,10 @@ mod tokens;
 mod typed;
 
 use crate::short_text;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use tokens::{Groups, Kind, Token, tokenize};
+use tokens::tokenize;
+pub use tokens::{Groups, Kind, Token};
 
 /// Raise this when the same source starts to give different facts.
 pub const VERSION: i64 = 6;
@@ -352,6 +354,32 @@ pub fn family(path: &str) -> &'static str {
     language(path).map_or("", |language| language.root)
 }
 
+/// The part of a file that is code, with the same positions: outside its tags a PHP file is the
+/// page it prints.
+fn code(text: &str, style: Style) -> Cow<'_, str> {
+    match style {
+        Style::Php => Cow::Owned(php::code(text)),
+        _ => Cow::Borrowed(text),
+    }
+}
+
+fn minified(text: &str) -> bool {
+    text.len() / text.lines().count().max(1) >= MAX_LINE_AVERAGE
+}
+
+/// The tokens of a file's code, without comments, and its matching brackets. None for a file that
+/// the parser does not read.
+pub fn tokens(path: &str, text: &str) -> Option<(Vec<Token>, Groups)> {
+    let style = language(path)?.style;
+    let code = code(text, style);
+    if minified(&code) {
+        return None;
+    }
+    let (tokens, _) = tokenize(&code, style);
+    let groups = Groups::new(&tokens);
+    Some((tokens, groups))
+}
+
 pub fn parse(path: &str, text: &str) -> Parsed {
     parse_as(path, text, None)
 }
@@ -363,19 +391,13 @@ pub fn parse_as(path: &str, text: &str, tests: Option<bool>) -> Parsed {
     };
     let style = language.style;
     let (root, module) = module_path(path, language);
-    // Outside its tags a PHP file is the page it prints.
-    let code;
-    let text = if style == Style::Php {
-        code = php::code(text);
-        code.as_str()
-    } else {
-        text
-    };
+    let code = code(text, style);
+    let text = code.as_ref();
     let mut parsed = Parsed {
         test: tests.unwrap_or_else(|| test_pattern(path).is_some()),
         ..Parsed::default()
     };
-    if text.len() / text.lines().count().max(1) < MAX_LINE_AVERAGE {
+    if !minified(text) {
         let (tokens, docs) = tokenize(text, style);
         let mut parser = Parser {
             final_pass: false,

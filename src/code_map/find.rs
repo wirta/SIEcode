@@ -23,11 +23,42 @@ pub(super) fn name_words(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The words of a file's name or path that a query has too, by their place in the query. A
+/// shorter word, such as "in", begins too many names.
+fn named_with(name: &str, words: &[String]) -> impl Iterator<Item = usize> {
+    let parts = name_words(name);
+    let named = move |word: &String| parts.iter().any(|part| part.starts_with(word.as_str()));
+    let words = words.iter().enumerate();
+    words
+        .filter(move |(_, word)| word.len() > 2 && named(word))
+        .map(|(at, _)| at)
+}
+
 /// The words of a query, each once, and how much each says: a word that many definitions have
 /// says little.
 struct Query {
+    asked: Vec<String>,
+    /// The same words without their endings, as names and lines are searched for them.
     words: Vec<String>,
     weights: Vec<usize>,
+}
+
+/// What a file's rank adds to its places: this much for the first, and less for each after it.
+const FIRST_FILE: usize = 20;
+
+impl Query {
+    /// What a file adds to the score of a place in it: how well its whole text matches, and which
+    /// of the words its path names. `rank` counts from zero.
+    fn file(&self, path: &str, rank: Option<usize>) -> usize {
+        // One word finds what is called by it, wherever that is.
+        if self.words.len() < 2 {
+            return 0;
+        }
+        let named: usize = named_with(path, &self.words)
+            .map(|at| self.weights[at])
+            .sum();
+        named * 3 / 2 + rank.map_or(0, |rank| FIRST_FILE * 4 / (4 + rank))
+    }
 }
 
 /// A place that `find` may show.
@@ -54,17 +85,32 @@ fn query_words(query: &str) -> Result<Vec<String>, String> {
         return Err("Use at most 256 bytes for a find query.".into());
     }
     let mut seen = HashSet::new();
-    let words: Vec<_> = query
+    let mut words: Vec<_> = query
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase)
         .filter(|s| seen.insert(s.clone()))
-        .take(12)
         .collect();
+    // Names have the letters of "in" or "a" in them everywhere.
+    if !words.iter().all(|word| project_search::common(word)) {
+        words.retain(|word| !project_search::common(word));
+    }
+    words.truncate(12);
     if words.is_empty() || query == "--more" {
         return Err("find needs words to look for".into());
     }
     Ok(words)
+}
+
+/// A word without its ending, so that "restoring" finds `restore` too. Words are searched for as
+/// parts of names and lines, so what is left only has to begin them.
+fn stem(word: &str) -> &str {
+    ["ing", "ied", "ies", "ed", "es", "s", "e"]
+        .iter()
+        .filter_map(|ending| word.strip_suffix(ending))
+        // A "string" is not a `str`, and an "address" has no plural here.
+        .find(|rest| rest.len() >= 4 && !rest.ends_with('s'))
+        .unwrap_or(word)
 }
 
 /// The line of an outline with the most of these words, from just before the first of them.
@@ -283,7 +329,7 @@ impl Map<'_> {
         let words = query_words(target.strip_prefix("--more ").unwrap_or(target).trim())?;
         let (query, candidates) = self.defined_with(words)?;
         let candidates = self.with_text(&query, candidates, expanded)?;
-        let words = &query.words;
+        let words = &query.asked;
         let worked = agent_history::worked_in(project, &words.join(" ")).unwrap_or_default();
         let candidates = promoted(candidates, words, worked.familiar.as_deref());
         let mut text = best_matches(&candidates, expanded);
@@ -321,10 +367,14 @@ impl Map<'_> {
     }
 
     /// The definitions named or documented with the words, and what each word is worth.
-    fn defined_with(&self, words: Vec<String>) -> Result<(Query, Vec<Candidate>), String> {
+    fn defined_with(&self, asked: Vec<String>) -> Result<(Query, Vec<Candidate>), String> {
+        let words: Vec<String> = match asked.as_slice() {
+            [_] => asked.clone(),
+            asked => asked.iter().map(|word| stem(word).to_owned()).collect(),
+        };
         let mut ranked: HashMap<i64, (usize, Symbol)> = HashMap::new();
         let mut weights = Vec::new();
-        for word in &words {
+        for (word, asked) in words.iter().zip(&asked) {
             let found = self.symbols(
                 "NOT s.test AND s.kind NOT IN ('impl', 'field') AND
                  (instr(lower(s.name), ?1) > 0 OR instr(lower(s.doc), ?1) > 0)",
@@ -335,9 +385,9 @@ impl Map<'_> {
             weights.push(weight);
             for symbol in found {
                 let name = symbol.name.to_lowercase();
-                let score = if name == *word && words.len() == 1 {
+                let score = if name == *asked && words.len() == 1 {
                     10_000
-                } else if name == *word {
+                } else if name == *asked {
                     5 * weight
                 } else if name.contains(word.as_str()) {
                     4 * weight
@@ -347,7 +397,8 @@ impl Map<'_> {
                 ranked.entry(symbol.id).or_insert((0, symbol)).0 += score;
             }
         }
-        let pairs: Vec<_> = words.windows(2).map(|p| p.concat()).collect();
+        let pairs = asked.iter().zip(&words[1..]);
+        let pairs: Vec<_> = pairs.map(|(one, next)| format!("{one}{next}")).collect();
         let candidates = ranked.into_values().map(|(mut score, symbol)| {
             let name = symbol.name.to_lowercase().replace('_', "");
             if let Some(position) = pairs.iter().position(|pair| name.contains(pair)) {
@@ -368,7 +419,12 @@ impl Map<'_> {
             }
         });
         let candidates = candidates.collect();
-        Ok((Query { words, weights }, candidates))
+        let query = Query {
+            asked,
+            words,
+            weights,
+        };
+        Ok((query, candidates))
     }
 
     /// The candidates with those from the files whose text has the words, the best first.
@@ -379,7 +435,7 @@ impl Map<'_> {
         expanded: bool,
     ) -> Result<Vec<Candidate>, String> {
         let words = &query.words;
-        let files = project_search::best_files(self.db, &words.join(" "), 40)?;
+        let files = project_search::best_files(self.db, &query.asked.join(" "), 40)?;
         let mut bodies = Vec::new();
         for (rank, file) in (1..).zip(&files) {
             let path = &file.path;
@@ -404,11 +460,17 @@ impl Map<'_> {
             let with_code = words.len() >= 2 && symbols.iter().any(Symbol::is_function);
             let Mentions { lines, code } = mentions(&file.body, query, with_code);
             bodies.extend(implementations(rank, &symbols, &code, query));
-            candidates.extend(best_lines(rank, path, &symbols, lines, words));
+            candidates.extend(best_lines(rank, path, &symbols, lines, &query.asked));
         }
         let scratch = files.iter().filter(|file| file.scratch);
         let scratch: HashSet<&str> = scratch.map(|file| file.path.as_str()).collect();
+        let ranks: HashMap<&str, usize> = files.iter().map(|f| f.path.as_str()).zip(0..).collect();
+        let mut worth: HashMap<String, usize> = HashMap::new();
         for candidate in candidates.iter_mut().chain(&mut bodies) {
+            let path = &candidate.path;
+            candidate.score += *worth
+                .entry(path.clone())
+                .or_insert_with(|| query.file(path, ranks.get(path.as_str()).copied()));
             if scratch.contains(candidate.path.as_str()) {
                 candidate.score /= 4;
             } else if self.labels.history(&candidate.path) {
@@ -437,13 +499,8 @@ impl Map<'_> {
         let mut named: Vec<(usize, String)> = files
             .into_iter()
             .filter_map(|(path, held)| {
-                let name = name_words(path.rsplit('/').next().unwrap_or(&path));
-                // A shorter word, such as "in", begins too many names.
-                let matched = words
-                    .iter()
-                    .filter(|word| word.len() > 2)
-                    .filter(|word| name.iter().any(|part| part.starts_with(word.as_str())))
-                    .count();
+                let name = path.rsplit('/').next().unwrap_or(&path);
+                let matched = named_with(name, words).count();
                 (matched > 0
                     && (expanded || words.len() < 3 || matched >= 2 || held == Held::Whole))
                     .then(|| (matched, path + held_as(held)))

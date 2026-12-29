@@ -10,11 +10,14 @@
 //!
 //! An edit tool says which file it changed and what the file held before. A command does not,
 //! so [`after_command`] compares the files that changed on disk while it ran with the text that
-//! the index had of them. That way a script, `sed` and `git apply` are checked alike.
+//! the index had of them. That way a script, `sed` and `git apply` are checked alike. After one
+//! that commits, `commit` also tells which functions grew long and what the commit repeats.
 
 pub mod command;
+mod commit;
 mod definitions;
 mod places;
+mod repeats;
 
 pub use definitions::defines;
 
@@ -67,16 +70,29 @@ pub fn after_edit(project: &Path, by: &str, files: &[Changed]) -> Option<String>
 }
 
 /// As [`after_edit`], for a command that ran for `ran` until now: for every file that changed on
-/// disk meanwhile.
+/// disk meanwhile, and for what the command committed.
 pub fn after_command(project: &Path, by: &str, command: &str, ran: Duration) -> Option<String> {
-    if command::only_reads(command) || !memory::exists(project) {
+    if !memory::exists(project) {
         return None;
     }
+    let since =
+        Duration::from_nanos(project_search::now().max(0) as u64).saturating_sub(ran + SLACK);
+    let left = (!command::only_reads(command))
+        .then(|| after_change(project, by, command, since))
+        .flatten();
+    let committed = command::commits(command)
+        .then(|| commit::check(project, by, since))
+        .flatten();
+    match (left, committed) {
+        (Some(left), Some(committed)) => Some(format!("{left}\n{committed}")),
+        (left, committed) => left.or(committed),
+    }
+}
+
+/// What a command left behind that began at `since`, in Unix time.
+fn after_change(project: &Path, by: &str, command: &str, since: Duration) -> Option<String> {
     let began = Instant::now();
-    let since = Duration::from_nanos(project_search::now().max(0) as u64)
-        .saturating_sub(ran + SLACK)
-        .as_nanos() as i64;
-    let (outcome, notice) = match changed_since(project, since) {
+    let (outcome, notice) = match changed_since(project, since.as_nanos() as i64) {
         Err(error) => (error, None),
         // Moving between versions changes files on both sides of a name.
         Ok(_) if command::moves_versions(command) => ("moved between versions".into(), None),

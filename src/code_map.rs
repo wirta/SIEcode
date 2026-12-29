@@ -460,6 +460,28 @@ pub fn direct_users(project: &Path, name: &str, cancel: &AtomicBool) -> Option<V
     }))
 }
 
+/// The functions of the project's own code. Those of tests and archives are left out.
+pub fn functions(
+    index: &project_search::Index,
+    cancel: &AtomicBool,
+) -> Result<Vec<Symbol>, String> {
+    let map = Map::new(index, cancel)?;
+    let mut found = map.symbols("s.kind IN ('fn', 'method') AND NOT s.test", [])?;
+    found.retain(|symbol| {
+        !map.test_files.contains(&symbol.file) && !map.labels.history(&symbol.path)
+    });
+    Ok(found)
+}
+
+/// The groups of functions whose bodies do the same, as `duplicates` finds them.
+pub fn copies(
+    index: &project_search::Index,
+    cancel: &AtomicBool,
+) -> Result<Vec<Vec<Symbol>>, String> {
+    let (groups, _) = Map::new(index, cancel)?.copies()?;
+    Ok(groups)
+}
+
 /// The most files the memory map shows; a larger project shows its largest files.
 const MAX_GRAPH: usize = 400;
 
@@ -584,16 +606,17 @@ pub fn command(project: &Path, text: &str) -> Result<String, String> {
     query(project, operation, target, to, "command line", &cancel)
 }
 
+/// A definition in the project.
 #[derive(Clone, Debug)]
-struct Symbol {
+pub struct Symbol {
     id: i64,
     file: i64,
-    path: String,
+    pub path: String,
     scope: String,
     name: String,
     kind: String,
-    line: usize,
-    end_line: usize,
+    pub line: usize,
+    pub end_line: usize,
     signature: String,
     doc: String,
     returns: String,
@@ -628,7 +651,7 @@ impl Symbol {
         join(&self.scope, &self.name)
     }
 
-    fn label(&self) -> String {
+    pub fn label(&self) -> String {
         shown(&self.full())
     }
 
@@ -1304,12 +1327,9 @@ impl<'a> Map<'a> {
             .pop())
     }
 
-    fn duplicates(&self, target: &str) -> Result<String, String> {
-        let terms: Vec<_> = target
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect();
+    /// The groups of functions with the same normalized body, and how many more groups are left
+    /// out because all but one of their functions are in archives.
+    fn copies(&self) -> Result<(Vec<Vec<Symbol>>, usize), String> {
         let sql = format!(
             "SELECT {SYMBOL_COLUMNS}, s.body_hash {SYMBOL_FROM} WHERE s.body_hash IN
             (SELECT body_hash FROM code_symbols WHERE body_hash IS NOT NULL
@@ -1325,13 +1345,24 @@ impl<'a> Map<'a> {
             group.retain(|symbol| !self.labels.history(&symbol.path));
         }
         groups.retain(|_, group| group.len() > 1);
-        let archived = match all - groups.len() {
+        let archived = all - groups.len();
+        Ok((groups.into_values().collect(), archived))
+    }
+
+    fn duplicates(&self, target: &str) -> Result<String, String> {
+        let terms: Vec<_> = target
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        let (groups, archived) = self.copies()?;
+        let archived = match archived {
             0 => String::new(),
             1 => "1 group in archives left out.\n".into(),
             more => format!("{more} groups in archives left out.\n"),
         };
         let mut matches: Vec<_> = groups
-            .into_values()
+            .into_iter()
             .filter(|group| {
                 group.iter().any(|s| {
                     let text = format!("{} {} {}", s.label(), s.path, s.doc).to_lowercase();

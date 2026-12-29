@@ -161,6 +161,28 @@ fn find_keeps_strong_locations_despite_noise_and_allows_expansion() {
 }
 
 #[test]
+fn find_looks_past_common_words_and_endings_and_at_the_files_name() {
+    let noise = (0..40)
+        .map(|i| format!("def with_the_main_{i}(): pass\n"))
+        .collect::<String>();
+    let root = project(&[
+        ("noise.py", &noise),
+        (
+            "window.py",
+            "def paint():\n    pass\n\ndef restore():\n    paint()\n",
+        ),
+        ("other.py", "def restore():\n    pass\n"),
+    ]);
+    let answer = ask(&root, "find restoring the windows with a frame");
+    let best = answer.lines().nth(1).unwrap_or_default();
+    assert!(best.contains("window::restore  window.py:4"), "{answer}");
+    assert!(!answer.contains("noise.py"), "{answer}");
+    // A name that is itself a common word is still found.
+    std::fs::write(root.path().join("from.py"), "def into(): pass\n").unwrap();
+    assert!(ask(&root, "find into").contains("from::into  from.py:1"));
+}
+
+#[test]
 fn find_names_the_function_whose_code_uses_the_words_not_a_quote_or_comment() {
     let root = project(&[
         (

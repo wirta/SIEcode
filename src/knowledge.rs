@@ -11,7 +11,7 @@
 //! as needing a check instead of being trusted or silently dropped. Lines that only moved are
 //! found again. Facts are primary data in the project's memory database, not part of the index
 //! that is rebuilt.
-use crate::file_review;
+use crate::{file_review, project_search};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -98,14 +98,11 @@ pub fn reminder(project: &Path, prompt: &str) -> Option<String> {
 /// Explicit searches accept short names too. For unsolicited reminders avoid
 /// common prose, but allow specific terms in the body as well as the subject.
 fn matching(db: &Connection, words: &str, proactive: bool) -> Result<Vec<i64>, String> {
+    /// Words that most requests and notes have, besides those of any sentence.
     const COMMON: &[&str] = &[
-        "and", "the", "for", "from", "with", "that", "this", "what", "how", "can", "you", "please",
-        "check", "run", "use", "when", "make", "why", "are", "was", "has", "should", "our", "have",
-        "does", "about", "into", "not", "which", "where", "will", "project", "code", "test",
-        "tests", "file", "files", "fix", "new", "old", "change", "changes", "work", "find", "need",
-        "using", "before", "after", "current", "now", "same", "only", "first", "last", "measured",
-        "tested", "inferred", "recheck", "would", "could", "there", "your", "these", "then",
-        "than",
+        "please", "check", "run", "use", "make", "project", "code", "test", "tests", "file",
+        "files", "fix", "new", "old", "change", "changes", "work", "find", "need", "using",
+        "current", "now", "same", "first", "last", "measured", "tested", "inferred", "recheck",
     ];
     let mut terms = Vec::new();
     let mut identifiers = Vec::new();
@@ -117,6 +114,7 @@ fn matching(db: &Connection, words: &str, proactive: bool) -> Result<Vec<i64>, S
         let term = word.to_lowercase();
         if proactive
             && (term.len() < 3
+                || project_search::common(&term)
                 || COMMON.contains(&term.as_str())
                 || !term.chars().any(char::is_alphabetic))
         {

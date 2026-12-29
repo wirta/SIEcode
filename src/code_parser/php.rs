@@ -53,14 +53,15 @@ pub fn code(text: &str) -> String {
         if open >= bytes.len() {
             break;
         }
-        let length =
-            if text[open..].len() >= 5 && text[open..open + 5].eq_ignore_ascii_case("<?php") {
-                5
-            } else if text[open..].starts_with("<?=") {
-                3
-            } else {
-                2
-            };
+        // Compared as bytes, since any character can follow a short tag.
+        let tag = &bytes[open..];
+        let length = if tag.len() >= 5 && tag[..5].eq_ignore_ascii_case(b"<?php") {
+            5
+        } else if tag.starts_with(b"<?=") {
+            3
+        } else {
+            2
+        };
         blank(&mut out, &bytes[open..open + length]);
         at = open + length;
         // Inside: find the closing tag outside strings and block comments.

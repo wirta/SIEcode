@@ -674,6 +674,19 @@ pub fn rebuild(project: &Path, cancel: &AtomicBool) -> Result<String, String> {
     Ok(format!("Indexed {} files.", index.files))
 }
 
+/// Whether a word joins others in a sentence and says nothing about what is looked for.
+pub fn common(word: &str) -> bool {
+    const COMMON: &[&str] = &[
+        "a", "about", "after", "an", "and", "are", "as", "at", "be", "been", "before", "by", "can",
+        "could", "do", "does", "for", "from", "has", "have", "how", "if", "in", "into", "is", "it",
+        "its", "no", "not", "of", "on", "only", "or", "our", "should", "so", "such", "than",
+        "that", "the", "their", "them", "then", "there", "these", "they", "this", "those", "to",
+        "too", "was", "were", "what", "when", "where", "which", "while", "who", "why", "will",
+        "with", "without", "would", "you", "your",
+    ];
+    COMMON.contains(&word)
+}
+
 /// The words of a query as a full-text match for any of them.
 pub(crate) fn match_any(query: &str) -> Result<String, String> {
     let terms = query

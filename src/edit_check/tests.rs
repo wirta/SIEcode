@@ -12,7 +12,7 @@ const RENDERER: &str = "class Renderer\n{\n    private int _rippleVertices;\n   
 const CHECKS: &str = "class Checks\n{\n    void Run(Renderer renderer)\n    {\n        var count = Field<int>(renderer, \"_rippleVertices\");\n        Call(renderer, \"Rain\", 1f, 2);\n        Log(\"Rain falls on _rippleVertices\");\n    }\n}\n";
 
 /// A project with an index, as SIECode keeps it, and the edited file's text before.
-fn indexed(files: &[(&str, &str)]) -> tempfile::TempDir {
+pub(super) fn indexed(files: &[(&str, &str)]) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     for (path, text) in files {
         let path = root.path().join(path);
@@ -656,7 +656,7 @@ fn the_hook_answers_claude_code_with_context_for_the_agent() {
 }
 
 /// What Claude Code tells its hook after a command.
-fn command_event(root: &Path, command: &str, failed: bool) -> Value {
+pub(super) fn command_event(root: &Path, command: &str, failed: bool) -> Value {
     json!({
         "hook_event_name": if failed { "PostToolUseFailure" } else { "PostToolUse" },
         "tool_name": "Bash",
@@ -666,7 +666,7 @@ fn command_event(root: &Path, command: &str, failed: bool) -> Value {
     })
 }
 
-fn told(event: &Value) -> Option<String> {
+pub(super) fn told(event: &Value) -> Option<String> {
     let answer: Value = serde_json::from_str(&answer(&event.to_string(), None)?).unwrap();
     let answer = &answer["hookSpecificOutput"];
     assert_eq!(answer["hookEventName"], event["hook_event_name"]);
