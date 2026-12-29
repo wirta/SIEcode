@@ -1,33 +1,36 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use image::ExtendedColorType;
+use artwork::Drawing;
 use image::codecs::ico::{IcoEncoder, IcoFrame};
-use resvg::usvg::TreeParsing;
-use resvg::{tiny_skia, usvg};
-use std::{env, fs, path::PathBuf, process::Command};
+use image::{ExtendedColorType, ImageFormat, RgbaImage};
+use std::{env, fs, io::Cursor, path::PathBuf, process::Command};
+
+#[path = "src/artwork.rs"]
+mod artwork;
+
+/// The colour that the drawing is filled with.
+const COLOUR: [u8; 3] = [0xFF, 0xDB, 0xC8];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=assets/siecode-mascot.svg");
+    println!("cargo:rerun-if-changed=src/artwork.rs");
     if env::var("CARGO_CFG_TARGET_OS")? != "windows" {
         return Ok(());
     }
 
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let svg = usvg::Tree::from_str(
-        include_str!("assets/siecode-mascot.svg"),
-        &usvg::Options::default(),
-    )?;
-    let mascot = resvg::Tree::from_usvg(&svg);
+    let svg = include_str!("assets/siecode-mascot.svg");
+    let mascot = Drawing::read(svg).ok_or("the mascot's drawing can't be read")?;
     let mut frames = Vec::new();
     for size in [16, 20, 24, 32, 40, 48, 64, 128, 256] {
-        let mut pixels = tiny_skia::Pixmap::new(size, size).unwrap();
-        let scale = size as f32 / mascot.size.width();
-        mascot.render(
-            tiny_skia::Transform::from_scale(scale, scale),
-            &mut pixels.as_mut(),
-        );
-        let png = pixels.encode_png()?;
+        let [r, g, b] = COLOUR;
+        let covered = mascot.coverage(size as usize, size as usize);
+        let pixels = covered.into_iter().flat_map(|part| [r, g, b, part]);
+        let icon = RgbaImage::from_raw(size, size, pixels.collect()).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        icon.write_to(&mut png, ImageFormat::Png)?;
+        let png = png.into_inner();
         if size == 256 {
             fs::write(out.join("window.png"), &png)?;
         }

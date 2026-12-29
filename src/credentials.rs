@@ -3,16 +3,13 @@
 
 //! The API keys of model servers, in Windows Credential Manager. A key is saved for one server
 //! address, so changing the address never sends it to another server.
+use crate::wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
 use windows_sys::Win32::Security::Credentials::{
     CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW,
     CredDeleteW, CredFree, CredReadW, CredWriteW,
 };
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
-}
 
 fn target(server: &str) -> Vec<u16> {
     wide(&format!("SIECode model server {server}"))

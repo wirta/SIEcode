@@ -248,7 +248,7 @@ mod tests {
 
     /// The size of the content of such a window once it is minimized.
     fn minimized_size(kept: bool) -> (i32, i32) {
-        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let class = crate::wide("STATIC");
         let (class, title, null) = (class.as_ptr(), std::ptr::null(), std::ptr::null_mut());
         let mut size = RECT::default();
         // SAFETY: the class exists in every process, and the window belongs to this thread and is

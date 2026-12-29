@@ -3,6 +3,7 @@
 
 //! Colours, type and controls shared by the whole window. The measurements come
 //! from the prototype's rendered page and the button fills from docs/SIECode.pdf.
+use crate::artwork::Drawing;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Response,
     RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
@@ -215,27 +216,29 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
     ctx.request_repaint();
 }
 
-/// The logo in the theme's colour, as an image egui loads once per theme.
-pub fn logo() -> egui::ImageSource<'static> {
-    static LOGOS: std::sync::LazyLock<Vec<Vec<u8>>> = std::sync::LazyLock::new(|| {
+/// Draw the logo in the theme's colour. `kept` holds it as an image of exactly the pixels it
+/// takes on the screen, which is made again when that size changes.
+pub fn logo(ui: &Ui, place: Rect, kept: &mut Option<egui::TextureHandle>) {
+    let scale = ui.pixels_per_point();
+    let place = place.round_to_pixels(scale);
+    let pixels = |points: f32| (points * scale).round().max(1.0) as usize;
+    let size = [pixels(place.width()), pixels(place.height())];
+    if kept.as_ref().is_none_or(|image| image.size() != size) {
         let svg = include_str!("../../assets/siecode-logo.svg");
-        Theme::ALL
-            .iter()
-            .map(|theme| {
-                let [r, g, b, _] = theme.palette().mascot.to_array();
-                svg.replace("#FFDBC8", &format!("#{r:02X}{g:02X}{b:02X}"))
-                    .into_bytes()
-            })
-            .collect()
-    });
-    let theme = current();
-    let index = Theme::ALL
-        .iter()
-        .position(|each| *each == theme)
-        .unwrap_or(0);
-    egui::ImageSource::Bytes {
-        uri: format!("bytes://siecode-logo-{}.svg", theme.key()).into(),
-        bytes: egui::load::Bytes::Static(&LOGOS[index]),
+        let covered = Drawing::read(svg)
+            .expect("the logo's drawing")
+            .coverage(size[0], size[1]);
+        let image = egui::ColorImage {
+            size,
+            pixels: covered.into_iter().map(Color32::from_white_alpha).collect(),
+        };
+        let options = egui::TextureOptions::LINEAR;
+        *kept = Some(ui.ctx().load_texture("logo", image, options));
+    }
+    if let Some(image) = kept {
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        ui.painter()
+            .image(image.id(), place, whole, colors().mascot);
     }
 }
 

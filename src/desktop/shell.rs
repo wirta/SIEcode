@@ -29,7 +29,7 @@ impl Workspace {
             ),
             LOGO * scale,
         );
-        egui::Image::new(theme::logo()).paint_at(ui, place);
+        theme::logo(ui, place, &mut self.logo);
         let head = Rect::from_min_size(
             pos2(rect.left() + margin, rect.top() + HEADER),
             vec2(rect.width() - margin, 47.0),

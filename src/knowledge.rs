@@ -13,7 +13,6 @@
 //! that is rebuilt.
 use crate::{file_review, project_search};
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -659,7 +658,7 @@ fn digest(project: &Path, place: &Place) -> Option<String> {
 }
 
 fn hash(lines: &[&str]) -> String {
-    format!("{:x}", Sha256::digest(lines.join("\n")))
+    crate::sha256::hex(lines.join("\n"))
 }
 
 fn show(place: &Place) -> String {

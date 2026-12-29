@@ -6,6 +6,7 @@
 //! agent does and dozes while it waits for work in the background.
 use super::overview::Kind;
 use super::theme;
+use crate::artwork::Drawing;
 use eframe::egui::{Painter, Pos2, Rect, Sense, Ui, pos2, vec2};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -16,79 +17,15 @@ const EYES: [(usize, usize); 2] = [(5, 5), (5, 8)];
 /// The grin: the row whose cells from the tooth gap to the open corner close when it chews.
 const MOUTH: (usize, std::ops::RangeInclusive<usize>) = (8, 3..=8);
 
-struct Drawing {
-    cells: [[bool; SIZE]; SIZE],
-}
+type Cells = [[bool; SIZE]; SIZE];
 
-/// The mascot's SVG is pixel art on an 11 by 11 grid, drawn as one path of straight lines.
-static DRAWING: LazyLock<Drawing> = LazyLock::new(|| {
-    parse(include_str!("../../assets/siecode-mascot.svg")).unwrap_or(Drawing {
-        cells: [[true; SIZE]; SIZE],
-    })
+/// The mascot's SVG is pixel art on an 11 by 11 grid.
+static DRAWING: LazyLock<Cells> = LazyLock::new(|| {
+    let svg = include_str!("../../assets/siecode-mascot.svg");
+    let drawing = Drawing::read(svg).expect("the mascot's drawing");
+    let covered = drawing.coverage(SIZE, SIZE);
+    std::array::from_fn(|row| std::array::from_fn(|column| covered[row * SIZE + column] >= 128))
 });
-
-fn parse(svg: &str) -> Option<Drawing> {
-    let path = svg.split(" d=\"").nth(1)?.split('"').next()?;
-    let mut shapes: Vec<Vec<(f32, f32)>> = Vec::new();
-    let (mut x, mut y) = (0.0, 0.0);
-    let mut tokens = path
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .flat_map(|word| {
-            // Commands are written against their numbers, as in "M49.28" or "V59.136H59.136".
-            let mut parts = Vec::new();
-            let mut start = 0;
-            for (index, c) in word.char_indices() {
-                if c.is_ascii_alphabetic() && c != 'e' {
-                    parts.push(&word[start..index]);
-                    parts.push(&word[index..index + 1]);
-                    start = index + 1;
-                }
-            }
-            parts.push(&word[start..]);
-            parts
-        })
-        .filter(|part| !part.is_empty());
-    while let Some(command) = tokens.next() {
-        let mut number = || tokens.next()?.parse::<f32>().ok();
-        match command {
-            "M" => {
-                (x, y) = (number()?, number()?);
-                shapes.push(vec![(x, y)]);
-            }
-            "H" => x = number()?,
-            "V" => y = number()?,
-            "Z" => continue,
-            _ => return None,
-        }
-        if command != "M" {
-            shapes.last_mut()?.push((x, y));
-        }
-    }
-    let cell = svg
-        .split("viewBox=\"0 0 ")
-        .nth(1)?
-        .split(' ')
-        .next()?
-        .parse::<f32>()
-        .ok()?
-        / SIZE as f32;
-    let mut cells = [[false; SIZE]; SIZE];
-    for (row, line) in cells.iter_mut().enumerate() {
-        for (column, filled) in line.iter_mut().enumerate() {
-            let (px, py) = ((column as f32 + 0.5) * cell, (row as f32 + 0.5) * cell);
-            // Even-odd filling: count the edges a ray to the right crosses.
-            for shape in &shapes {
-                for (index, &(x1, y1)) in shape.iter().enumerate() {
-                    let (x2, y2) = shape[(index + 1) % shape.len()];
-                    if (y1 > py) != (y2 > py) && px < x1 + (py - y1) * (x2 - x1) / (y2 - y1) {
-                        *filled = !*filled;
-                    }
-                }
-            }
-        }
-    }
-    Some(Drawing { cells })
-}
 
 #[derive(Clone, Copy, Debug)]
 enum Eyes {
@@ -442,10 +379,9 @@ fn paint(painter: &Painter, at: Pos2, cell: f32, pose: &Pose) {
         let min = pos2(snap(left), snap(top));
         Rect::from_min_max(min, pos2(snap(left + width), snap(top + height)))
     };
-    let drawing = &*DRAWING;
     // The drawing's own fill is the first theme's; each theme colours it.
     let color = theme::colors().mascot;
-    let mut cells = drawing.cells;
+    let mut cells = *DRAWING;
     match pose.eyes {
         Eyes::Open | Eyes::Squint => {}
         Eyes::Closed => EYES
@@ -592,9 +528,7 @@ mod tests {
 
     #[test]
     fn the_drawing_is_read_from_the_svg() {
-        let drawing = parse(include_str!("../../assets/siecode-mascot.svg")).unwrap();
-        let rows: Vec<String> = drawing
-            .cells
+        let rows: Vec<String> = DRAWING
             .iter()
             .map(|row| row.iter().map(|&on| if on { '#' } else { '.' }).collect())
             .collect();
@@ -602,10 +536,10 @@ mod tests {
         assert_eq!(rows[5], "#####.##.##");
         assert_eq!(rows[8], "###.#......");
         for (row, column) in EYES.into_iter().chain([(MOUTH.0, *MOUTH.1.start())]) {
-            assert!(!drawing.cells[row][column], "{row} {column}");
+            assert!(!DRAWING[row][column], "{row} {column}");
         }
         // The grin is open towards its corner.
-        assert!(!drawing.cells[MOUTH.0][*MOUTH.1.end()]);
+        assert!(!DRAWING[MOUTH.0][*MOUTH.1.end()]);
         // The first theme keeps the colour the artwork was drawn in.
         let svg = include_str!("../../assets/siecode-mascot.svg");
         let [r, g, b, _] = theme::Theme::Ember.palette().mascot.to_array();

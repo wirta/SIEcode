@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::memory::{database, ensure_contained};
+use crate::safe_save::Draft;
+use crate::sha256;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_FILE: u64 = 3 * 1024 * 1024;
@@ -971,18 +972,16 @@ fn replace(
     mode: Option<u32>,
     expected: &str,
 ) -> Result<(), String> {
-    let mut temp = if let Some(bytes) = original {
+    let draft = if let Some(bytes) = original {
         if bytes.len() as u64 > MAX_FILE {
             return Err("The project backup exceeds the supported file size".into());
         }
         let parent = path.parent().ok_or("Missing review file parent")?;
         fs::create_dir_all(parent).map_err(error)?;
         target(project, name)?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
-        temp.write_all(bytes).map_err(error)?;
-        set_mode(temp.as_file(), mode)?;
-        temp.as_file().sync_all().map_err(error)?;
-        Some(temp)
+        let draft = Draft::new(path, bytes).map_err(error)?;
+        set_mode(draft.path(), mode)?;
+        Some(draft)
     } else {
         None
     };
@@ -992,19 +991,18 @@ fn replace(
             "Operation refused because the project file changed: {name}"
         ));
     }
-    match temp.take() {
-        Some(temp) => {
-            temp.persist(path).map_err(error)?;
-        }
-        None => fs::remove_file(path).map_err(error)?,
+    match draft {
+        Some(draft) => draft.publish(),
+        None => fs::remove_file(path),
     }
+    .map_err(error)?;
     if read_bytes(path)?.as_deref() != original {
         return Err(format!("Restored bytes could not be verified: {name}"));
     }
     Ok(())
 }
 
-fn set_mode(file: &File, mode: Option<u32>) -> Result<(), String> {
+fn set_mode(path: &Path, mode: Option<u32>) -> Result<(), String> {
     if let Some(mode) = mode {
         #[cfg(unix)]
         let permissions = {
@@ -1013,11 +1011,11 @@ fn set_mode(file: &File, mode: Option<u32>) -> Result<(), String> {
         };
         #[cfg(not(unix))]
         let permissions = {
-            let mut permissions = file.metadata().map_err(error)?.permissions();
+            let mut permissions = fs::metadata(path).map_err(error)?.permissions();
             permissions.set_readonly(mode & 0o200 == 0);
             permissions
         };
-        file.set_permissions(permissions).map_err(error)?;
+        fs::set_permissions(path, permissions).map_err(error)?;
     }
     Ok(())
 }
@@ -1027,10 +1025,7 @@ fn matches_digest(path: &Path, expected: &str) -> Result<bool, String> {
 }
 
 fn digest(bytes: Option<&[u8]>) -> String {
-    bytes.map_or_else(
-        || "missing".into(),
-        |data| format!("{:x}", Sha256::digest(data)),
-    )
+    bytes.map_or_else(|| "missing".into(), sha256::hex)
 }
 
 pub fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -1329,6 +1324,19 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "user edit");
         assert!(write(project, "../outside.txt", "x").is_err());
         assert!(write(project, ".env", "x").is_err());
+    }
+
+    #[test]
+    fn a_file_put_back_keeps_its_read_only_mark() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        let path = project.join("kept.txt");
+        let put_back = |mode| replace(project, "kept.txt", &path, Some(b"text"), mode, "missing");
+        put_back(Some(0o444)).unwrap();
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        // The file is there now, so another try is refused and leaves no draft behind.
+        assert!(put_back(Some(0o644)).is_err());
+        assert_eq!(fs::read_dir(project).unwrap().count(), 1);
     }
 
     #[test]

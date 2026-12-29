@@ -302,10 +302,9 @@ pub fn names(project: &Path) -> Vec<String> {
 
 /// Keep the project's terminals.
 pub fn save_names(project: &Path, names: &[String]) -> Result<(), String> {
-    let folder = project.join(FOLDER);
-    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let text = serde_json::to_string_pretty(names).map_err(|error| error.to_string())?;
-    std::fs::write(folder.join("terminals.json"), text).map_err(|error| error.to_string())
+    let path = project.join(FOLDER).join("terminals.json");
+    let text = serde_json::to_vec_pretty(names).map_err(|error| error.to_string())?;
+    crate::safe_save::save(&path, &text).map_err(|error| error.to_string())
 }
 
 /// The name for another terminal: the first number not in use.

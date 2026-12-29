@@ -6,6 +6,8 @@ mod agent;
 mod agent_bridge;
 mod agent_history;
 mod agent_process;
+#[cfg(windows)]
+mod artwork;
 mod brief;
 mod code_map;
 mod code_parser;
@@ -31,6 +33,8 @@ mod permissions;
 mod processes;
 mod project_search;
 mod review;
+mod safe_save;
+mod sha256;
 mod source_tools;
 #[cfg(windows)]
 mod terminal;
@@ -399,6 +403,12 @@ fn value(args: &mut impl Iterator<Item = OsString>, message: &str) -> Result<OsS
     args.next()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| message.to_owned())
+}
+
+/// Text as Windows' functions take it: UTF-16 that ends in a zero.
+#[cfg(windows)]
+pub(crate) fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
 }
 
 #[cfg(windows)]

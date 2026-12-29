@@ -419,19 +419,9 @@ impl ModelSettings {
 
     #[cfg(windows)]
     pub fn save(&self) -> Result<(), String> {
-        use std::io::Write;
         self.validate()?;
-        let path = settings_file()?;
-        let parent = path.parent().ok_or("Settings directory missing")?;
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        let mut file =
-            tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
-        serde_json::to_writer_pretty(&mut file, self).map_err(|error| error.to_string())?;
-        file.flush()
-            .and_then(|_| file.as_file().sync_all())
-            .map_err(|error| error.to_string())?;
-        file.persist(path).map_err(|error| error.to_string())?;
-        Ok(())
+        let text = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
+        crate::safe_save::save(&settings_file()?, &text).map_err(|error| error.to_string())
     }
 
     #[cfg(windows)]

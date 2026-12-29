@@ -5,6 +5,7 @@
 mod chat;
 mod composer;
 mod debug;
+mod file_dialog;
 mod inspector;
 mod mascot;
 mod memory_map;
@@ -23,8 +24,8 @@ use crate::{
 };
 use chat::{Body, Message};
 use eframe::egui::{self, Rect, pos2, vec2};
+use file_dialog::Wanted;
 use inspector::{Activity, Change, Level};
-use native_windows_gui as nwg;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, Weak,
@@ -375,6 +376,8 @@ struct Workspace {
     server_output: String,
     processes: Arc<crate::processes::Processes>,
     approval_height: f32,
+    /// The logo as an image, at the size it was last drawn.
+    logo: Option<egui::TextureHandle>,
     toast: Option<(String, Instant)>,
     requested_scale: Option<f32>,
 }
@@ -439,7 +442,6 @@ fn window_title(project: Option<&Path>) -> String {
 
 pub fn run(project: Option<PathBuf>) -> Result<(), String> {
     leave_own_console();
-    nwg::init().map_err(|error| error.to_string())?;
     let icon =
         eframe::icon_data::from_png_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/window.png")))
             .map_err(|error| error.to_string())?;
@@ -521,7 +523,6 @@ fn paste_hook(message: *const std::ffi::c_void) -> bool {
 /// chat shows again when the conversation is reopened. Its name is the hash of its pixels,
 /// so pasting the same image twice keeps one file.
 fn save_pasted(image: arboard::ImageData, folder: &Path) -> Result<PathBuf, String> {
-    use sha2::{Digest, Sha256};
     let (width, height) = (image.width as u32, image.height as u32);
     let pixels = image::RgbaImage::from_raw(width, height, image.bytes.into_owned())
         .ok_or("the clipboard's image has the wrong size")?;
@@ -530,10 +531,9 @@ fn save_pasted(image: arboard::ImageData, folder: &Path) -> Result<PathBuf, Stri
         .write_to(&mut png, image::ImageFormat::Png)
         .map_err(|error| error.to_string())?;
     let png = png.into_inner();
-    let hash = Sha256::digest(&png);
-    let name: String = hash[..6].iter().map(|byte| format!("{byte:02x}")).collect();
+    let hash = crate::sha256::hex(&png);
     std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-    let path = folder.join(format!("pasted-{name}.png"));
+    let path = folder.join(format!("pasted-{}.png", &hash[..12]));
     if !path.exists() {
         std::fs::write(&path, png).map_err(|error| error.to_string())?;
     }
@@ -576,7 +576,6 @@ fn open_window(options: eframe::NativeOptions, project: Option<PathBuf>) -> Resu
             let settings = crate::model_settings::ModelSettings::load();
             let chosen = settings.as_ref().map(|settings| settings.theme.as_str());
             theme::install(&cc.egui_ctx, theme::Theme::from_key(chosen.unwrap_or("")));
-            egui_extras::install_image_loaders(&cc.egui_ctx);
             if let RawWindowHandle::Win32(window) = cc.window_handle()?.as_raw() {
                 titlebar::keep_frame_while_minimized(window.hwnd.get() as _);
             }
@@ -909,54 +908,45 @@ impl Workspace {
         }
     }
 
-    /// Let the user choose files; none when the dialog was cancelled or could not open.
-    fn pick_files(&mut self, title: &str, filter: &str, several: bool) -> Option<nwg::FileDialog> {
-        let mut picker = nwg::FileDialog::default();
-        let result = nwg::FileDialog::builder()
-            .action(nwg::FileDialogAction::Open)
-            .multiselect(several)
-            .title(title)
-            .filters(filter)
-            .build(&mut picker);
-        if let Err(error) = result {
+    /// Let the user choose files or a folder; none when the dialog was cancelled or failed.
+    fn pick(&mut self, title: &str, wanted: Wanted) -> Vec<PathBuf> {
+        file_dialog::choose(title, wanted).unwrap_or_else(|error| {
             self.fail(error.to_string());
-            return None;
-        }
-        picker.run(None::<nwg::ControlHandle>).then_some(picker)
+            Vec::new()
+        })
     }
 
     fn browse_model_file(&mut self, file: settings::ModelFile) {
         use settings::ModelFile;
-        let (title, filter) = match file {
-            ModelFile::Executable => ("Choose llama-server", "Programs(*.exe)"),
-            ModelFile::Model => ("Choose a GGUF model", "GGUF models(*.gguf)"),
-            ModelFile::Projector => ("Choose a multimodal projector", "GGUF models(*.gguf)"),
+        let (title, kind, patterns) = match file {
+            ModelFile::Executable => ("Choose llama-server", "Programs", "*.exe"),
+            ModelFile::Model => ("Choose a GGUF model", "GGUF models", "*.gguf"),
+            ModelFile::Projector => ("Choose a multimodal projector", "GGUF models", "*.gguf"),
         };
-        let Some(picker) = self.pick_files(title, filter, false) else {
+        let wanted = Wanted::Files {
+            kind,
+            patterns,
+            several: false,
+        };
+        let Some(path) = self.pick(title, wanted).pop() else {
             return;
         };
         let model = &mut self.preferences.model;
-        let slot = match file {
+        *match file {
             ModelFile::Executable => &mut model.executable,
             ModelFile::Model => &mut model.model_file,
             ModelFile::Projector => &mut model.projector,
-        };
-        match picker.get_selected_item() {
-            Ok(path) => *slot = path.into(),
-            Err(error) => self.fail(error.to_string()),
-        }
+        } = path;
     }
 
     fn attach_images(&mut self) {
-        let title = "Attach PNG, JPEG, or BMP images";
-        let filter = "Images(*.png;*.jpg;*.jpeg;*.bmp)";
-        let Some(picker) = self.pick_files(title, filter, true) else {
-            return;
+        let wanted = Wanted::Files {
+            kind: "Images",
+            patterns: "*.png;*.jpg;*.jpeg;*.bmp",
+            several: true,
         };
-        match picker.get_selected_items() {
-            Ok(paths) => self.attach(paths.into_iter().map(PathBuf::from)),
-            Err(error) => self.fail(error.to_string()),
-        }
+        let paths = self.pick("Attach PNG, JPEG, or BMP images", wanted);
+        self.attach(paths);
     }
 
     /// Attach the images on the clipboard: a copied picture, or image files copied in a file
@@ -999,23 +989,10 @@ impl Workspace {
     }
 
     fn open_project(&mut self, ctx: &egui::Context) {
-        let mut picker = nwg::FileDialog::default();
-        let result = nwg::FileDialog::builder()
-            .action(nwg::FileDialogAction::OpenDirectory)
-            .title("Open SIECode project")
-            .build(&mut picker);
-        if let Err(error) = result {
-            self.fail(error.to_string());
+        let Some(folder) = self.pick("Open SIECode project", Wanted::Folder).pop() else {
             return;
-        }
-        if !picker.run(None::<nwg::ControlHandle>) {
-            return;
-        }
-        match picker
-            .get_selected_item()
-            .map_err(|error| error.to_string())
-            .and_then(|path| project_directory(PathBuf::from(path)))
-        {
+        };
+        match project_directory(folder) {
             Ok(project) => self.set_project(ctx, project),
             Err(error) => self.fail(error),
         }

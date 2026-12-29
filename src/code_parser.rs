@@ -967,12 +967,11 @@ impl<'a> Parser<'a> {
     /// Recognize copied bodies after simple parameter and local renames.
     /// Keep operators, literal values, member names and called functions.
     fn body_hash(&self, from: usize, head: usize, to: usize) -> Option<[u8; 32]> {
-        use sha2::{Digest, Sha256};
         let to = to.min(self.tokens.len());
         if head < from || to.saturating_sub(head) < 12 {
             return None;
         }
-        let mut digest = Sha256::new();
+        let mut digest = crate::sha256::Sha256::new();
         digest.update([self.style as u8]);
         let mut bindings = HashMap::new();
         let open = (from..head).find(|&at| self.mark(at, b'('))?;
@@ -1016,7 +1015,7 @@ impl<'a> Parser<'a> {
             digest.update((token.len() as u32).to_le_bytes());
             digest.update(token.as_bytes());
         }
-        Some(digest.finalize().into())
+        Some(digest.finish())
     }
 
     /// Record a definition whose signature is `from..head` and whose source ends at `to`.

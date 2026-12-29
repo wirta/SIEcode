@@ -6,10 +6,11 @@ authors = ["Pursi Media Oy", "Riku Wirta"]
 license = "AGPL-3.0-only"
 description = "The semantic engine for AI coding agents: a project map that is always current and a memory of every earlier session"
 
-# Render the existing mascot SVG for the window and Windows executable.
-# These crates are already in the dependency tree.
+# A new library needs the user's yes first. docs/libraries.md lists every package that is
+# allowed, and a test compares it with Cargo.lock.
+
+# The program's icon, and the Windows tool that puts it into the program.
 [build-dependencies]
-resvg = { version = "0.37", default-features = false }
 image = { version = "0.25", default-features = false, features = ["ico"] }
 find-msvc-tools = "0.1"
 
@@ -17,25 +18,24 @@ find-msvc-tools = "0.1"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png"] }
 regex = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
 similar = "2"
-tempfile = "3"
 ureq = { version = "3.5.2", default-features = false, features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
 # Already in eframe's build: reads a pasted image, which egui passes on only as text.
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "wgpu"] }
-egui_extras = { version = "0.31.1", default-features = false, features = ["svg"] }
 # eframe's wgpu leaves out Direct3D 12; this turns it on. No other crate of its own.
 wgpu = { version = "24.0.5", default-features = false, features = ["dx12"] }
 # Already in eframe's build: its message hook sees Ctrl+V when the clipboard holds no text.
 winit = { version = "0.30.13", default-features = false }
-native-windows-gui = { version = "1.0.13", default-features = false, features = ["file-dialog"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 lto = true

@@ -107,11 +107,8 @@ pub fn record_claude(info: &Value) {
     let Some(path) = limits_file("claude-limits.json") else {
         return;
     };
-    if let Some(folder) = path.parent() {
-        let _ = std::fs::create_dir_all(folder);
-    }
-    if let Ok(text) = serde_json::to_string(&limits) {
-        let _ = std::fs::write(path, text);
+    if let Ok(text) = serde_json::to_vec(&limits) {
+        let _ = crate::safe_save::save(&path, &text);
     }
 }
 
@@ -150,10 +147,7 @@ fn save_codex(path: &Path, limits: &Limits) -> std::io::Result<()> {
     if saved(path).is_some_and(|previous| previous.seen_at > limits.seen_at) {
         return Ok(());
     }
-    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
-    serde_json::to_writer(&mut temp, limits)?;
-    temp.persist(path)?;
-    Ok(())
+    crate::safe_save::save(path, &serde_json::to_vec(limits)?)
 }
 
 /// Display the latest report across windows and external Codex sessions.
