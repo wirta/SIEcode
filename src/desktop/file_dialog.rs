@@ -3,9 +3,9 @@
 
 //! Windows' own dialog for choosing files or a folder. It is a COM object, which `windows-sys`
 //! doesn't describe, so the tables of methods it has are written down here.
-use crate::wide;
+use crate::win32::{check, wide};
 use std::ffi::{OsString, c_void};
-use std::io::{Error, Result};
+use std::io::Result;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HWND};
@@ -90,13 +90,6 @@ pub fn choose(title: &str, wanted: Wanted) -> Result<Vec<PathBuf>> {
             }
         })
         .collect()
-}
-
-fn check(result: HRESULT) -> Result<()> {
-    if result < 0 {
-        return Err(Error::from_raw_os_error(result));
-    }
-    Ok(())
 }
 
 /// COM in use on this thread.

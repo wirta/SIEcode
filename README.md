@@ -423,13 +423,16 @@ refused edits are told in the conversation as one-line notes. **OUTPUT** below a
 model server or a background process has output; stopping the model server clears its part. A
 command's output goes into its step in the conversation, live while it runs for Codex and the local
 agent. **SETTINGS > CODEX > Show command output in the OUTPUT section** shows the open
-conversation's command output there too. **TERMINAL** at the bottom of the right panel is a
-terminal in the project: type a command in its line and press Enter. The folder you change to stays
-for the next command, a line typed while a command runs goes to that command, the arrow keys bring
-back earlier commands and the stop button beside the line ends the running one. **SETTINGS → TERMINALS** adds more. The
-terminals belong to the project and stay when you switch conversations, and the agents can read
-what they show, so you can ask about an error you see there. Full-screen programs do not work in
-them yet. Closing SIECode while an agent works or something runs asks first. F11 toggles full screen. While an agent works, the mascot at the end of the
+conversation's command output there too. **TERMINAL** at the bottom of the right panel is a real
+terminal with PowerShell in the project folder, so programs that use colours, single keys or the
+whole screen work in it, Claude Code and Codex among them. Click it to type, and click elsewhere to
+leave it. Drag to select, then Ctrl+C or a right click copies; Ctrl+V or a right click with nothing
+selected pastes. Ctrl+C with nothing selected interrupts the running command, and the stop button
+ends the shell with everything it started and opens a new one in the same folder. The button beside
+it shows the same terminal over the whole window. **SETTINGS → TERMINALS** adds more. The terminals
+belong to the project and stay when you switch conversations, and the agents can read what they
+show, so you can ask about an error you see there. Closing SIECode while an agent works or something
+runs asks first. F11 toggles full screen. While an agent works, the mascot at the end of the
 conversation acts out what it does: it munches files it reads, digs when it searches, fidgets
 through test runs and ponders while it thinks. It dozes while only background commands run, and
 shows for how long and what the agent did last. Every tool call appears in the conversation, and

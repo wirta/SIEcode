@@ -32,6 +32,8 @@ mod permissions;
 #[cfg(windows)]
 mod processes;
 mod project_search;
+#[cfg(windows)]
+mod pty;
 mod review;
 mod safe_save;
 mod sha256;
@@ -39,6 +41,8 @@ mod source_tools;
 #[cfg(windows)]
 mod terminal;
 mod usage_limits;
+#[cfg(windows)]
+mod win32;
 
 use agent::{Agent, Session};
 use std::env;
@@ -403,12 +407,6 @@ fn value(args: &mut impl Iterator<Item = OsString>, message: &str) -> Result<OsS
     args.next()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| message.to_owned())
-}
-
-/// Text as Windows' functions take it: UTF-16 that ends in a zero.
-#[cfg(windows)]
-pub(crate) fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
 }
 
 #[cfg(windows)]

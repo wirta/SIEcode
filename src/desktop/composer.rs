@@ -89,8 +89,9 @@ impl Workspace {
                 .focused()
                 .is_none_or(|id| id == egui::Id::new(EDITOR))
         });
-        if super::PASTE.swap(false, Ordering::Relaxed)
-            && prompt
+        // A paste that is not for the prompt may be for a terminal.
+        if prompt
+            && super::PASTE.swap(false, Ordering::Relaxed)
             && self.project.is_some()
             && !running
         {

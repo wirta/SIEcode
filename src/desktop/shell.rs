@@ -8,6 +8,7 @@ use super::theme::{self, Icon, button, icon_button, pixel};
 use super::{Permission, Provider, Workspace};
 use crate::local_model::Problem;
 use crate::memory;
+use crate::win32::plain_path;
 use eframe::egui::{
     self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
     text::{LayoutJob, TextFormat},
@@ -264,11 +265,7 @@ impl Workspace {
                 .fill(theme::colors().primary)
                 .clicked(ui);
         };
-        let path = project.to_string_lossy();
-        let path = path
-            .strip_prefix(r"\\?\")
-            .unwrap_or(&path)
-            .replace('\\', "/");
+        let path = plain_path(project).replace('\\', "/");
         // The swap mark has its own cell at the end. Without room for a name it remains
         // alone, and the gaps stay as they are.
         let room = limit - theme::BOX - 22.0;

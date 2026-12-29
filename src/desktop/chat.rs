@@ -154,6 +154,7 @@ pub fn view(ctx: &egui::Context, viewed: &mut Option<Viewed>) {
     let closed = theme::full_view(
         ctx,
         "picture",
+        theme::CLOSE,
         |ui| theme::view_title(ui, &shown.name),
         |ui| {
             let rect = ui.available_rect_before_wrap();

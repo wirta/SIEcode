@@ -3,7 +3,7 @@
 
 //! The right-hand side: pending changes, activity, raw output and the user's terminals.
 use super::theme::{self, Icon, button, pixel};
-use super::{Workspace, chat};
+use super::{Workspace, chat, terminal_view};
 use crate::file_review::{self, Decision};
 use crate::processes::View;
 use crate::terminal::Terminal;
@@ -59,11 +59,8 @@ pub struct Activity {
 /// One of the project's terminals as the panel shows it.
 pub struct Pane {
     pub terminal: Terminal,
-    pub open: bool,
-    /// The line being typed.
-    input: String,
-    /// The earlier command the arrow keys brought back, counted from the newest.
-    recalled: Option<usize>,
+    open: bool,
+    view: terminal_view::View,
 }
 
 impl Pane {
@@ -71,8 +68,7 @@ impl Pane {
         Self {
             terminal,
             open: false,
-            input: String::new(),
-            recalled: None,
+            view: terminal_view::View::default(),
         }
     }
 }
@@ -88,6 +84,8 @@ pub struct Inspector {
     process: Option<u64>,
     /// The file whose difference fills the window.
     review: Option<String>,
+    /// The terminal that fills the window, by its name.
+    large: Option<String>,
 }
 
 impl Workspace {
@@ -104,13 +102,6 @@ impl Workspace {
                 .filter(|text| !text.is_empty())
                 .count();
         let now = self.now(ui.ctx());
-        for pane in &mut self.terminals {
-            pane.terminal.poll();
-        }
-        if self.terminals.iter().any(|pane| pane.terminal.running()) {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(200));
-        }
         // The open sections share the height their headings leave. With none open, the
         // terminals sit at the bottom, as ARCHIVE does in the conversation list.
         let view = &self.inspector;
@@ -166,7 +157,11 @@ impl Workspace {
         for index in 0..self.terminals.len() {
             let head = next_head(ui, inner, split);
             let pane = &mut self.terminals[index];
-            let count = if pane.terminal.running() { "1" } else { "" };
+            let count = if pane.terminal.command().is_some() {
+                "1"
+            } else {
+                ""
+            };
             let toggled = ui.push_id(("terminal", index), |ui| {
                 theme::collapsible_heading(ui, head, &pane.terminal.name, count, pane.open)
             });
@@ -174,9 +169,14 @@ impl Workspace {
                 toggled_terminal = Some(index);
             }
             split = head.bottom() + height(pane.open);
-            if pane.open {
+            let large = self.inspector.large.as_ref() == Some(&pane.terminal.name);
+            if pane.open && !large {
                 let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
-                terminal_pane(ui, rect, pane, index);
+                let mut ui = theme::area(ui, rect, &pane.terminal.name, theme::column());
+                if terminal_section(&mut ui, rect, pane) {
+                    pane.view.take_keyboard = true;
+                    self.inspector.large = Some(pane.terminal.name.clone());
+                }
             }
         }
         let view = &mut self.inspector;
@@ -191,7 +191,9 @@ impl Workspace {
             *open ^= toggled;
         }
         if let Some(index) = toggled_terminal {
-            self.terminals[index].open ^= true;
+            let pane = &mut self.terminals[index];
+            pane.open ^= true;
+            pane.view.take_keyboard = pane.open;
         }
     }
 
@@ -289,6 +291,7 @@ impl Workspace {
         let closed = theme::full_view(
             ctx,
             "review-diff",
+            theme::CLOSE,
             |ui| {
                 // The decisions stand as tall as the close button beside them.
                 decision = decisions(ui, change, idle, theme::BOX);
@@ -310,6 +313,43 @@ impl Workspace {
         if let Some(choice) = decision {
             let paths = vec![change.path.clone()];
             self.choose(ctx, paths, choice);
+        }
+    }
+
+    /// A terminal over the whole window. Escape goes to its program, so only the button closes it.
+    pub(super) fn large_terminal(&mut self, ctx: &egui::Context) {
+        let Some(name) = &self.inspector.large else {
+            return;
+        };
+        let pane = self
+            .terminals
+            .iter_mut()
+            .find(|pane| &pane.terminal.name == name);
+        // It may have been removed, or belong to the project that was open before.
+        let Some(Pane { terminal, view, .. }) = pane else {
+            self.inspector.large = None;
+            return;
+        };
+        let title = format!("{name}  ·  {}", at_work(terminal));
+        let mut stop = false;
+        let closed = theme::full_view(
+            ctx,
+            "large-terminal",
+            "Back to the panel",
+            |ui| {
+                stop = stop_button(ui, theme::BOX);
+                theme::view_title(ui, &title);
+            },
+            |ui| terminal_view::show(ui, ui.available_rect_before_wrap(), terminal, view),
+        );
+        if stop {
+            terminal.stop();
+        }
+        if closed || stop {
+            view.take_keyboard = true;
+        }
+        if closed {
+            self.inspector.large = None;
         }
     }
 
@@ -477,97 +517,47 @@ fn next_head(ui: &Ui, inner: Rect, split: f32) -> Rect {
     )
 }
 
-/// A terminal's output, and below it the line to type in, with a button that stops the
-/// running command. Keys go to the terminal only while its line has the focus. The arrow keys
-/// bring back earlier commands.
-fn terminal_pane(ui: &mut Ui, rect: Rect, pane: &mut Pane, index: usize) {
+/// A terminal in its section, and below it what runs there, with buttons that open it over the
+/// whole window and stop what runs. True when it is to be opened large.
+fn terminal_section(ui: &mut Ui, rect: Rect, pane: &mut Pane) -> bool {
     const ROW: f32 = theme::BUTTON_HEIGHT;
     let row = Rect::from_min_max(
         pos2(rect.left(), rect.bottom() - ROW - theme::GAP),
         pos2(rect.right(), rect.bottom() - theme::GAP),
     );
     let body = Rect::from_min_max(rect.min, pos2(rect.right(), row.top() - theme::GAP));
-    let mut text = theme::area(ui, body, &format!("terminal-text-{index}"), theme::column());
-    theme::stick_to_end(&mut text, ("terminal", index), |ui| {
-        chat::output(ui, pane.terminal.text.trim_end(), theme::colors().detail)
-    });
-    let mut line = theme::area(
-        ui,
-        row,
-        &format!("terminal-line-{index}"),
-        theme::row_right(),
-    );
-    line.spacing_mut().item_spacing.x = theme::GAP;
-    let running = pane.terminal.running();
-    if theme::icon_button(
-        &mut line,
-        Icon::Stop,
-        ROW,
-        running,
-        "Stop the running command",
-    )
-    .clicked()
-    {
+    terminal_view::show(ui, body, &mut pane.terminal, &mut pane.view);
+    let mut row = theme::area(ui, row, "row", theme::row_right());
+    row.spacing_mut().item_spacing.x = theme::GAP;
+    let hint = "Open over the whole window";
+    let large = theme::icon_button(&mut row, Icon::Maximize, ROW, true, hint).clicked();
+    if stop_button(&mut row, ROW) {
         pane.terminal.stop();
+        pane.view.take_keyboard = true;
     }
-    let hint = if running {
-        "Input for the running command".to_owned()
+    let color = theme::colors().notice;
+    let text = at_work(&pane.terminal);
+    let left = row.max_rect().left_center();
+    let width = row.available_width();
+    let galley = if pane.terminal.command().is_some() {
+        theme::single_line(row.painter(), &text, 16.0, color, width)
     } else {
-        short_prompt(&pane.terminal.prompt())
+        theme::path_tail(row.painter(), &text, 16.0, color, width)
     };
-    let field = super::settings::search_field(&mut line, &mut pane.input, &hint);
-    if field.has_focus() {
-        let (up, down) = line.input(|input| {
-            (
-                input.key_pressed(egui::Key::ArrowUp),
-                input.key_pressed(egui::Key::ArrowDown),
-            )
-        });
-        if up || down {
-            recall(pane, up);
-        }
-    }
-    let entered = field.lost_focus() && line.input(|input| input.key_pressed(egui::Key::Enter));
-    if entered {
-        let typed = std::mem::take(&mut pane.input);
-        pane.recalled = None;
-        if let Err(error) = pane.terminal.enter(&typed) {
-            pane.input = typed;
-            pane.terminal.note(&error);
-        }
-        // The line keeps the focus, as in a terminal.
-        field.request_focus();
-    }
+    let top = left.y - galley.size().y / 2.0;
+    row.painter().galley(pos2(left.x, top), galley, color);
+    large
 }
 
-/// Bring back an earlier command, or a later one, into the line.
-fn recall(pane: &mut Pane, earlier: bool) {
-    let history = &pane.terminal.history;
-    if history.is_empty() {
-        return;
-    }
-    pane.recalled = match (pane.recalled, earlier) {
-        (None, true) => Some(0),
-        (None, false) => None,
-        (Some(back), true) => Some((back + 1).min(history.len() - 1)),
-        (Some(0), false) => None,
-        (Some(back), false) => Some(back - 1),
-    };
-    pane.input = match pane.recalled {
-        Some(back) => history[history.len() - 1 - back].clone(),
-        None => String::new(),
-    };
+fn stop_button(ui: &mut Ui, size: f32) -> bool {
+    let hint = "End everything that runs here and start the shell again";
+    theme::icon_button(ui, Icon::Stop, size, true, hint).clicked()
 }
 
-/// The prompt with only the end of a long folder, which tells folders apart.
-fn short_prompt(prompt: &str) -> String {
-    const LONGEST: usize = 40;
-    let count = prompt.chars().count();
-    if count <= LONGEST {
-        return prompt.to_owned();
-    }
-    let tail: String = prompt.chars().skip(count - LONGEST).collect();
-    format!("…{tail}")
+/// What a terminal does: the command that runs, or the folder its shell waits in.
+fn at_work(terminal: &Terminal) -> String {
+    let folder = || terminal.folder().to_string_lossy().replace('\\', "/");
+    terminal.command().unwrap_or_else(folder)
 }
 
 /// The height of the CHANGES heading, which stands below the panel's top.

@@ -912,11 +912,11 @@ fn terminals(ui: &mut Ui, available: &Available) -> Option<Action> {
     title(ui, "TERMINALS");
     notice(
         ui,
-        "Each terminal is a section of the right panel with its own shell in the project: PowerShell, in the project folder. A folder you change to stays for the next command, and a line typed while a command runs goes to that command. Agents can read what the terminals show, so you can ask them about an error you see there.",
+        "Each terminal is a section of the right panel with its own PowerShell in the project folder. Click it to type. The button at its lower right shows it over the whole window. Agents can read what the terminals show, so you can ask them about an error you see there.",
     );
     notice(
         ui,
-        "Programs write into the terminal as into a file: full-screen programs and single key presses do not work yet. The stop button beside the line ends the running command and everything it started.",
+        "Drag to select. Ctrl+C or a right click copies what is selected, and Ctrl+V or a right click pastes. With nothing selected Ctrl+C interrupts the running command. The stop button ends everything that runs in the terminal and starts its shell again in the same folder.",
     );
     if !available.project {
         notice(ui, "Open a project to give it terminals.");

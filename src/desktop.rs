@@ -12,6 +12,7 @@ mod memory_map;
 mod overview;
 mod settings;
 mod shell;
+mod terminal_view;
 mod theme;
 mod titlebar;
 
@@ -611,6 +612,10 @@ impl eframe::App for Workspace {
         self.poll_server(ctx);
         self.poll_models();
         self.watch_agent(ctx);
+        // The terminals that this frame draws are watched again.
+        for pane in &self.terminals {
+            pane.terminal.watch(false);
+        }
         let screen = ctx.screen_rect();
         let (sidebar, inspector) = self.panel_widths(screen.width());
         egui::CentralPanel::default()
@@ -648,6 +653,7 @@ impl eframe::App for Workspace {
             }
         }
         self.review(ctx);
+        self.large_terminal(ctx);
         chat::view(ctx, &mut self.picture);
         self.confirmation(ctx);
         self.closing(ctx);
@@ -1004,7 +1010,7 @@ impl Workspace {
         // The terminals belong to the project: the previous one's end with their commands.
         self.terminals = crate::terminal::names(&project)
             .iter()
-            .map(|name| inspector::Pane::new(crate::terminal::Terminal::new(&project, name)))
+            .map(|name| new_pane(ctx, &project, name))
             .collect();
         self.project = Some(project);
         self.sessions.clear();
@@ -1941,7 +1947,7 @@ impl Workspace {
             jobs.push(format!("{working} conversation(s) with an agent at work"));
         }
         for pane in &self.terminals {
-            if let Some(command) = &pane.terminal.command {
+            if let Some(command) = pane.terminal.command() {
                 jobs.push(format!("{}: {command}", pane.terminal.name));
             }
         }
@@ -2044,7 +2050,7 @@ impl Workspace {
                 }
             }
             Some(Action::ExportDebug) => self.export_debug(ctx),
-            Some(Action::AddTerminal) => self.add_terminal(),
+            Some(Action::AddTerminal) => self.add_terminal(ctx),
             Some(Action::RemoveTerminal(name)) => self.remove_terminal(&name),
             Some(Action::MemoryMap) => {
                 self.preferences.map_loading = true;
@@ -2165,9 +2171,8 @@ impl Workspace {
         self.toast = Some((text.into(), Instant::now()));
     }
 
-    /// Read the open project's saved permission rules for the settings.
     /// Give the project another terminal section, and keep it for the next time.
-    fn add_terminal(&mut self) {
+    fn add_terminal(&mut self, ctx: &egui::Context) {
         let Some(project) = self.project.clone() else {
             return;
         };
@@ -2176,8 +2181,7 @@ impl Workspace {
         names.push(name.clone());
         match crate::terminal::save_names(&project, &names) {
             Ok(()) => {
-                let terminal = crate::terminal::Terminal::new(&project, &name);
-                self.terminals.push(inspector::Pane::new(terminal));
+                self.terminals.push(new_pane(ctx, &project, &name));
             }
             Err(error) => self.fail(error),
         }
@@ -2201,6 +2205,7 @@ impl Workspace {
             .collect()
     }
 
+    /// Read the open project's saved permission rules for the settings.
     fn load_rules(&mut self) {
         self.preferences.rules = match &self.project {
             Some(project) => permissions::rules(project).unwrap_or_default(),
@@ -2239,6 +2244,13 @@ impl Workspace {
             level,
         });
     }
+}
+
+/// A terminal of the project, whose shell starts when its section is opened.
+fn new_pane(ctx: &egui::Context, project: &Path, name: &str) -> inspector::Pane {
+    let ctx = ctx.clone();
+    let wake = move || ctx.request_repaint();
+    inspector::Pane::new(crate::terminal::Terminal::new(project, name, wake))
 }
 
 impl Drop for Workspace {

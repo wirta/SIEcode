@@ -13,6 +13,38 @@ Record the test machine, versions, method, number of repeats, and the median and
 
 Private projects are mentioned here only in general terms, without their names, files or figures.
 
+## The terminal, 30 December 2026
+
+After 0.15.3, not released yet. Windows 11 build 26300, release profile, a window of 1875 by 1200
+pixels. Processor time is of one core, over three seconds, in two runs.
+
+| State | Processor time |
+| --- | ---: |
+| Terminal open, nothing running | 0% |
+| A line that changes 10 times a second, in the panel | 7-8% |
+| The same over the whole window | 10-12% |
+| 60 times a second, over the whole window | 26-27% |
+| The same with the window minimized | 1% |
+| The same with the right panel hidden | 2-3% |
+
+Each change draws the whole window again, which is most of the cost. SIECode's own memory was
+114 MB before the terminal was opened and 121 MB after 100,000 lines of output. The shell is a
+process of its own and is not counted. The fonts of Windows are mapped, so they added nothing
+that could be measured: 0.15.2 and the new version both held 112 MB at the start screen.
+
+The time to show long output, against Windows' own console with a window of its own size
+(120 by 30 characters, SIECode's 174 by 37), in two runs:
+
+| Output | Windows' console | SIECode |
+| --- | ---: | ---: |
+| `type` of a file with 60,000 lines | 5.9 and 6.4 s | 8.2 and 8.5 s |
+| 20,000 numbers from PowerShell | 4.4 and 4.4 s | 6.0 and 6.3 s |
+| 20,000 lines from Python, one by one | 1.6 and 1.7 s | 2.4 and 2.4 s |
+
+Everything SIECode shows has first gone through the same Windows console. With the section
+closed, so that nothing was drawn, an earlier build took 7.7 s for the file, against 9.1 s when it
+was drawn.
+
 ## Search ranking and the check of a commit, 29 December 2026
 
 Released in 0.15.2. Windows 11 build 26300, release profile. "Before" ranks as 0.15.1 does.

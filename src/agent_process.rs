@@ -248,7 +248,6 @@ fn forward(
 mod windows {
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::process::Child;
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -260,7 +259,7 @@ mod windows {
     }
 
     impl Job {
-        pub fn attach(child: &Child) -> io::Result<Self> {
+        pub fn attach(process: &impl AsRawHandle) -> io::Result<Self> {
             // A non-inheritable job handle scopes the subprocess and its descendants.
             let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
             if handle.is_null() {
@@ -280,8 +279,9 @@ mod windows {
             if configured == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let assigned =
-                unsafe { AssignProcessToJobObject(handle.as_raw_handle(), child.as_raw_handle()) };
+            let assigned = unsafe {
+                AssignProcessToJobObject(handle.as_raw_handle(), process.as_raw_handle())
+            };
             if assigned == 0 {
                 return Err(io::Error::last_os_error());
             }

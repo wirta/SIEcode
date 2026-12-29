@@ -4,6 +4,7 @@
 //! Colours, type and controls shared by the whole window. The measurements come
 //! from the prototype's rendered page and the button fills from docs/SIECode.pdf.
 use crate::artwork::Drawing;
+use crate::win32::map_file;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Response,
     RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
@@ -46,6 +47,9 @@ pub struct Palette {
     pub warning: Color32,
     /// Keywords in code blocks; strings take `good`.
     pub keyword: Color32,
+    /// With the ones above, the colours that programs in a terminal can choose.
+    pub blue: Color32,
+    pub cyan: Color32,
     /// The logo and the mascot.
     pub mascot: Color32,
 }
@@ -128,6 +132,8 @@ static EMBER: Palette = Palette {
     error: rgb(227, 155, 155),
     warning: rgb(232, 201, 152),
     keyword: rgb(197, 165, 232),
+    blue: rgb(158, 188, 228),
+    cyan: rgb(148, 210, 204),
     mascot: rgb(255, 219, 200),
 };
 
@@ -160,6 +166,8 @@ static FOREST: Palette = Palette {
     error: rgb(227, 155, 155),
     warning: rgb(232, 201, 152),
     keyword: rgb(201, 177, 138),
+    blue: rgb(150, 184, 216),
+    cyan: rgb(146, 204, 196),
     mascot: rgb(215, 197, 169),
 };
 
@@ -192,6 +200,8 @@ static PHOSPHOR: Palette = Palette {
     error: rgb(255, 176, 64),
     warning: rgb(230, 220, 110),
     keyword: rgb(170, 255, 190),
+    blue: rgb(60, 200, 130),
+    cyan: rgb(110, 240, 190),
     mascot: rgb(80, 255, 120),
 };
 
@@ -293,6 +303,9 @@ fn visuals() -> egui::Visuals {
     visuals
 }
 
+/// Fonts that Windows has: symbols, then Chinese and Japanese, then Korean.
+const WINDOWS_FONTS: [&str; 3] = ["seguisym.ttf", "msyh.ttc", "malgun.ttf"];
+
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
@@ -301,9 +314,18 @@ fn install_fonts(ctx: &egui::Context) {
             "../../assets/VT323-Regular.ttf"
         ))),
     );
-    // Other fonts only supply the symbols that VT323 lacks.
+    // Other fonts only supply the characters that VT323 lacks: egui's own, then Windows'.
     let mut names = vec!["VT323".to_owned()];
     names.extend(fonts.families[&FontFamily::Monospace].iter().cloned());
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    for name in WINDOWS_FONTS {
+        let file = std::path::Path::new(&windows).join("Fonts").join(name);
+        if let Ok(font) = map_file(&file) {
+            let font = Arc::new(egui::FontData::from_static(font));
+            fonts.font_data.insert(name.into(), font);
+            names.push(name.into());
+        }
+    }
     fonts.families.insert(family(), names.clone());
     fonts.families.insert(FontFamily::Proportional, names);
     ctx.set_fonts(fonts);
@@ -774,11 +796,16 @@ pub fn icon_button(ui: &mut Ui, kind: Icon, size: f32, enabled: bool, hint: &str
     response.on_hover_text(hint)
 }
 
-/// A view over the whole window, closed by its close button or Esc. `head` fills the header
-/// row from the right, beside the close button, and `body` the rest. True when it closes.
+/// The hint of a button that closes what Esc closes too.
+pub const CLOSE: &str = "Close (Esc)";
+
+/// A view over the whole window, closed by its close button, or by Esc when nothing in it takes
+/// the key. `head` fills the header row from the right, beside the close button, and `body` the
+/// rest. True when it closes.
 pub fn full_view(
     ctx: &egui::Context,
     id: &str,
+    close_hint: &str,
     head: impl FnOnce(&mut Ui),
     body: impl FnOnce(&mut Ui),
 ) -> bool {
@@ -796,7 +823,7 @@ pub fn full_view(
             ui.set_max_size(size);
             ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
             ui.allocate_ui_with_layout(vec2(size.x, BOX), row_right(), |ui| {
-                close = icon_button(ui, Icon::Close, BOX, true, "Close (Esc)").clicked();
+                close = icon_button(ui, Icon::Close, BOX, true, close_hint).clicked();
                 head(ui);
             });
             body(ui);

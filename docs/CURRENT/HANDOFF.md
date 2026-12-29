@@ -19,8 +19,18 @@ What 0.15.3 brought:
   repeated the others 146 times. It now has each license once: 89 KB, not 2 MB.
 - A read-only file that is put back stays read-only.
 
-Next: a real terminal, written in SIECode itself (see the
-[architecture](../architecture.md#next-a-terminal-of-siecodes-own)).
+Since 0.15.3, not released yet: **a real terminal**, written in SIECode itself
+without a new library.
+
+- The terminal section now runs PowerShell in a Windows pseudo console, so
+  colours, single keys, full-screen programs, the mouse and Ctrl+C work, and
+  Claude Code and Codex run in it. A button shows it over the whole window.
+- The owners are `pty`, `terminal` with its parser, screen, lines and log, and
+  `desktop::terminal_view` (see the [architecture](../architecture.md#terminals)).
+  The old terminal behind pipes and `processes::Session` are gone.
+- Characters that the window's font lacks now come from the fonts of Windows, in
+  the whole window.
+- Agents read the terminals through the map as before.
 
 What 0.15.2 brought:
 
@@ -124,8 +134,18 @@ clear difference in cost. In a large private C# project 0.15.0 answered a
 question about callers with less than half the tokens where 0.13.4's list was
 incomplete, and cost the same where it was complete.
 
+The terminal was checked in the running window: PowerShell, Python, `git log`,
+Claude Code and Codex with a new line by Shift+Enter, selecting and copying,
+the wheel and clicks in a program that follows the mouse, changes of width,
+stopping, closing with and without a running command, all three themes and
+OpenGL. Its speed and cost are in
+[performance](../performance.md#the-terminal-30-december-2026).
+
 Not verified:
 
+- The terminal with a PowerShell profile of the user's own, and with an input
+  method for Chinese, Japanese or Korean. A prompt changed in the shell, as a
+  Python environment does, is tested in code.
 - The Codex brief after a compaction, and the notice of what a command left
   behind, in a live Codex session. The bridge is tested with a simulated server.
 - A click through SETTINGS > PROJECT by a person. Adding, removing and
@@ -148,6 +168,9 @@ Not verified:
 - The edit check still gives some false names, mostly for a function whose
   common name another language passes to something like `call`.
 - A command that runs in the background is not checked.
+- In the terminal, accents written apart from their letter are left out, emoji have
+  one colour, and links cannot be clicked. A terminal always runs Windows' own
+  PowerShell 5.1.
 - On SETTINGS > PROJECT a long row at a large text size cuts off the file count.
 
 ## Postponed by the user's agreement
@@ -178,6 +201,7 @@ for the edit check.
 
 ## Resume here
 
-Nothing is half done. The real terminal is next. The largest known gap is that
-`impact` is slow in large C# projects. A release raises only the last number; the user decides when the others
-change.
+Nothing is half done. The terminal waits for the user's trial and a release.
+After it comes the port to macOS and Linux. The largest known gap is that
+`impact` is slow in large C# projects. A release raises only the last number;
+the user decides when the others change.
