@@ -1,9 +1,15 @@
-# SIECode handoff: 0.15.0
+# SIECode handoff: 0.15.1
 
 ## Current state
 
-0.15.0 is released with the changes below. The [architecture](../architecture.md)
-names the owners and explains each rule.
+0.15.1 is released. It is 0.15.0, whose changes are listed below, with one fix.
+The [architecture](../architecture.md) names the owners and explains each rule.
+
+The fix: a window opened again from the taskbar no longer shows its three
+buttons stretched over the whole window for a moment. A minimized window now has
+no size, so it keeps its last frame. In 24 openings each, normal, maximized and
+with OpenGL, no picture of the screen showed the stretched buttons. With
+0.15.0's code, 23 pictures of 24 openings did.
 
 - **Index scope.** The project's code, its data and scratch have limits of their
   own, so data and temporary copies no longer push code out of the map.
@@ -36,7 +42,7 @@ question.
 ## Verification
 
 On 29 December 2026, with the released code: formatting and Clippy are clean and
-213 Rust tests passed, with eight ignored. The release program passed both smoke
+214 Rust tests passed, with eight ignored. The release program passed both smoke
 checks, the knowledge, search and impact checks and the self-test of
 `left_behind_benchmark.py`. The accuracy of C# links and the replay of the edit
 check are in [performance](../performance.md#accuracy-of-connections). Rust links

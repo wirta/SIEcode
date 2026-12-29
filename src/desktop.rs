@@ -568,6 +568,7 @@ fn direct3d() -> eframe::egui_wgpu::WgpuConfiguration {
 }
 
 fn open_window(options: eframe::NativeOptions, project: Option<PathBuf>) -> Result<(), String> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     eframe::run_native(
         "SIECode",
         options,
@@ -576,6 +577,9 @@ fn open_window(options: eframe::NativeOptions, project: Option<PathBuf>) -> Resu
             let chosen = settings.as_ref().map(|settings| settings.theme.as_str());
             theme::install(&cc.egui_ctx, theme::Theme::from_key(chosen.unwrap_or("")));
             egui_extras::install_image_loaders(&cc.egui_ctx);
+            if let RawWindowHandle::Win32(window) = cc.window_handle()?.as_raw() {
+                titlebar::keep_frame_while_minimized(window.hwnd.get() as _);
+            }
             let mut workspace = Workspace::default();
             workspace.composer_height = composer::HEIGHT;
             workspace.probe = Probe::start(&cc.egui_ctx);
