@@ -2438,29 +2438,26 @@ mod tests {
     /// runs this test again in the new console.
     #[test]
     fn programs_start_after_the_own_console_is_gone() {
+        use crate::agent_process;
         use std::os::windows::process::CommandExt;
         use std::process::Command;
         const RESULT: &str = "SIECODE_TEST_CONSOLE_RESULT";
         if let Some(result) = std::env::var_os(RESULT) {
             leave_own_console();
-            let started = Command::new("cmd.exe")
-                .args(["/c", "exit 0"])
-                .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                .status();
+            let started = agent_process::shell("exit 0").status();
             std::fs::write(result, format!("{started:?}")).unwrap();
             return;
         }
         let folder = tempfile::tempdir().unwrap();
         let result = folder.path().join("result.txt");
         let test = std::env::current_exe().unwrap();
-        Command::new("cmd.exe")
+        agent_process::hidden(&mut Command::new("cmd.exe"))
             .raw_arg(format!(
                 "/c start \"\" /min /wait \"{}\" --exact {}::programs_start_after_the_own_console_is_gone",
                 test.display(),
                 module_path!().split_once("::").unwrap().1
             ))
             .env(RESULT, &result)
-            .creation_flags(0x08000000)
             .output()
             .unwrap();
         let started = std::fs::read_to_string(&result).unwrap();

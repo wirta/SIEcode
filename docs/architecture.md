@@ -31,7 +31,7 @@
 | Agents' earlier conversations: searching and exactly reading Claude Code's and Codex's session files and the local agent's archive | [src/agent_history.rs](../src/agent_history.rs) |
 | Parsing source code into definitions and references | [src/code_parser.rs](../src/code_parser.rs), [tokens](../src/code_parser/tokens.rs), [rust](../src/code_parser/rust.rs), [typed](../src/code_parser/typed.rs) (C#), [script](../src/code_parser/script.rs) (JS and TS), [python](../src/code_parser/python.rs), [php](../src/code_parser/php.rs) |
 | Confining paths to the project, keeping secrets out, telling text from other files, immediate edits with backups, approval and revert | [src/file_review.rs](../src/file_review.rs) |
-| Running a command, collecting output, time limits and containing child processes | [src/agent_process.rs](../src/agent_process.rs) |
+| Running a command, without a console window of its own (`hidden`), collecting output, time limits and containing child processes | [src/agent_process.rs](../src/agent_process.rs) |
 | A conversation's long-running processes, such as a development server, and the program behind a terminal (`processes::Session`) | [src/processes.rs](../src/processes.rs) |
 | The user's terminals: the shell of each, its commands and their end, and what agents read of them | [src/terminal.rs](../src/terminal.rs) |
 | The Codex and Claude Code protocols in the window | [src/agent_bridge.rs](../src/agent_bridge.rs) |

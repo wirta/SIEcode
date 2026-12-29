@@ -21,12 +21,7 @@ pub fn capture(
     prompt: &str,
     cancel: Option<&AtomicBool>,
 ) -> Result<(ExitStatus, Vec<u8>), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    let mut child = command
+    let mut child = hidden(&mut command)
         .current_dir(project)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -105,15 +100,24 @@ pub fn capture(
     result
 }
 
+/// Keep Windows from opening a console window for the program, which would flash on the screen.
+pub(crate) fn hidden(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
 /// A command line for the user's own shell, without a console window.
 #[cfg(windows)]
 pub(crate) fn shell(command: &str) -> Command {
     use std::os::windows::process::CommandExt;
     let mut process = Command::new("cmd.exe");
-    process
+    hidden(&mut process)
         .args(["/d", "/s", "/c"])
-        .raw_arg(format!("\"{command}\""))
-        .creation_flags(0x08000000); // CREATE_NO_WINDOW
+        .raw_arg(format!("\"{command}\""));
     process
 }
 
@@ -127,14 +131,11 @@ pub(crate) fn shell(command: &str) -> Command {
 /// A script of several lines, passed as one argument so that no file is needed.
 #[cfg(windows)]
 pub(crate) fn script(text: &str) -> Command {
-    use std::os::windows::process::CommandExt;
     // PowerShell itself reports only success or failure, so pass on a program's exit code.
     let text =
         format!("{text}\nif (!$?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; exit 1 }}");
     let mut process = Command::new("powershell.exe");
-    process
-        .args(["-NoProfile", "-NonInteractive", "-Command", &text])
-        .creation_flags(0x08000000); // CREATE_NO_WINDOW
+    hidden(&mut process).args(["-NoProfile", "-NonInteractive", "-Command", &text]);
     process
 }
 

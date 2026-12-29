@@ -24,10 +24,12 @@ After 0.15.1, committed but not released:
   values apply. A field for llama-server's command line takes every other option.
 - **llama-server since August 2026.** It refuses `--no-mmap`, so SIECode could
   not start it. SIECode now passes `--load-mode none` where the server has it.
+- **Programs without a window.** `agent_process::hidden` alone keeps Windows from
+  opening a console window for a program that SIECode starts.
 
 Results of the first two are in
 [performance](../performance.md#search-ranking-and-the-check-of-a-commit-29-december-2026).
-With this code 224 Rust tests passed, with eight ignored, and formatting and
+With this code 225 Rust tests passed, with eight ignored, and formatting and
 Clippy are clean. The release program passed the checks in
 [development](../development.md#before-handing-over) before the PHP fix and the
 later ones, so build and check it again before a release.
@@ -157,5 +159,6 @@ for the edit check.
 
 ## Resume here
 
-Nothing is half done. The next step is a release, when the user asks for it.
+Nothing is half done. The next step is release 0.15.2, when the user asks for
+it. Only the last number counts up; the user decides when the others do.
 After that, `impact` is slow in large C# projects.

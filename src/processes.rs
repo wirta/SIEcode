@@ -3,7 +3,7 @@
 
 //! Long-running programs the user allowed, such as development servers. They belong
 //! to a conversation and end with the window. This is not an OS sandbox.
-use crate::agent_process::{Job, shell};
+use crate::agent_process::{Job, hidden, shell};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -101,12 +101,11 @@ impl Process {
         folder: PathBuf,
         merged: bool,
     ) -> Result<Self, String> {
-        use std::os::windows::process::CommandExt;
         let mut command = match &launch {
             Launch::Shell(command) => shell(command),
             Launch::Direct(arguments) => {
                 let mut command = Command::new(&arguments[0]);
-                command.args(&arguments[1..]).creation_flags(0x08000000); // CREATE_NO_WINDOW
+                hidden(&mut command).args(&arguments[1..]);
                 command
             }
         };

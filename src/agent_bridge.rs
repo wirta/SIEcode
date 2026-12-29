@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::permissions::{Kind, Request};
-use crate::{Agent, agent::Inspection, agent_process::Job, file_review};
+use crate::{
+    Agent,
+    agent::Inspection,
+    agent_process::{Job, hidden},
+    file_review,
+};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1398,9 +1402,8 @@ impl Wire {
             None => None,
         };
         let received = trace.clone();
-        let mut child = command
+        let mut child = hidden(&mut command)
             .current_dir(project)
-            .creation_flags(0x08000000)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
+#[cfg(windows)]
+use crate::agent_process::{Job, hidden};
 use crate::model_settings::{Endpoint, ModelSettings, is_private};
 use crate::permissions::{Permission, Request};
 use serde_json::{Value, json};
@@ -86,7 +88,7 @@ pub struct Server {
     child: std::process::Child,
     output: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>,
     /// The server ends with SIECode, even when SIECode does not end cleanly.
-    _job: Option<crate::agent_process::Job>,
+    _job: Option<Job>,
 }
 
 #[cfg(windows)]
@@ -181,11 +183,9 @@ fn server_command(settings: &ModelSettings) -> Result<std::process::Command, Str
 
 #[cfg(windows)]
 pub fn start_server(settings: &ModelSettings) -> Result<Server, String> {
-    use std::os::windows::process::CommandExt;
     use std::process::Stdio;
 
-    let mut child = server_command(settings)?
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+    let mut child = hidden(&mut server_command(settings)?)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -200,7 +200,7 @@ pub fn start_server(settings: &ModelSettings) -> Result<Server, String> {
         child.stderr.take().expect("model stderr pipe"),
         output.clone(),
     );
-    let job = crate::agent_process::Job::attach(&child).ok();
+    let job = Job::attach(&child).ok();
     Ok(Server {
         child,
         output,
@@ -260,11 +260,9 @@ pub fn serve(settings: &ModelSettings) -> Result<(), String> {
 /// What the executable itself says it supports, in lower case; a file name does not prove it.
 #[cfg(windows)]
 fn server_help(program: &std::path::Path) -> String {
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new(program)
+    hidden(&mut std::process::Command::new(program))
         .arg("--help")
         .stdin(std::process::Stdio::null())
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .output()
         .map(|help| {
             let text = [help.stdout, help.stderr].concat();

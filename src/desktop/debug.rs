@@ -4,6 +4,7 @@
 //! Saving the open conversation and its logs, for analysing what went wrong.
 use super::chat::Body;
 use super::{Output, Provider, Workspace};
+use crate::agent_process;
 use eframe::egui;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -188,16 +189,14 @@ fn desktop(project: &Path) -> PathBuf {
 }
 
 fn zip_folder(folder: &Path, zip: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
     if let Some(parent) = zip.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg("Compress-Archive -LiteralPath $env:SIECODE_FROM -DestinationPath $env:SIECODE_TO -Force")
+    let pack =
+        "Compress-Archive -LiteralPath $env:SIECODE_FROM -DestinationPath $env:SIECODE_TO -Force";
+    let status = agent_process::script(pack)
         .env("SIECODE_FROM", folder)
         .env("SIECODE_TO", zip)
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .status()
         .map_err(|error| error.to_string())?;
     if status.success() && zip.is_file() {
@@ -213,4 +212,21 @@ fn date() -> String {
     // SAFETY: the call only writes the structure it is given.
     unsafe { GetLocalTime(&mut now) };
     format!("{:04}{:02}{:02}", now.wYear, now.wMonth, now.wDay)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_packed_and_a_missing_one_is_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("It's a session");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("info.json"), "{}").unwrap();
+        let zip = root.path().join("saved/session.zip");
+        assert_eq!(zip_folder(&folder, &zip), Ok(()));
+        assert!(std::fs::read(&zip).unwrap().starts_with(b"PK"));
+        assert!(zip_folder(&root.path().join("missing"), &zip).is_err());
+    }
 }

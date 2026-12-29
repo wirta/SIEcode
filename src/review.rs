@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::agent_process::hidden;
 use crate::executable;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -34,12 +35,7 @@ fn git(project: &Path) -> Result<Command, String> {
 pub fn ask(project: &Path, question: &[&str]) -> Option<String> {
     let mut command = git(project).ok()?;
     command.args(question).stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    let output = command.output().ok()?;
+    let output = hidden(&mut command).output().ok()?;
     let answer = String::from_utf8_lossy(&output.stdout).into_owned();
     output.status.success().then_some(answer)
 }

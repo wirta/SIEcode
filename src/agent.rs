@@ -55,7 +55,6 @@ impl Agent {
     /// Find the client and ask it its version and whether it is signed in. It takes a few
     /// seconds, so call it outside the UI thread.
     pub fn setup(&self) -> Setup {
-        use std::os::windows::process::CommandExt;
         let program = match self.executable() {
             Ok(command) => std::path::PathBuf::from(command.get_program()),
             Err(problem) => {
@@ -68,9 +67,8 @@ impl Agent {
             }
         };
         let ask = |arguments: &[&str]| {
-            Command::new(&program)
+            agent_process::hidden(&mut Command::new(&program))
                 .args(arguments)
-                .creation_flags(0x08000000) // CREATE_NO_WINDOW
                 .output()
                 .map(|output| {
                     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -106,8 +104,8 @@ impl Agent {
 
     /// Open a console that runs the official installer.
     pub fn open_installer(&self) -> Result<(), String> {
-        use std::os::windows::process::CommandExt;
-        Command::new("powershell.exe")
+        let mut command = Command::new("powershell.exe");
+        command
             .args([
                 "-NoProfile",
                 "-ExecutionPolicy",
@@ -115,26 +113,18 @@ impl Agent {
                 "-NoExit",
                 "-Command",
             ])
-            .arg(self.installer())
-            .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("The installer did not start: {error}"))
+            .arg(self.installer());
+        in_own_console(command).map_err(|error| format!("The installer did not start: {error}"))
     }
 
     /// Open a console where the user signs in to the client.
     pub fn open_sign_in(&self) -> Result<(), String> {
-        use std::os::windows::process::CommandExt;
         let mut command = self.executable()?;
         match self {
             Self::Claude => command.args(["auth", "login"]),
             Self::Codex | Self::Local => command.arg("login"),
         };
-        command
-            .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("The sign-in did not start: {error}"))
+        in_own_console(command).map_err(|error| format!("The sign-in did not start: {error}"))
     }
 
     /// Set the agent up for SIECode: offer it the project map as an MCP server, which only
@@ -414,11 +404,7 @@ impl Agent {
         session: Session,
         prompt: Option<&OsStr>,
     ) -> Result<(), String> {
-        use std::os::windows::process::CommandExt;
-        self.command(project, session, prompt)?
-            .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
-            .spawn()
-            .map(|_| ())
+        in_own_console(self.command(project, session, prompt)?)
             .map_err(|error| format!("The agent did not start: {error}"))
     }
 
@@ -471,6 +457,14 @@ impl Agent {
         }
         Ok(command)
     }
+}
+
+/// Start the command in a console window of its own, which the user works in.
+#[cfg(windows)]
+fn in_own_console(mut command: Command) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x00000010); // CREATE_NEW_CONSOLE
+    command.spawn().map(|_| ())
 }
 
 /// Settings every Claude Code session gets from SIECode: no credit for Claude in commits and
