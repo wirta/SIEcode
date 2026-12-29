@@ -75,6 +75,36 @@ pub fn server_address(typed: &str) -> Result<String, String> {
     Ok(format!("http://{authority}{path}"))
 }
 
+/// How the model picks its words, under the names a model server takes the values by. What is
+/// not chosen is left to the server, which knows what suits its model.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Sampling {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f64>,
+}
+
+impl Sampling {
+    fn validate(&self) -> Result<(), String> {
+        for (name, value, most) in [
+            ("Temperature", self.temperature, 2.0),
+            ("Top-p", self.top_p, 1.0),
+            ("Min-p", self.min_p, 1.0),
+        ] {
+            if value.is_some_and(|value| !(0.0..=most).contains(&value)) {
+                return Err(format!("{name} must be between 0 and {most}"));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ModelSettings {
@@ -87,9 +117,8 @@ pub struct ModelSettings {
     pub external_model: String,
     /// The external server's context size in tokens; zero uses what the server reports.
     pub external_context: u32,
-    /// The temperature asked of the external server; none leaves it to the server, which knows
-    /// what suits its model.
-    pub external_temperature: Option<f64>,
+    /// What is asked of the external server.
+    pub external_sampling: Sampling,
     /// Whether the external model takes images, once the server has said so.
     #[serde(skip)]
     pub external_images: bool,
@@ -104,7 +133,11 @@ pub struct ModelSettings {
     pub prompt_budget: u32,
     pub compact_percent: u8,
     pub max_tokens: u32,
-    pub temperature: Option<f64>,
+    /// What is asked of this computer's llama-server.
+    #[serde(flatten)]
+    pub sampling: Sampling,
+    /// Options the user adds to llama-server's command line, as typed.
+    pub server_options: String,
     /// Zero keeps working until the model finishes.
     pub step_limit: u32,
     pub hf_model: String,
@@ -146,7 +179,7 @@ impl Default for ModelSettings {
             server_url: String::new(),
             external_model: String::new(),
             external_context: 0,
-            external_temperature: None,
+            external_sampling: Sampling::default(),
             external_images: false,
             port: 8080,
             alias: String::new(),
@@ -157,7 +190,8 @@ impl Default for ModelSettings {
             prompt_budget: 0,
             compact_percent: 80,
             max_tokens: 0,
-            temperature: None,
+            sampling: Sampling::default(),
+            server_options: String::new(),
             step_limit: 0,
             hf_model: String::new(),
             auto_start: true,
@@ -209,6 +243,9 @@ impl ModelSettings {
         }
         if let Some(model_file) = std::env::var_os("SIECODE_LLAMA_GGUF") {
             self.model_file = PathBuf::from(model_file);
+        }
+        if let Ok(options) = std::env::var("SIECODE_LLAMA_OPTIONS") {
+            self.server_options = options;
         }
         if let Some(on) = std::env::var_os("SIECODE_DEBUG_LEARNING") {
             self.debug_learning = on != "0";
@@ -262,12 +299,12 @@ impl ModelSettings {
         }
     }
 
-    /// The temperature to ask for; none leaves it to the server.
-    pub fn temperature(&self) -> Option<f64> {
+    /// How the server the settings use is asked to pick words.
+    pub fn sampling(&self) -> &Sampling {
         if self.external {
-            self.external_temperature
+            &self.external_sampling
         } else {
-            self.temperature
+            &self.sampling
         }
     }
 
@@ -353,13 +390,17 @@ impl ModelSettings {
                     .into(),
             );
         }
-        if self
-            .temperature()
-            .is_some_and(|value| !(0.0..=2.0).contains(&value))
-        {
-            return Err("Temperature must be between 0 and 2".into());
+        self.sampling().validate()
+    }
+
+    /// Settings as saved. Up to 0.15.1 the external server had only a temperature, saved by
+    /// itself; the step that moves it can go once nobody updates from those versions.
+    fn read(saved: &[u8]) -> Result<Self, serde_json::Error> {
+        let mut saved: serde_json::Value = serde_json::from_slice(saved)?;
+        if let Some(temperature) = saved.get("external_temperature").cloned() {
+            saved["external_sampling"]["temperature"] = temperature;
         }
-        Ok(())
+        serde_json::from_value(saved)
     }
 
     #[cfg(windows)]
@@ -367,8 +408,7 @@ impl ModelSettings {
         let path = settings_file()?;
         match std::fs::read(path) {
             Ok(bytes) => {
-                let settings: Self =
-                    serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+                let settings = Self::read(&bytes).map_err(|error| error.to_string())?;
                 settings.validate()?;
                 Ok(settings)
             }
@@ -457,7 +497,7 @@ impl ModelSettings {
         if let Some(threshold) = value["compact_threshold"].as_f64() {
             candidate.compact_percent = (threshold * 100.0).round() as u8;
         }
-        candidate.temperature = value["temperature"].as_f64();
+        candidate.sampling.temperature = value["temperature"].as_f64();
         candidate.validate()?;
         *self = candidate;
         Ok(())
@@ -522,7 +562,10 @@ mod tests {
             server_context: 100_000,
             prompt_budget: 50_000,
             max_tokens: 10_000,
-            temperature: Some(0.6),
+            sampling: Sampling {
+                temperature: Some(0.6),
+                ..Sampling::default()
+            },
             ..ModelSettings::default()
         };
         let mut external = ModelSettings {
@@ -539,10 +582,8 @@ mod tests {
         assert_eq!(limits(&external, Some(2_000_000)), (512_000, 32_768));
         assert!(external.fitted(None).is_err());
         // This computer's temperature is not asked of another server.
-        assert_eq!(
-            (external.temperature, external.temperature()),
-            (Some(0.6), None)
-        );
+        assert_eq!(external.sampling.temperature, Some(0.6));
+        assert_eq!(external.sampling().temperature, None);
         assert!(external.fitted(Some(1000)).is_err());
         external.external_context = 8192;
         assert_eq!(limits(&external, Some(131_072)), (5888, 2048));
@@ -573,9 +614,39 @@ mod tests {
     }
 
     #[test]
-    fn settings_saved_before_external_servers_still_load() {
-        let old: ModelSettings = serde_json::from_str(r#"{"port":9000}"#).unwrap();
+    fn settings_saved_by_older_versions_still_load() {
+        let old = ModelSettings::read(br#"{"port":9000, "temperature":0.6}"#).unwrap();
         assert_eq!(old.endpoint().base, "http://127.0.0.1:9000/v1");
         assert!(!old.endpoint().external);
+        assert_eq!(old.sampling().temperature, Some(0.6));
+        let old = br#"{"external":true, "external_temperature":0.4, "temperature":0.6}"#;
+        let old = ModelSettings::read(old).unwrap();
+        assert_eq!(old.sampling().temperature, Some(0.4));
+        // Saving and loading again keeps both.
+        let again = ModelSettings::read(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(again.external_sampling.temperature, Some(0.4));
+        assert_eq!(again.sampling.temperature, Some(0.6));
+    }
+
+    #[test]
+    fn a_choice_outside_its_range_is_refused() {
+        let valid = |sampling| {
+            let settings = ModelSettings {
+                sampling,
+                ..ModelSettings::default()
+            };
+            settings.validate().is_ok()
+        };
+        let chosen = |temperature, top_p, min_p| Sampling {
+            temperature: Some(temperature),
+            top_p: Some(top_p),
+            top_k: Some(0),
+            min_p: Some(min_p),
+        };
+        assert!(valid(chosen(2.0, 1.0, 0.0)));
+        assert!(!valid(chosen(2.1, 1.0, 0.0)));
+        assert!(!valid(chosen(1.0, 1.1, 0.0)));
+        assert!(!valid(chosen(1.0, 1.0, -0.1)));
+        assert!(!valid(chosen(f64::NAN, 1.0, 0.0)));
     }
 }

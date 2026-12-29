@@ -118,10 +118,16 @@ impl Drop for Server {
     }
 }
 
+/// The options SIECode always starts llama-server with. They save memory and keep answers quick;
+/// how the model picks its words is left to the model and the user.
 #[cfg(windows)]
-pub fn start_server(settings: &ModelSettings) -> Result<Server, String> {
+pub const SERVER_OPTIONS: &str = "--parallel 1 --jinja --flash-attn on \
+    --cache-type-k q8_0 --cache-ram 2048 --ctx-checkpoints 4 --batch-size 1024 \
+    --ubatch-size 512 --reasoning off";
+
+#[cfg(windows)]
+fn server_command(settings: &ModelSettings) -> Result<std::process::Command, String> {
     use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
 
     settings.validate()?;
     let program = if settings.executable.as_os_str().is_empty() {
@@ -131,8 +137,7 @@ pub fn start_server(settings: &ModelSettings) -> Result<Server, String> {
     } else {
         return Err("Choose an absolute path to the llama-server executable".into());
     };
-    let mut command = Command::new(&program);
-    command.args(["--host", "127.0.0.1", "--port", &settings.port.to_string()]);
+    let mut command = std::process::Command::new(&program);
     if settings.model_file.as_os_str().is_empty() && !settings.hf_model.trim().is_empty() {
         command.args(["-hf", settings.hf_model.trim()]);
     } else if settings.model_file.is_absolute() && settings.model_file.is_file() {
@@ -148,27 +153,17 @@ pub fn start_server(settings: &ModelSettings) -> Result<Server, String> {
         command.args(["--ctx-size", &context, "--fit", "on", "--fit-ctx", &context]);
         command.args(["--fit-target", "384"]);
     }
-    let turbo = supports_turbo(&program);
-    command.args([
-        "--parallel",
-        "1",
-        "--no-mmap",
-        "--jinja",
-        "--flash-attn",
-        "on",
-    ]);
-    command.args(["--cache-type-k", "q8_0", "--cache-type-v"]);
-    command.arg(if turbo { "turbo3" } else { "q8_0" });
-    command.args(["--cache-ram", "2048", "--ctx-checkpoints", "4"]);
-    command.args([
-        "--batch-size",
-        "1024",
-        "--ubatch-size",
-        "512",
-        "--reasoning",
-        "off",
-    ]);
-    command.args(["--top-p", "0.95", "--top-k", "20", "--min-p", "0.0"]);
+    command.args(SERVER_OPTIONS.split_whitespace());
+    let help = server_help(&program);
+    let turbo = help.contains("turbo3");
+    command.args(["--cache-type-v", if turbo { "turbo3" } else { "q8_0" }]);
+    // Read the whole model into memory. Newer servers have another option for it and refuse
+    // to start with the old one.
+    if help.contains("--load-mode") {
+        command.args(["--load-mode", "none"]);
+    } else {
+        command.arg("--no-mmap");
+    }
     if settings.projector.as_os_str().is_empty() {
         command.arg("--no-mmproj");
     } else {
@@ -177,7 +172,19 @@ pub fn start_server(settings: &ModelSettings) -> Result<Server, String> {
         }
         command.arg("--mmproj").arg(&settings.projector);
     }
-    let mut child = command
+    // llama-server uses the last of an option given twice: the user's choice comes after
+    // SIECode's own, and the address where SIECode looks for the server after both.
+    command.raw_arg(&settings.server_options);
+    command.args(["--host", "127.0.0.1", "--port", &settings.port.to_string()]);
+    Ok(command)
+}
+
+#[cfg(windows)]
+pub fn start_server(settings: &ModelSettings) -> Result<Server, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+
+    let mut child = server_command(settings)?
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -250,21 +257,20 @@ pub fn serve(settings: &ModelSettings) -> Result<(), String> {
     }
 }
 
-/// Ask the executable itself; a file name does not prove TurboQuant support.
+/// What the executable itself says it supports, in lower case; a file name does not prove it.
 #[cfg(windows)]
-fn supports_turbo(program: &std::path::Path) -> bool {
+fn server_help(program: &std::path::Path) -> String {
     use std::os::windows::process::CommandExt;
     std::process::Command::new(program)
         .arg("--help")
         .stdin(std::process::Stdio::null())
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .output()
-        .is_ok_and(|help| {
+        .map(|help| {
             let text = [help.stdout, help.stderr].concat();
-            String::from_utf8_lossy(&text)
-                .to_lowercase()
-                .contains("turbo3")
+            String::from_utf8_lossy(&text).to_lowercase()
         })
+        .unwrap_or_default()
 }
 
 #[cfg(windows)]
@@ -611,8 +617,9 @@ pub fn complete(
     if settings.max_tokens > 0 {
         payload["max_tokens"] = json!(settings.max_tokens);
     }
-    if let Some(temperature) = settings.temperature() {
-        payload["temperature"] = json!(temperature);
+    if let Value::Object(sampling) = json!(settings.sampling()) {
+        let payload = payload.as_object_mut().expect("payload object");
+        payload.extend(sampling);
     }
     // Qwen 3.6 otherwise rewrites earlier turns and invalidates the prompt cache.
     let family = if settings.external {
@@ -881,6 +888,7 @@ fn http_error(error: ureq::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model_settings::Sampling;
     use std::io::Write;
     use std::net::TcpListener;
 
@@ -997,6 +1005,11 @@ mod tests {
         let settings = ModelSettings {
             external: true,
             server_url: endpoint.base.clone(),
+            external_sampling: Sampling {
+                top_p: Some(0.9),
+                top_k: Some(40),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let run = Run {
@@ -1033,11 +1046,43 @@ mod tests {
             requests[index].contains(&format!("authorization: bearer {key}\r\n"))
         };
         assert!(sent(0, "saved-key") && sent(1, "saved-key") && sent(4, "saved-key"));
-        // The server chooses the temperature.
-        assert!(requests[1].contains("\"messages\"") && !requests[1].contains("temperature"));
+        // The server decides what the user has not chosen.
+        assert!(requests[1].contains("\"top_p\": 0.9") && requests[1].contains("\"top_k\": 40"));
+        assert!(!requests[1].contains("temperature") && !requests[1].contains("min_p"));
         // llama-server on this computer never gets a key.
         assert!(!requests[2].contains("authorization"));
         assert!(sent(3, "typed-key"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_user_decides_how_the_model_picks_words() {
+        let folder = tempfile::tempdir().unwrap();
+        let model_file = folder.path().join("model.gguf");
+        std::fs::write(&model_file, "").unwrap();
+        let mut settings = ModelSettings {
+            executable: std::env::current_exe().unwrap(),
+            model_file,
+            ..Default::default()
+        };
+        let line = |settings: &ModelSettings| {
+            let command = server_command(settings).unwrap();
+            let words: Vec<_> = command
+                .get_args()
+                .map(|word| word.to_string_lossy())
+                .collect();
+            words.join(" ")
+        };
+        let plain = line(&settings);
+        for option in ["--temp", "--top-p", "--top-k", "--min-p"] {
+            assert!(!plain.contains(option), "{plain}");
+        }
+        assert!(plain.contains("--cache-ram 2048"));
+        // The user's options are passed as typed, after SIECode's own and before the address.
+        settings.server_options = r#"--cache-ram 0 --slot-save-path "C:\my slots""#.into();
+        let address = "--host 127.0.0.1 --port 8080";
+        let chosen = format!("{} {address}", settings.server_options);
+        assert!(line(&settings).ends_with(&chosen));
     }
 
     #[cfg(windows)]

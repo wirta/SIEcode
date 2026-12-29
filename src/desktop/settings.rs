@@ -10,7 +10,7 @@ use crate::Agent;
 use crate::agent::Setup;
 use crate::labels::{self, Entry, Label, Survey};
 use crate::local_model::{self, Problem};
-use crate::model_settings::{Endpoint, ModelSettings, server_address};
+use crate::model_settings::{Endpoint, ModelSettings, Sampling, server_address};
 use crate::project_search::{self, Part, Usage};
 use eframe::egui::{self, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::fmt::Write as _;
@@ -628,9 +628,8 @@ impl Settings {
             let hint = "As the server reports";
             let label = "Context size in tokens";
             defaulted(ui, label, &mut model.external_context, 0, hint);
-            let hint = "The server decides";
-            optional(ui, "Temperature", &mut model.external_temperature, hint);
             compaction(ui, model);
+            sampling(ui, &mut model.external_sampling);
         });
         notice(
             ui,
@@ -735,12 +734,8 @@ impl Settings {
             let hint = "Up to a quarter of the context";
             defaulted(ui, "Max generation tokens", &mut model.max_tokens, 0, hint);
             compaction(ui, model);
-            optional(
-                ui,
-                "Temperature",
-                &mut model.temperature,
-                "llama-server decides",
-            );
+            sampling(ui, &mut model.sampling);
+            server_options(ui, &mut model.server_options);
         });
         notice(
             ui,
@@ -872,6 +867,29 @@ fn compaction(ui: &mut Ui, model: &mut ModelSettings) {
         &mut model.compact_percent,
         ModelSettings::default().compact_percent,
         "80",
+    );
+}
+
+/// How the model picks its words.
+fn sampling(ui: &mut Ui, sampling: &mut Sampling) {
+    let hint = "The model's own default";
+    optional(ui, "Temperature (0–2)", &mut sampling.temperature, hint);
+    optional(ui, "Top-p (0–1)", &mut sampling.top_p, hint);
+    let label = "Top-k (whole number, 0 for no limit)";
+    optional(ui, label, &mut sampling.top_k, hint);
+    optional(ui, "Min-p (0–1)", &mut sampling.min_p, hint);
+}
+
+/// The part of llama-server's command line that is the user's own.
+fn server_options(ui: &mut Ui, options: &mut String) {
+    let label = "More llama-server options (command line)";
+    text(ui, label, options, "--threads 8 --cache-ram 8192");
+    let own = local_model::SERVER_OPTIONS;
+    notice(
+        ui,
+        &format!(
+            "SIECode's own options include {own}. The same option written here replaces SIECode's."
+        ),
     );
 }
 
@@ -1180,4 +1198,45 @@ fn optional<T: FromStr + ToString + Copy>(
             data.remove::<String>(id);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_typed_decides_how_the_model_picks_words() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Theme::Ember);
+        let mut model = ModelSettings::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    sampling(ui, &mut model.sampling);
+                    server_options(ui, &mut model.server_options);
+                });
+            });
+        };
+        let tab = || egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(Vec::new());
+        // The second field takes a decimal comma, and the third stays empty.
+        for typed in ["0.7", "0,9", "", "0.05", "--threads 8"] {
+            frame(vec![tab()]);
+            frame(vec![egui::Event::Text(typed.into())]);
+        }
+        let chosen = &model.sampling;
+        assert_eq!((chosen.temperature, chosen.top_p), (Some(0.7), Some(0.9)));
+        assert_eq!((chosen.top_k, chosen.min_p), (None, Some(0.05)));
+        assert_eq!(model.server_options, "--threads 8");
+    }
 }

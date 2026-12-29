@@ -19,13 +19,23 @@ After 0.15.1, committed but not released:
 - **`find` ranking.** Common words are left out, word endings do not matter, and
   a file's own rank and name count. `tests/find_commit_benchmark.py` measures it.
 - **PHP.** A letter such as "é" right after a short tag no longer stops the index.
+- **The local model's words.** SIECode no longer sets `--top-p`, `--top-k` and
+  `--min-p`. The user chooses them beside the temperature, or the model's own
+  values apply. A field for llama-server's command line takes every other option.
+- **llama-server since August 2026.** It refuses `--no-mmap`, so SIECode could
+  not start it. SIECode now passes `--load-mode none` where the server has it.
 
 Results of the first two are in
 [performance](../performance.md#search-ranking-and-the-check-of-a-commit-29-december-2026).
-With this code 221 Rust tests passed, with eight ignored, and formatting and
+With this code 224 Rust tests passed, with eight ignored, and formatting and
 Clippy are clean. The release program passed the checks in
 [development](../development.md#before-handing-over) before the PHP fix and the
-one below.
+later ones, so build and check it again before a release.
+
+The local model was checked with llama.cpp b13805 for the processor and a small
+model. The server used the values in the model file when nothing was chosen, the
+user's values when all four were, and the options from the command line field. It
+also started and answered with every limit left empty.
 
 In live sessions the notice after a commit reached Claude Code once and Codex
 three times of three, and both quoted it. In the first Codex session it was
@@ -130,9 +140,6 @@ for the edit check.
 - HTTPS servers are refused. The HTTP client is built without TLS.
 - Keys are saved only on Windows. Elsewhere only `SIECODE_LLAMA_API_KEY` works.
   Commands the agent runs inherit that variable.
-- `local_model::start_server` still passes fixed tuning, such as `--top-p`,
-  `--top-k`, `--min-p` and `--cache-ram`. The user was asked whether to remove
-  the sampling options and has not answered.
 - Strata lets the model think before it answers, while SIECode's own
   llama-server runs with reasoning off. The effect on speed and quality is
   unmeasured.
@@ -142,15 +149,13 @@ for the edit check.
 - The effect of automatic note hints on real work is unmeasured. Keep
   `SIECODE_NOTE_HINTS` unset by default.
 - No result is recorded for Strata's sharing port between two computers with a
-  real model behind it, a real llama-server started with every limit left empty,
-  an external llama-server that needs a key, or the Browse, Save settings and
-  Remove saved key buttons.
+  real model behind it, an external llama-server that needs a key, or the Browse
+  and Remove saved key buttons.
 - The live Codex approval stall was not reproduced. If it recurs, capture the
   request ID, reply and next agent event around `Workspace::answer` and
   `Codex::follow`.
 
 ## Resume here
 
-Return to the open decision from 0.14.0: whether llama-server should decide the
-sampling options. If so, remove them from the argument list in
-`local_model::start_server`.
+Nothing is half done. The next step is a release, when the user asks for it.
+After that, `impact` is slow in large C# projects.
