@@ -53,7 +53,7 @@ Usage:
   siecode inspect-claude [--project DIR] [--last | --resume ID] -- PROMPT
   siecode propose-codex [--project DIR] --file FILE [--file FILE ...] -- PROMPT
   siecode propose-claude [--project DIR] --file FILE [--file FILE ...] -- PROMPT
-  siecode ask [--project DIR] [--resume SIEFORGE_TASK] -- PROMPT
+  siecode ask [--project DIR] [--resume NAME] -- PROMPT
   siecode history [--project DIR] [-- SEARCH]
   siecode map [--project DIR] [-- QUESTION]
   siecode mcp [--project DIR]
@@ -69,11 +69,13 @@ Usage:
 
 The project defaults to the current directory.
 A map question is one quoted argument: 'overview', 'overview FOLDER', 'explain NAME',
-'impact NAME', 'path FROM TO', 'find WORDS', 'history [WORDS]' or 'message NUMBER'.
-History covers this project's Claude Code sessions and the local agent's archive.
+'impact NAME', 'path FROM TO', 'find WORDS', 'duplicates [WORDS]', 'notes [WORDS]',
+'history [WORDS]' or 'message NUMBER'.
+History covers this project's Claude Code and Codex sessions and the local agent's archive.
 mcp offers the map to Claude Code, Codex and other MCP clients on standard input and output.
-hook is Claude Code's PostToolUse hook: after an edit it tells the agent which places still
-name a definition the edit removed. SIECode sets it up for the Claude Code it starts.
+hook is for Claude Code's hooks. After an edit or a command it tells the agent what still names a
+definition that is gone, after a commit what the commit made harder to maintain, and after a
+compaction where the work stands. SIECode sets it up for the Claude Code it starts.
 Install and authenticate Codex or Claude Code separately.
 The local command uses the local model configured in Codex.
 The ask command runs the local agent with the model server in the saved settings: one that is

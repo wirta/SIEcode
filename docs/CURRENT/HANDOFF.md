@@ -1,17 +1,11 @@
-# SIECode handoff: 0.15.1
+# SIECode handoff: 0.15.2
 
 ## Current state
 
-0.15.1 is released. It is 0.15.0, whose changes are listed below, with one fix.
-The [architecture](../architecture.md) names the owners and explains each rule.
+0.15.2 is released. The [architecture](../architecture.md) names the owners and
+explains each rule.
 
-The fix: a window opened again from the taskbar no longer shows its three
-buttons stretched over the whole window for a moment. A minimized window now has
-no size, so it keeps its last frame. In 24 openings each, normal, maximized and
-with OpenGL, no picture of the screen showed the stretched buttons. With
-0.15.0's code, 23 pictures of 24 openings did.
-
-After 0.15.1, committed but not released:
+What 0.15.2 brought:
 
 - **The check of a commit.** After a command that commits, the agent is told
   which long functions grew, which new functions do the same as another and
@@ -22,17 +16,13 @@ After 0.15.1, committed but not released:
 - **The local model's words.** SIECode no longer sets `--top-p`, `--top-k` and
   `--min-p`. The user chooses them beside the temperature, or the model's own
   values apply. A field for llama-server's command line takes every other option.
-- **llama-server since August 2026.** It refuses `--no-mmap`, so SIECode could
+- **llama-server since September 2026.** It refuses `--no-mmap`, so SIECode could
   not start it. SIECode now passes `--load-mode none` where the server has it.
 - **Programs without a window.** `agent_process::hidden` alone keeps Windows from
   opening a console window for a program that SIECode starts.
 
 Results of the first two are in
 [performance](../performance.md#search-ranking-and-the-check-of-a-commit-29-december-2026).
-With this code 225 Rust tests passed, with eight ignored, and formatting and
-Clippy are clean. The release program passed the checks in
-[development](../development.md#before-handing-over) before the PHP fix and the
-later ones, so build and check it again before a release.
 
 The local model was checked with llama.cpp b13805 for the processor and a small
 model. The server used the values in the model file when nothing was chosen, the
@@ -44,6 +34,10 @@ three times of three, and both quoted it. In the first Codex session it was
 missing: Codex on Windows runs a command through `cmd`, Git Bash or one shell
 inside another, and SIECode only looked inside PowerShell. `friction::script`
 now looks inside all of them.
+
+What 0.15.1 brought: a window opened again from the taskbar no longer shows its
+three buttons stretched over the whole window for a moment. A minimized window
+now has no size, so it keeps its last frame.
 
 What 0.15.0 brought:
 
@@ -78,19 +72,19 @@ question.
 ## Verification
 
 On 29 December 2026, with the released code: formatting and Clippy are clean and
-214 Rust tests passed, with eight ignored. The release program passed both smoke
+225 Rust tests passed, with eight ignored. The packaged program passed both smoke
 checks, the knowledge, search and impact checks and the self-test of
 `left_behind_benchmark.py`. The accuracy of C# links and the replay of the edit
 check are in [performance](../performance.md#accuracy-of-connections). Rust links
 are as accurate as in 0.14.0. No Python or JavaScript link was lost in the
 sampled functions of a private project.
 
-Splitting the files changed no answer: the program from before it and the one
-after it built the same index of SIECode and of Serilog and answered 196
+Splitting the files in 0.15.0 changed no answer: the program from before it and
+the one after it built the same index of SIECode and of Serilog and answered 196
 questions alike.
 
 The problems reported from a long real session were repeated one by one with
-0.13.4 and this version. The same edits by the edit tool, `sed`, a Python
+0.13.4 and 0.15.0. The same edits by the edit tool, `sed`, a Python
 script, `git apply` and PowerShell now give the same notice. 100 MB of scratch
 no longer takes any project code out of the map.
 
@@ -100,8 +94,8 @@ failing `sed` command and after a PowerShell command, and the brief after a real
 and a large project.
 
 [Live agents](../performance.md#agent-trials-of-0150-29-december-2026) solved
-all four benchmark tasks with both 0.13.4 and this version. One round shows no
-clear difference in cost. In a large private C# project this version answered a
+all four benchmark tasks with both 0.13.4 and 0.15.0. One round shows no
+clear difference in cost. In a large private C# project 0.15.0 answered a
 question about callers with less than half the tokens where 0.13.4's list was
 incomplete, and cost the same where it was complete.
 
@@ -159,6 +153,6 @@ for the edit check.
 
 ## Resume here
 
-Nothing is half done. The next step is release 0.15.2, when the user asks for
-it. Only the last number counts up; the user decides when the others do.
-After that, `impact` is slow in large C# projects.
+Nothing is half done. The largest known gap is that `impact` is slow in large C#
+projects. A release raises only the last number; the user decides when the others
+change.

@@ -84,9 +84,9 @@ hidden test. Early figures, mostly one run per task: see [the details](#early-be
 - **Small models do real work.** The answers are short and exact, so a small model does not need
   to read whole files: a local model on one consumer GPU answered 96% of the questions with
   SIECode's agent, against 63% in Claude Code, and GPT-6-Luna in Codex went from 62% to 96%.
-- **Native and light.** One Rust binary with SQLite built in. It mapped its own 19,000 lines in
-  1.5 s with 15.5 MiB of memory. Nothing leaves your machine except what your agent sends to its
-  own provider.
+- **Native and light.** One Rust binary with SQLite built in. On a laptop processor from 2017 it
+  mapped its own 51,000 lines in 4.7 s, once, with at most 37 MiB of memory. After that an answer
+  takes about 0.25 s. Nothing leaves your machine except what your agent sends to its own provider.
 
 ## What it does
 
@@ -108,6 +108,8 @@ answers the questions they actually have:
 | `history invoice agent=codex since=2026-12-01` | Matching earlier messages. Also accepts `role=assistant` and `session=ID_PREFIX` |
 | `path Workspace::send local_model::complete` | How one piece of code leads to another |
 | `overview src` | The files, what each is for and which files they use. A large project is shown as its folders first |
+
+`find` takes ordinary words. Common ones are left out and word endings do not matter.
 
 Before every answer SIECode rereads the files whose size or modification time changed, no matter
 which program changed them. There is no index to rebuild and no stale answer. It covers Rust, C#,
@@ -367,8 +369,8 @@ In your project folder:
 claude mcp add siecode -- C:\path\to\siecode.exe mcp
 ```
 
-For the warnings and the brief after compaction too, add the hook to the project's
-`.claude/settings.json`, with forward slashes in the path:
+For the warnings, the look at each commit and the brief after compaction too, add the hook to the
+project's `.claude/settings.json`, with forward slashes in the path:
 
 ```json
 {"hooks": {
@@ -493,7 +495,7 @@ siecode gui [--project DIR]
 siecode codex  [--project DIR] [--last | --resume ID] [-- PROMPT]
 siecode claude [--project DIR] [--last | --resume ID] [-- PROMPT]
 siecode local  [--project DIR]
-siecode ask    [--project DIR] [--resume TASK] -- PROMPT
+siecode ask    [--project DIR] [--resume NAME] -- PROMPT
 siecode map    [--project DIR] -- QUESTION
 siecode mcp    [--project DIR]
 siecode model
@@ -536,10 +538,10 @@ enter its address (for example `http://192.168.0.10:8792/v1`) and its API key if
 choose **Test connection**. SIECode reads the model's context size from the server and fits the
 prompt and reply to it. It uses the model the server has loaded; if there are several, choose one
 beside **SETTINGS**. The four fields for picking words are here too, and the server decides those
-left empty. The key is kept in
-Windows Credential Manager, not in the settings file. The connection is unencrypted HTTP, so
-SIECode accepts only addresses on your local network or a VPN such as Tailscale. For scripts,
-`SIECODE_LLAMA_URL` and `SIECODE_LLAMA_API_KEY` give the address and key.
+left empty. The key is kept in Windows Credential Manager, not in the settings file. The
+connection is unencrypted HTTP, so SIECode accepts only addresses on your local network or a VPN
+such as Tailscale. For scripts, `SIECODE_LLAMA_URL` and `SIECODE_LLAMA_API_KEY` give the address
+and key.
 
 On the command line, `siecode ask` starts the model from the saved settings when nothing answers
 and stops it with the answer. `siecode model` starts it and keeps it running until you stop it,

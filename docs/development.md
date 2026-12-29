@@ -27,7 +27,11 @@ python tests/legacy_review_smoke.py
 python tests/find_benchmark.py
 python tests/knowledge_checks.py
 python tests/impact_benchmark.py
+python tests/left_behind_benchmark.py selftest
 ```
+
+After a change to the ranking of `find`, also run `python tests/find_commit_benchmark.py` with the
+program from before the change and the new one.
 
 The map checks run on temporary copies. See [performance](performance.md) for comparing
 two builds against the same project. Keep replay output local because it can contain source
