@@ -7,7 +7,7 @@ The local agent has been checked with a scripted model server and run with a rea
 | Feature | Reference | Current state in Rust and acceptance evidence |
 | --- | --- | --- |
 | Native user interface | `index.html` | The [window](../src/desktop.rs) follows the prototype's layout, colours and functions: conversations, a streamed answer, tool steps, permission requests, image attachments, changes and diffs, events, command output and settings pages. The views have been compared with screenshots of the prototype. |
-| Local agent | `native_agent.py`, `native_loop.py` | The [Rust agent](../src/local_agent.rs) lists, reads, searches, edits, runs commands, works in the terminals, looks at images and uses memory. A new instruction can be sent while it runs, and an interrupted task can be continued. Tests cover these paths, and benchmarks with a real model cover questions, code changes and continuing work in a new session. |
+| Local agent | `native_agent.py`, `native_loop.py` | The [Rust agent](../src/local_agent.rs) lists, reads, searches, edits, runs commands, works in the terminals, looks at images, uses memory and the [tools of other programs](architecture.md#tools-of-other-programs). A new instruction can be sent while it runs, and an interrupted task can be continued. Tests cover these paths, and benchmarks with a real model cover questions, code changes and continuing work in a new session. |
 | SIE memory | `memory_engine.py` | The [working memory](../src/journal.rs) adds messages without changing earlier ones, compacts only at the token limit and keeps the original material searchable. An old SIEForge conversation can be continued, and its database is opened read-only. |
 | Symbol relation graph | `project_index.py` | The [map](../src/code_map.rs) gives the project's structure, a definition's connections, a change's impact and call chains, through the local agent's `map` tool and the `map` command. It covers Rust, C#, JavaScript, TypeScript, Python and PHP, with WordPress hooks. Rust connections have been compared with the compiler's output. The other languages are checked with tests, and C# and TypeScript answers have also been reviewed on public projects. |
 | Reviewing and reverting changes | `live_workspace.py` | [Edits](../src/file_review.rs) take effect immediately and are backed up. Approval and revert check for outside changes. Changes made by host commands are not backed up, as in the prototype. |
@@ -18,7 +18,7 @@ The local agent has been checked with a scripted model server and run with a rea
 ## Not ported
 
 - `diagnostics`: static syntax checking. The agent can run the project's own compiler or checker with the `run` tool.
-- `browser` and `desktop`: controlling a browser and the desktop.
+- `browser` and `desktop`: controlling a browser and the desktop. A program that does it can be added as a [tool server](architecture.md#tools-of-other-programs).
 - `semantic_link`: connections and purposes recorded by the agent itself.
 - Exporting diagnostics, generation traces and full command log files.
 
@@ -33,7 +33,7 @@ The old JSON protocol, alternative engine modes and embedding vectors were left 
 - The window has its own title bar instead of the Windows one. The window is moved by the empty area at the top and resized from its edges.
 - Changes and events start collapsed. The counter in the heading gives the number of rows.
 - Besides a one-line command, `run` accepts a multi-line PowerShell script, which is shown in full in the permission request. A one-line command can be allowed for the rest of the conversation or by a saved rule, also in a terminal. Scripts ask every time, unless everything in the conversation is allowed.
-- A Codex or Claude Code request is cut off only when the agent has been silent for 15 minutes. Time spent waiting for permission does not count.
+- A Codex or Claude Code request is cut off only when the agent has been silent for 15 minutes, or for an hour when the project has tool servers, as an agent says nothing while such a tool works. Time spent waiting for permission does not count.
 - One Codex or Claude Code process runs for each open conversation (`agent_bridge::Running`) and ends when the conversation changes, the process ends by itself, or SIECode closes. A failed or stopped request keeps it. Ending it after every message killed the commands Claude Code had started in the background, and when resumed, Claude Code first answered their end, which was taken for the answer to the message. Claude Code echoes each message (`--replay-user-messages`), so a result before the echo belongs to a turn of its own and is shown as a message. When a background command ends, Claude Code starts a turn by itself; `Workspace::watch_agent` notices it and shows it like any other. Codex never starts a turn by itself. Instructions sent while Codex works go to the running turn (`turn/steer`); one that arrives as the turn ends starts the next turn. Codex marks the texts it writes along the way as `commentary`, which are shown as messages, and its answer as `final_answer`.
 - A new file keeps the line endings the model gave.
 

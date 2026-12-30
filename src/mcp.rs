@@ -16,8 +16,8 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
-/// Protocol versions this server speaks, newest last.
-const VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+/// Protocol versions SIECode speaks, newest last.
+pub const VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
 /// Sent once, either in the managed agent's prompt or at standalone MCP initialization.
 pub const INSTRUCTIONS: &str = "SIECode map (mcp__siecode__map in Claude Code). When continuing \

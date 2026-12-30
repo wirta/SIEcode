@@ -3,6 +3,7 @@
 
 //! The settings popover above the footer.
 mod project;
+mod servers;
 
 use super::theme::{self, button, pixel};
 use crate::Agent;
@@ -13,7 +14,7 @@ use crate::model_settings::{Endpoint, ModelSettings, Sampling, server_address};
 use crate::project_search::{self, Part, Usage};
 use egui::{self, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
@@ -28,6 +29,7 @@ enum Page {
     Codex,
     Memory,
     Permissions,
+    ToolServers,
     Terminals,
     Debug,
 }
@@ -84,6 +86,7 @@ pub(super) struct Settings {
     /// What the last check found for Claude Code and Codex, in that order. Empty until a
     /// check ends; a check fills it from another thread.
     pub setup: Arc<Mutex<[Option<Setup>; 2]>>,
+    servers: servers::Servers,
     checking: bool,
     query: String,
     /// The memory map is being read for opening.
@@ -129,6 +132,8 @@ pub(super) enum Action {
     ExportDebug,
     /// Switch to a colour theme and keep it.
     Theme(theme::Theme),
+    /// The tool servers changed: keep them.
+    ToolServers,
     /// Show what the map and the project memory know as a network.
     MemoryMap,
     /// Give the project another terminal, or take one away.
@@ -149,9 +154,10 @@ pub(super) enum ModelFile {
 }
 
 /// What the buttons may do right now.
-pub(super) struct Available {
+pub(super) struct Available<'a> {
     pub idle: bool,
-    pub project: bool,
+    /// The open project's folder.
+    pub project: Option<&'a Path>,
     /// The open project's terminals, by name.
     pub terminals: Vec<String>,
     pub start: bool,
@@ -309,6 +315,7 @@ impl Settings {
                             Page::Codex => self.client(ui, Client::Codex).or(save(ui, available)),
                             Page::Memory => self.memory(ui, available),
                             Page::Permissions => self.permissions(ui, available),
+                            Page::ToolServers => self.tool_servers(ui, available),
                             Page::Terminals => self.terminals(ui, available),
                             Page::Debug => self.debug(ui, available),
                         };
@@ -337,7 +344,7 @@ impl Settings {
         ui.painter().rect_filled(line, 0.0, theme::colors().edge);
         let mut ui = theme::area(ui, rect.shrink(10.0), "settings-nav", theme::column());
         ui.spacing_mut().item_spacing.y = 0.0;
-        for (page, label) in [
+        let pages = [
             (Page::Project, "PROJECT"),
             (Page::General, "GENERAL"),
             (Page::Appearance, "APPEARANCE"),
@@ -346,11 +353,15 @@ impl Settings {
             (Page::Codex, "CODEX"),
             (Page::Memory, "MEMORY"),
             (Page::Permissions, "PERMISSIONS"),
+            (Page::ToolServers, "TOOL SERVERS"),
             (Page::Terminals, "TERMINALS"),
             (Page::Debug, "DEBUG"),
-        ] {
+        ];
+        // In the smallest window the rows are a little lower, so all of them fit.
+        let height = (ui.available_height() / pages.len() as f32).min(38.0);
+        for (page, label) in pages {
             let active = self.page == page;
-            let size = vec2(ui.available_width(), 38.0);
+            let size = vec2(ui.available_width(), height);
             let (row, response) = ui.allocate_exact_size(size, Sense::click());
             if active {
                 let stroke = Stroke::new(theme::LINE, theme::colors().text);
@@ -399,7 +410,7 @@ impl Settings {
                 action = Some(Action::Import);
             }
             if button("Open agent terminal")
-                .enabled(available.idle && available.project)
+                .enabled(available.idle && available.project.is_some())
                 .clicked(ui)
             {
                 action = Some(Action::Terminal);
@@ -595,7 +606,7 @@ impl Settings {
         );
         ui.add_space(6.0);
         if button("Save session for analysis")
-            .enabled(available.idle && available.project)
+            .enabled(available.idle && available.project.is_some())
             .clicked(ui)
         {
             action = Some(Action::ExportDebug);
@@ -753,7 +764,7 @@ impl Settings {
         ui.horizontal(|ui| {
             if button("Open memory map")
                 .fill(theme::colors().primary)
-                .enabled(available.idle && available.project)
+                .enabled(available.idle && available.project.is_some())
                 .clicked(ui)
             {
                 action = Some(Action::MemoryMap);
@@ -781,7 +792,7 @@ impl Settings {
             &mut self.query,
             "e.g. authentication, parser…",
         );
-        let ready = available.idle && available.project;
+        let ready = available.idle && available.project.is_some();
         let search = ready && !self.query.trim().is_empty();
         ui.horizontal_wrapped(|ui| {
             if button("Search memory")
@@ -913,7 +924,7 @@ impl Settings {
             ui,
             "Drag to select. Ctrl+C or a right click copies what is selected, and Ctrl+V or a right click pastes. With nothing selected Ctrl+C interrupts the running command. The stop button ends everything that runs in the terminal and starts its shell again in the same folder.",
         );
-        if !available.project {
+        if available.project.is_none() {
             notice(ui, "Open a project to give it terminals.");
             return None;
         }
@@ -1083,7 +1094,7 @@ fn notice(ui: &mut Ui, text: &str) {
     ui.add_space(5.0);
 }
 
-fn check(ui: &mut Ui, value: &mut bool, label: &str) {
+fn check(ui: &mut Ui, value: &mut bool, label: &str) -> egui::Response {
     let size = vec2(ui.available_width(), 30.0);
     let (row, mut response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() && ui.is_enabled() {
@@ -1111,6 +1122,7 @@ fn check(ui: &mut Ui, value: &mut bool, label: &str) {
     theme::text_at(ui.painter(), at, label, 19.0, theme::colors().text);
     let kind = egui::WidgetType::Checkbox;
     response.widget_info(|| egui::WidgetInfo::selected(kind, ui.is_enabled(), *value, label));
+    response
 }
 
 fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> egui::Response {

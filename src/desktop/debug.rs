@@ -208,10 +208,7 @@ fn zip_folder(folder: &Path, zip: &Path) -> Result<(), String> {
 }
 
 fn date() -> String {
-    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
-    let mut now = SYSTEMTIME::default();
-    // SAFETY: the call only writes the structure it is given.
-    unsafe { GetLocalTime(&mut now) };
+    let now = crate::win32::local_time();
     format!("{:04}{:02}{:02}", now.wYear, now.wMonth, now.wDay)
 }
 

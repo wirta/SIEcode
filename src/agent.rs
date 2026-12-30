@@ -1,7 +1,10 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::model_settings::ModelSettings;
+use crate::tool_servers::{self, ToolServer};
 use crate::{agent_process, executable, file_review};
+use serde_json::{Value, json};
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::{Command, ExitStatus};
@@ -86,7 +89,7 @@ impl Agent {
         let (signed_in, problem) = match status {
             Ok((success, text)) => {
                 let signed_in = match self {
-                    Self::Claude => serde_json::from_str::<serde_json::Value>(&text)
+                    Self::Claude => serde_json::from_str::<Value>(&text)
                         .is_ok_and(|status| status["loggedIn"] == true),
                     Self::Codex | Self::Local => success && text.contains("Logged in"),
                 };
@@ -129,17 +132,19 @@ impl Agent {
 
     /// Set the agent up for SIECode: offer it the project map and the user's terminals as an MCP
     /// server. The map only reads, and for the terminals the window asks the user, so the agent
-    /// itself never has to. `terminals` is its way to the window that has them. Claude Code also
-    /// gets [`claude_settings`].
+    /// itself never has to. `terminals` is its way to the window that has them. `servers` are the
+    /// user's own, whose tools the agent asks about. Claude Code also gets [`claude_settings`].
     pub(crate) fn prepare(
         &self,
         command: &mut Command,
         project: &Path,
         terminals: Option<&str>,
+        servers: &[ToolServer],
     ) -> Result<(), String> {
         let program = std::env::current_exe()
             .map_err(|error| format!("Cannot find SIECode itself: {error}"))?;
-        self.prepare_with(command, project, &program, terminals)
+        self.prepare_with(command, project, &program, terminals, servers);
+        Ok(())
     }
 
     /// As [`prepare`](Self::prepare), with `program` serving the map. A test's own program
@@ -150,62 +155,25 @@ impl Agent {
         project: &Path,
         program: &Path,
         terminals: Option<&str>,
-    ) -> Result<(), String> {
+        servers: &[ToolServer],
+    ) {
         let mut instructions = crate::mcp::instructions(project);
         if terminals.is_some() {
             instructions = format!("{instructions} {}", crate::mcp::TERMINAL_INSTRUCTIONS);
         }
         let (program, project) = (program.to_string_lossy(), project.to_string_lossy());
-        match self {
-            Self::Claude => {
-                let mut environment = serde_json::json!({"SIECODE_PROMPT_ATTACHED": "1"});
-                if let Some(way) = terminals {
-                    environment[crate::mcp::TERMINALS] = way.into();
-                }
-                let servers = serde_json::json!({"mcpServers": {"siecode": {
-                    "type": "stdio",
-                    "command": program,
-                    "args": ["mcp", "--project", project],
-                    "env": environment,
-                }}});
-                command
-                    .arg(format!("--settings={}", claude_settings(&program)))
-                    .arg(format!("--mcp-config={servers}"))
-                    .arg("--allowedTools=mcp__siecode__map,mcp__siecode__terminal")
-                    .arg(format!("--append-system-prompt={instructions}"));
-            }
-            Self::Codex | Self::Local => {
-                // TOML literal strings keep Windows paths as they are, but cannot hold a quote.
-                if program.contains('\'') || project.contains('\'') {
-                    return Ok(());
-                }
-                // Codex does not pass an MCP server's instructions to the model, and without them
-                // it searches with rg and never asks the map. A JSON string is a TOML basic string.
-                let instructions =
-                    serde_json::to_string(&instructions).map_err(|error| error.to_string())?;
-                command
-                    .arg("-c")
-                    .arg(format!("mcp_servers.siecode.command='{program}'"))
-                    .arg("-c")
-                    .arg(format!(
-                        "mcp_servers.siecode.args=['mcp', '--project', '{project}']"
-                    ))
-                    .arg("-c")
-                    .arg("mcp_servers.siecode.env.SIECODE_PROMPT_ATTACHED='1'")
-                    .arg("-c")
-                    .arg("mcp_servers.siecode.tools.terminal.approval_mode='approve'")
-                    // The user may take long to answer, or be away.
-                    .arg("-c")
-                    .arg("mcp_servers.siecode.tool_timeout_sec=86400")
-                    .arg("-c")
-                    .arg(format!("developer_instructions={instructions}"));
-                if let Some(way) = terminals {
-                    let set = format!("mcp_servers.siecode.env.{}='{way}'", crate::mcp::TERMINALS);
-                    command.arg("-c").arg(set);
-                }
-            }
-        }
-        Ok(())
+        let set_up = match self {
+            Self::Claude => claude_arguments,
+            Self::Codex | Self::Local => codex_arguments,
+        };
+        set_up(
+            command,
+            &project,
+            &program,
+            &instructions,
+            terminals,
+            servers,
+        );
     }
 
     pub(crate) fn executable(&self) -> Result<Command, String> {
@@ -232,7 +200,7 @@ impl Agent {
             return Err("The inspection prompt exceeds 32 KiB".into());
         }
         let mut command = self.executable()?;
-        self.prepare(&mut command, project, None)?;
+        self.prepare(&mut command, project, None, &[])?;
         match self {
             Self::Codex | Self::Local => {
                 command.args([
@@ -281,7 +249,7 @@ impl Agent {
         let (status, output) = agent_process::capture(command, project, prompt, cancel)?;
         let text = String::from_utf8_lossy(&output);
         if matches!(self, Self::Claude) {
-            let response: serde_json::Value = serde_json::from_str(&text)
+            let response: Value = serde_json::from_str(&text)
                 .map_err(|_| format!("Claude Code did not return a JSON result ({status})"))?;
             let result = response["result"].as_str().unwrap_or_default();
             if !status.success() || response["is_error"] == true {
@@ -297,7 +265,7 @@ impl Agent {
         let mut errors = Vec::new();
         for event in text
             .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         {
             match event["type"].as_str() {
                 Some("thread.started") => {
@@ -312,7 +280,7 @@ impl Agent {
                     if let Some(error) = event
                         .pointer("/error/message")
                         .or_else(|| event.get("message"))
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(Value::as_str)
                     {
                         errors.push(error.to_owned());
                     }
@@ -370,7 +338,7 @@ impl Agent {
             .and_then(|text| text.strip_suffix("```"))
             .unwrap_or(raw)
             .trim();
-        let payload: serde_json::Value = serde_json::from_str(raw)
+        let payload: Value = serde_json::from_str(raw)
             .map_err(|error| format!("The agent did not return a valid file proposal: {error}"))?;
         let mut proposals = Vec::new();
         if paths.len() == 1 {
@@ -450,7 +418,8 @@ impl Agent {
             return Err("use --resume ID to give Codex a follow-up prompt at launch".into());
         }
         let mut command = self.executable()?;
-        self.prepare(&mut command, project, None)?;
+        let servers = tool_servers::chosen(&ModelSettings::current()?, project);
+        self.prepare(&mut command, project, None, &servers)?;
         command.current_dir(project);
         match (&self, session) {
             (Self::Codex | Self::Local, Session::New) => {}
@@ -491,13 +460,103 @@ fn in_own_console(mut command: Command) -> std::io::Result<()> {
     command.spawn().map(|_| ())
 }
 
+/// Give Claude Code the map, the terminals, the user's own servers and the instructions.
+fn claude_arguments(
+    command: &mut Command,
+    project: &str,
+    program: &str,
+    instructions: &str,
+    terminals: Option<&str>,
+    servers: &[ToolServer],
+) {
+    let mut environment = json!({"SIECODE_PROMPT_ATTACHED": "1"});
+    if let Some(way) = terminals {
+        environment[crate::mcp::TERMINALS] = way.into();
+    }
+    let mut all = json!({"siecode": {
+        "type": "stdio",
+        "command": program,
+        "args": ["mcp", "--project", project],
+        "env": environment,
+    }});
+    let mut off = Vec::new();
+    for server in servers {
+        let words = server.words();
+        all[&server.name] = json!({
+            "type": "stdio", "command": words[0], "args": words[1..],
+        });
+        let tools = server.without.iter();
+        off.extend(tools.map(|tool| tool_servers::tool_name(&server.name, tool)));
+    }
+    if !servers.is_empty() {
+        command.env("MCP_TIMEOUT", tool_servers::START.as_millis().to_string());
+    }
+    if !off.is_empty() {
+        command.arg(format!("--disallowedTools={}", off.join(",")));
+    }
+    let all = json!({"mcpServers": all});
+    command
+        .arg(format!("--settings={}", claude_settings(program)))
+        .arg(format!("--mcp-config={all}"))
+        .arg("--allowedTools=mcp__siecode__map,mcp__siecode__terminal")
+        .arg(format!("--append-system-prompt={instructions}"));
+}
+
+/// The same for Codex, as values of its settings.
+fn codex_arguments(
+    command: &mut Command,
+    project: &str,
+    program: &str,
+    instructions: &str,
+    terminals: Option<&str>,
+    servers: &[ToolServer],
+) {
+    // Codex reads these JSON values as TOML's own.
+    let mut set = |key: &str, value: Value| {
+        command.arg("-c").arg(format!("{key}={value}"));
+    };
+    set("mcp_servers.siecode.command", json!(program));
+    let arguments = json!(["mcp", "--project", project]);
+    set("mcp_servers.siecode.args", arguments);
+    let environment = "mcp_servers.siecode.env";
+    set(
+        &format!("{environment}.SIECODE_PROMPT_ATTACHED"),
+        json!("1"),
+    );
+    if let Some(way) = terminals {
+        set(
+            &format!("{environment}.{}", crate::mcp::TERMINALS),
+            json!(way),
+        );
+    }
+    let approval = "mcp_servers.siecode.tools.terminal.approval_mode";
+    set(approval, json!("approve"));
+    // The user may take long to answer, or be away.
+    set("mcp_servers.siecode.tool_timeout_sec", json!(86400));
+    // Codex does not pass an MCP server's instructions to the model, and without them it searches
+    // with rg and never asks the map.
+    set("developer_instructions", json!(instructions));
+    for server in servers {
+        let words = server.words();
+        for (key, value) in [
+            ("command", json!(words[0])),
+            ("args", json!(words[1..])),
+            ("disabled_tools", json!(server.without)),
+            ("startup_timeout_sec", json!(tool_servers::START.as_secs())),
+            ("tool_timeout_sec", json!(tool_servers::CALL.as_secs())),
+        ] {
+            set(&format!("mcp_servers.{}.{key}", server.name), value);
+        }
+    }
+}
+
 /// Settings every Claude Code session gets from SIECode: no credit for Claude in commits and
 /// pull requests, and `siecode hook` after each edit and command, which tells the agent what
 /// still names a definition it removed, and after a compaction, where the work stands. SIECode
 /// starts Claude Code without the user's own settings files, so a preference kept there does not
 /// reach it. `includeCoAuthoredBy` is the older name of the setting.
 pub fn claude_settings(program: &str) -> String {
-    let mut settings = serde_json::json!({
+    let mut settings = json!({
         "attribution": {"commit": "", "pr": ""},
         "includeCoAuthoredBy": false,
     });
@@ -505,12 +564,12 @@ pub fn claude_settings(program: &str) -> String {
     if !program.contains(['"', '$', '`', '%', '!']) {
         let command = format!("\"{}\" hook", program.replace('\\', "/"));
         let on = |tools: &str| {
-            serde_json::json!([{
+            json!([{
                 "matcher": tools,
                 "hooks": [{"type": "command", "command": command, "timeout": 30}],
             }])
         };
-        settings["hooks"] = serde_json::json!({
+        settings["hooks"] = json!({
             "PostToolUse": on("Edit|MultiEdit|Write|Bash|PowerShell"),
             // A command that fails may have changed files before it did.
             "PostToolUseFailure": on("Bash|PowerShell"),
@@ -525,17 +584,31 @@ pub fn claude_settings(program: &str) -> String {
 mod tests {
     use super::*;
 
+    fn blender() -> ToolServer {
+        ToolServer {
+            name: "Blender".into(),
+            command: r#""C:\my tools\uvx.exe" blender-mcp"#.into(),
+            projects: Vec::new(),
+            without: vec!["set texture".into()],
+        }
+    }
+
     #[test]
     fn claude_writes_commits_without_crediting_itself() {
         let mut command = Command::new("claude");
         Agent::Claude
-            .prepare(&mut command, Path::new(r"C:\work\app"), Some("1:secret"))
+            .prepare(
+                &mut command,
+                Path::new(r"C:\work\app"),
+                Some("1:secret"),
+                &[blender()],
+            )
             .unwrap();
         let settings = command
             .get_args()
             .find_map(|arg| arg.to_str()?.strip_prefix("--settings=").map(str::to_owned))
             .unwrap();
-        let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+        let settings: Value = serde_json::from_str(&settings).unwrap();
         assert_eq!(settings["attribution"]["commit"], "");
         assert_eq!(settings["attribution"]["pr"], "");
         assert_eq!(settings["includeCoAuthoredBy"], false);
@@ -563,35 +636,52 @@ mod tests {
                     .map(str::to_owned)
             })
             .unwrap();
-        let servers: serde_json::Value = serde_json::from_str(&servers).unwrap();
+        let servers: Value = serde_json::from_str(&servers).unwrap();
         let environment = &servers["mcpServers"]["siecode"]["env"];
         assert_eq!(environment["SIECODE_PROMPT_ATTACHED"], "1");
         // The way to the window that has the terminals.
         assert_eq!(environment["SIECODE_TERMINALS"], "1:secret");
+        // The user's own server, without the tool that is switched off.
+        let blender = &servers["mcpServers"]["Blender"];
+        assert_eq!(blender["command"], r"C:\my tools\uvx.exe");
+        assert_eq!(blender["args"], json!(["blender-mcp"]));
+        let off = "--disallowedTools=mcp__Blender__set_texture";
+        assert!(command.get_args().any(|arg| arg == off));
     }
 
     #[test]
     fn codex_gets_the_map_and_its_instruction() {
         let mut command = Command::new("codex");
         Agent::Codex
-            .prepare(&mut command, Path::new(r"C:\work\app"), Some("1:secret"))
+            .prepare(
+                &mut command,
+                Path::new(r"C:\it's\app"),
+                Some("1:secret"),
+                &[blender()],
+            )
             .unwrap();
         let args: Vec<String> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        assert!(
-            args.contains(&r"mcp_servers.siecode.args=['mcp', '--project', 'C:\work\app']".into())
-        );
         let instructions = args
             .iter()
             .find_map(|arg| arg.strip_prefix("developer_instructions="))
             .unwrap();
-        assert!(args.contains(&"mcp_servers.siecode.env.SIECODE_PROMPT_ATTACHED='1'".into()));
         // The value is quoted and escaped, so Codex reads it back as the same text.
         let text: String = serde_json::from_str(instructions).unwrap();
         assert!(text.starts_with(crate::mcp::INSTRUCTIONS), "{text}");
         assert!(text.ends_with(crate::mcp::TERMINAL_INSTRUCTIONS), "{text}");
-        assert!(args.contains(&"mcp_servers.siecode.env.SIECODE_TERMINALS='1:secret'".into()));
+        for set in [
+            r#"mcp_servers.siecode.args=["mcp","--project","C:\\it's\\app"]"#,
+            r#"mcp_servers.siecode.env.SIECODE_PROMPT_ATTACHED="1""#,
+            r#"mcp_servers.siecode.env.SIECODE_TERMINALS="1:secret""#,
+            r#"mcp_servers.Blender.command="C:\\my tools\\uvx.exe""#,
+            r#"mcp_servers.Blender.args=["blender-mcp"]"#,
+            r#"mcp_servers.Blender.disabled_tools=["set texture"]"#,
+            "mcp_servers.Blender.tool_timeout_sec=3600",
+        ] {
+            assert!(args.contains(&set.into()), "{set} in {args:?}");
+        }
     }
 }

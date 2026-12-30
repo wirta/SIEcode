@@ -236,6 +236,25 @@ runs models through llama-server or another OpenAI-compatible server and uses th
 history. A second tool lets the agents work in the terminals you see in the window, after asking
 you.
 
+### Tools of other programs, for every agent
+
+Many programs, Blender among them, have a server that lets an agent work in them (an MCP server).
+Add it once in **SETTINGS → TOOL SERVERS**, with a name and the command that starts it, such as
+`Blender` and `uvx blender-mcp`. Claude Code, Codex and the local model then all get its tools, in
+the projects you choose. Blender itself also needs that server's add-on.
+
+- **Check** starts the server and lists its tools, with about how much of the context they take.
+  Switch off those you do not need, and the model has more room for the work.
+- You are asked before a tool is used, and see what it is given, such as the code that will run in
+  Blender. You can allow a tool for the whole project. That counts for all three agents.
+- A picture that a tool returns, such as a view of the scene, appears in the conversation. A local
+  model with a multimodal projector sees it too.
+- If a server does not start, SIECode says why.
+
+A change counts from your next message. A server runs with your own rights, so add only those you
+trust. Forms and sign-in pages that a server wants to show are not supported. SIECode tells you when
+one asked for that.
+
 ### Native and light
 
 One Rust binary with SQLite built in. Project data stays in the project's `.siecode` folder.
@@ -445,9 +464,10 @@ opening it shows what it sent and got back. You can select and copy any text, al
 with a mouse. Attach images with IMAGE, or paste one into the prompt with Ctrl+V: a copied picture
 or image files copied in Explorer. They go to any of the agents and appear in your message; click
 one to see it over the whole window. Web addresses, file links and paths in an answer can be
-clicked: a web page opens in your browser, a document or folder with its own program, and any other
-file is shown in Explorer rather than run. Images an answer links to on this computer appear under
-its line. You can send new instructions while the agent works, and continue a task that was stopped.
+clicked, also those that start at the project, such as `src/main.rs:42`: a web page opens in your
+browser, a document or folder with its own program, and any other file is shown in Explorer rather
+than run. Point at a link to see where it leads. Images an answer links to on this computer appear
+under its line. You can send new instructions while the agent works, and continue a task that was stopped.
 
 Codex and Claude Code keep running between your messages, so commands they started in the
 background, such as long test runs, finish. For Claude Code the status line counts them, and when
@@ -557,7 +577,8 @@ On the command line, `siecode ask` starts the model from the saved settings when
 and stops it with the answer. `siecode model` starts it and keeps it running until you stop it,
 so that several questions share one loaded model. `ask` continues the project's default
 conversation; `--resume NAME` continues a named one, and a new name starts a new conversation. It
-cannot ask for permission, so it runs only the commands that a rule saved for the project allows.
+cannot ask for permission, so it runs only the commands, and uses only the tools of other programs,
+that a rule saved for the project allows.
 `local` instead runs Codex in its `--oss` mode with the local model configured in Codex.
 
 The local agent edits files directly and backs up every edit. Review each difference from the

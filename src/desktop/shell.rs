@@ -8,7 +8,6 @@ use super::theme::{self, Icon, button, icon_button, pixel};
 use super::{Permission, Provider, Workspace};
 use crate::local_model::Problem;
 use crate::memory;
-use crate::win32::plain_path;
 use egui::{
     self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
     text::{LayoutJob, TextFormat},
@@ -16,6 +15,8 @@ use egui::{
 };
 
 const HEADER: f32 = 75.0;
+/// How much of a permission request's details at least shows: three lines.
+const DETAILS: f32 = 60.0;
 
 impl Workspace {
     pub(super) fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -157,7 +158,12 @@ impl Workspace {
         let top = rect.top() + HEADER;
         let mut bottom = composer.top();
         if self.chat.approval.is_some() {
-            let limit = ((bottom - top) * 0.6).max(60.0);
+            // The buttons are always whole, however small the window is.
+            let room = bottom - top;
+            let limit = (room * 0.6)
+                .max(self.approval_rest + DETAILS)
+                .min(room - 8.0);
+            let limit = limit.max(60.0);
             let height = self.approval_height.clamp(60.0, limit);
             let prompt = Rect::from_min_max(
                 pos2(rect.left() + 23.0, bottom - height - 8.0),
@@ -265,7 +271,7 @@ impl Workspace {
                 .fill(theme::colors().primary)
                 .clicked(ui);
         };
-        let path = plain_path(project).replace('\\', "/");
+        let path = project.to_string_lossy().replace('\\', "/");
         // The swap mark has its own cell at the end. Without room for a name it remains
         // alone, and the gaps stay as they are.
         let room = limit - theme::BOX - 22.0;
@@ -375,10 +381,9 @@ impl Workspace {
                             .clicked(ui);
                         ui.add_space(16.0);
                     }
-                    let messages = &mut self.chat.messages;
-                    if let Some(path) =
-                        chat::messages(ui, agent, messages, &self.chat.live.text, busy)
-                    {
+                    let project = self.project.as_deref();
+                    let (messages, live) = (&mut self.chat.messages, &self.chat.live.text);
+                    if let Some(path) = chat::messages(ui, agent, project, messages, live, busy) {
                         opened = Some(path);
                     }
                 });
@@ -428,6 +433,7 @@ impl Workspace {
             return;
         };
         let mut decision = None;
+        let mut shown = 0.0;
         let mut child = theme::area(ui, rect, "permission", theme::column());
         let used = egui::Frame::new()
             .fill(theme::colors().hover)
@@ -438,17 +444,29 @@ impl Workspace {
                 ui.spacing_mut().item_spacing = vec2(7.0, 9.0);
                 ui.label(pixel("Waiting for your permission", 19.0).color(theme::colors().warning));
                 ui.label(pixel(&approval.title, 19.0).color(theme::colors().notice));
-                theme::scroll(
-                    ui,
-                    "approval",
-                    egui::ScrollArea::vertical()
-                        .max_height((limit - 190.0).max(40.0))
-                        .auto_shrink([false, true]),
-                    |ui| {
-                        let details = pixel(&approval.details, 19.0);
+                // A tool that is given nothing has no details.
+                if !approval.details.is_empty() {
+                let left = limit - self.approval_rest.max(190.0);
+                let area = egui::ScrollArea::vertical()
+                    .min_scrolled_height(DETAILS)
+                    .max_height(left.max(DETAILS))
+                    .auto_shrink([false, true]);
+                let details = ui.scope(|ui| {
+                    theme::scroll(ui, "approval", area, |ui| {
+                        // Code keeps its indents: a long word is broken instead of moved down.
+                        let color = ui.visuals().text_color();
+                        let mut details = LayoutJob::default();
+                        details.append(
+                            &approval.details,
+                            0.0,
+                            TextFormat::simple(theme::font(19.0), color),
+                        );
+                        details.wrap.break_anywhere = true;
                         ui.add(theme::selectable(ui, details).wrap());
-                    },
-                );
+                    });
+                });
+                shown = details.response.rect.height();
+                }
                 ui.horizontal_wrapped(|ui| {
                     if button("Allow once").fill(theme::colors().primary).clicked(ui) {
                         decision = Some(Permission::Once);
@@ -482,8 +500,9 @@ impl Workspace {
             .response
             .rect
             .height();
-        if (used - self.approval_height).abs() > 0.5 {
-            self.approval_height = used;
+        let rest = used - shown;
+        if (used - self.approval_height).abs() > 0.5 || (rest - self.approval_rest).abs() > 0.5 {
+            (self.approval_height, self.approval_rest) = (used, rest);
             ui.ctx().request_repaint();
         }
         if let Some(decision) = decision {

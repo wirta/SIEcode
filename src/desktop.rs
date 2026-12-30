@@ -20,10 +20,11 @@ mod window;
 
 use crate::local_agent::{Entry, Transcript};
 use crate::local_model::{Model, Problem, Progress};
-use crate::model_settings::Endpoint;
+use crate::model_settings::{Endpoint, ModelSettings};
 use crate::permissions::{self, Permission, Request};
 use crate::terminal::agents::{self, Access, Found};
 use crate::terminal::{self, Terminal};
+use crate::tool_servers::{self, client::Connections};
 use crate::{
     Agent, Session, agent_bridge, file_review, local_agent, local_model, memory, project_directory,
 };
@@ -118,15 +119,11 @@ enum Event {
     Delta(String),
     Message(String),
     User(String),
-    Step {
-        name: String,
-        reference: String,
-        arguments: String,
-    },
-    /// An agent's tool call: its id, name, what it works on, and its input.
+    /// An agent's tool call: its id, name, what it works on, and its input. The local agent's
+    /// calls have no id, as they run one at a time.
     Call(String, String, String, String),
-    /// What a call returned: the call's id, or empty for the local agent's last step.
-    Result(String, String),
+    /// What the call with this id returned, and the pictures among it.
+    Result(String, String, Vec<PathBuf>),
     /// The agent's background commands, by description.
     Tasks(Vec<String>),
     /// A glyph, a line, what the line shows when opened, and its level.
@@ -283,6 +280,9 @@ struct Conversation {
     /// The Codex or Claude Code process of the conversation. It outlives each message, so the
     /// commands it runs in the background keep running.
     agent: Arc<Mutex<Option<agent_bridge::Running>>>,
+    /// The tool servers the local agent has open in the conversation. Codex and Claude Code run
+    /// theirs themselves.
+    servers: Arc<Connections>,
     /// What the agent is doing now and what the conversation has done.
     overview: overview::Overview,
     /// The output of the commands its agent ran, newest last, for ACTIVITY and the debug export.
@@ -387,6 +387,8 @@ struct Workspace {
     /// The section of the model server that was stopped was open, and so is the next one's.
     server_open: bool,
     approval_height: f32,
+    /// Its height without the details, which take what is left.
+    approval_rest: f32,
     /// The logo as an image, at the size it was last drawn.
     logo: Option<egui::TextureHandle>,
     toast: Option<(String, Instant)>,
@@ -519,19 +521,13 @@ fn save_pasted(image: arboard::ImageData, folder: &Path) -> Result<PathBuf, Stri
     pixels
         .write_to(&mut png, image::ImageFormat::Png)
         .map_err(|error| error.to_string())?;
-    let png = png.into_inner();
-    let hash = crate::sha256::hex(&png);
-    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-    let path = folder.join(format!("pasted-{}.png", &hash[..12]));
-    if !path.exists() {
-        std::fs::write(&path, png).map_err(|error| error.to_string())?;
-    }
-    Ok(path)
+    local_model::keep_image(&png.into_inner(), folder, "pasted")
 }
 
 impl Workspace {
     fn open(ctx: &egui::Context, project: Option<PathBuf>) -> Self {
-        let settings = crate::model_settings::ModelSettings::load();
+        let settings = ModelSettings::load();
+        std::thread::spawn(tool_servers::forget_pictures);
         let chosen = settings.as_ref().map(|settings| settings.theme.as_str());
         theme::install(ctx, theme::Theme::from_key(chosen.unwrap_or("")));
         let mut workspace = Self::default();
@@ -1139,6 +1135,7 @@ impl Workspace {
         let starting = !model.external && self.manages_server();
         let session = self.chat.session.clone();
         let everything = Arc::clone(&self.chat.everything);
+        let servers = Arc::clone(&self.chat.servers);
         self.start(ctx, "Context ready", true, move |project, control, emit| {
             let client = control.client.as_ref().expect("local task client");
             local_agent::run(
@@ -1154,6 +1151,7 @@ impl Workspace {
                     steering: &control.steering,
                     report: &|progress| report(project, emit, progress),
                     approval: &|request| ask(project, &everything, control, emit, &request),
+                    servers: &servers,
                     terminals: Some(&Terminals(emit)),
                 },
             )
@@ -1180,13 +1178,14 @@ impl Workspace {
         }
         let session = self.chat.session.clone();
         let settings = self.preferences.model.clone();
+        let servers = Arc::clone(&self.chat.servers);
         self.start(
             ctx,
             "Compacting the context",
             false,
             move |project, _, _| {
                 let settings = local_model::fitted(&settings)?;
-                local_agent::compact(project, &session, &settings).map(Output::Note)
+                local_agent::compact(project, &session, &settings, &servers).map(Output::Note)
             },
         );
     }
@@ -1228,6 +1227,8 @@ impl Workspace {
         };
         let everything = Arc::clone(&self.chat.everything);
         let agent = Arc::clone(&self.chat.agent);
+        let project = self.project.as_deref().unwrap_or(Path::new(""));
+        let servers = tool_servers::chosen(&self.preferences.model, project);
         let trace = self.trace();
         let repaint = ctx.clone();
         let model = self.chosen_model(provider).to_owned();
@@ -1259,7 +1260,9 @@ impl Workspace {
                         input.into(),
                     ))
                 },
-                result: &|id, text| emit(Event::Result(id.into(), text.into())),
+                result: &|id, text, pictures| {
+                    emit(Event::Result(id.into(), text.into(), pictures.to_vec()))
+                },
                 output: &|id, text| emit(Event::Output(id.into(), text.into())),
                 approval: &|request| ask(project, &everything, control, emit, &request).allows(),
                 terminals: Some(&Terminals(emit)),
@@ -1297,11 +1300,12 @@ impl Workspace {
                 },
             };
             let mut running = agent.lock().expect("agent lock");
-            // Another agent's process does not serve this conversation.
-            if running
-                .as_mut()
-                .is_some_and(|running| !running.is(&provider.agent()) || !running.alive())
-            {
+            // Another agent's process does not serve this conversation, nor does one that was
+            // started with other tool servers.
+            let suits = |running: &mut agent_bridge::Running| {
+                running.is(&provider.agent(), &servers) && running.alive()
+            };
+            if !running.as_mut().is_some_and(suits) {
                 *running = None;
             }
             let reminded = prompt.as_deref().and_then(|text| {
@@ -1319,6 +1323,7 @@ impl Workspace {
                         &agent,
                         project,
                         &session,
+                        &servers,
                         trace.as_deref(),
                         notify,
                     )
@@ -1568,26 +1573,8 @@ impl Workspace {
                 self.log("Instruction given to the working agent");
                 self.say(Body::User(text, Vec::new()));
             }
-            Event::Step {
-                name,
-                reference,
-                arguments,
-            } => {
-                let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
-                self.chat.doing = label.chars().take(160).collect();
-                self.chat.overview.called("", &name, &reference, &arguments);
-                self.say(Body::Step {
-                    name,
-                    reference,
-                    arguments,
-                    call: String::new(),
-                    result: String::new(),
-                });
-            }
             Event::Call(id, name, reference, arguments) => {
-                // Shown like the local agent's own steps.
-                let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
-                self.chat.doing = label.chars().take(160).collect();
+                self.chat.doing = overview::call_line(&name, &reference);
                 self.chat
                     .overview
                     .called(&id, &name, &reference, &arguments);
@@ -1597,20 +1584,27 @@ impl Workspace {
                     arguments,
                     call: id,
                     result: String::new(),
+                    pictures: Vec::new(),
                 });
             }
-            Event::Result(id, text) => {
+            Event::Result(id, text, returned) => {
                 self.chat.overview.returned(&id, &text, clock());
                 let shown = &text[..text.floor_char_boundary(STEP_LIMIT)];
                 let said =
                     self.chat.messages.iter_mut().rev().find_map(|message| {
                         match &mut message.body {
-                            Body::Step { call, result, .. } if *call == id => Some(result),
+                            Body::Step {
+                                call,
+                                result,
+                                pictures,
+                                ..
+                            } if *call == id => Some((result, pictures)),
                             _ => None,
                         }
                     });
-                if let Some(result) = said {
+                if let Some((result, pictures)) = said {
                     *result = shown.to_owned();
+                    *pictures = returned.into_iter().map(chat::Picture::new).collect();
                 }
             }
             Event::Activity(glyph, text, detail, level) => {
@@ -1823,6 +1817,7 @@ impl Workspace {
                         arguments,
                         call: String::new(),
                         result: String::new(),
+                        pictures: Vec::new(),
                     },
                     Entry::Compacted => Body::Note("CONTEXT COMPACTED".into()),
                 };
@@ -1867,8 +1862,7 @@ impl Workspace {
         self.chat.overview.asked(false);
         // A running command may be silent until it finishes.
         self.chat.doing = format!("{} · {outcome}", approval.title);
-        let subject = approval.details.lines().next().unwrap_or_default();
-        let text = format!("{outcome} · {} · {subject}", approval.title);
+        let text = decision_line(outcome, &approval.title, &approval.details);
         self.say(Body::Note(text));
     }
 
@@ -1947,7 +1941,7 @@ impl Workspace {
         let idle = !self.busy();
         let available = settings::Available {
             idle,
-            project: self.project.is_some(),
+            project: self.project.as_deref(),
             terminals: self.terminal_names(),
             start: idle && self.startable(),
             stop: idle && self.server_runs(),
@@ -2039,14 +2033,11 @@ impl Workspace {
             Some(Action::Theme(chosen)) => {
                 theme::apply(ctx, chosen);
                 self.preferences.model.theme = chosen.key().into();
-                // Only the theme is kept; other unsaved edits wait for Save settings.
-                let saved = crate::model_settings::ModelSettings::load().and_then(|mut saved| {
-                    saved.theme = chosen.key().into();
-                    saved.save()
-                });
-                if let Err(error) = saved {
-                    self.fail(error);
-                }
+                self.keep_setting(|saved| saved.theme = chosen.key().into());
+            }
+            Some(Action::ToolServers) => {
+                let servers = self.preferences.model.tool_servers.clone();
+                self.keep_setting(|saved| saved.tool_servers = servers);
             }
             Some(Action::Terminal) => {
                 if let Some(project) = &self.project {
@@ -2106,6 +2097,17 @@ impl Workspace {
                 });
             }
             None => {}
+        }
+    }
+
+    /// Save one setting at once. Other edits on the pages wait for Save settings.
+    fn keep_setting(&mut self, change: impl FnOnce(&mut ModelSettings)) {
+        let saved = ModelSettings::load().and_then(|mut saved| {
+            change(&mut saved);
+            saved.save()
+        });
+        if let Err(error) = saved {
+            self.fail(error);
         }
     }
 
@@ -2298,14 +2300,17 @@ fn report(project: &Path, emit: &dyn Fn(Event), progress: Progress<'_>) {
             name,
             reference,
             arguments,
-        } => Event::Step {
-            name: name.into(),
-            reference: reference.into(),
-            arguments: local_agent::pretty(arguments),
-        },
+        } => Event::Call(
+            String::new(),
+            name.into(),
+            reference.into(),
+            local_agent::pretty(arguments),
+        ),
         Progress::Failed(text) => Event::Activity("!", text.into(), String::new(), Level::Warning),
-        Progress::Activity(text) => Event::Activity("·", text.into(), String::new(), Level::Normal),
-        Progress::Result(text) => Event::Result(String::new(), text.into()),
+        Progress::Activity(text) => Event::Activity("›", text.into(), String::new(), Level::Normal),
+        Progress::Result(text, pictures) => {
+            Event::Result(String::new(), text.into(), pictures.to_vec())
+        }
         Progress::Output(text) => Event::Output(String::new(), text.into()),
         Progress::Context {
             tokens,
@@ -2378,9 +2383,8 @@ fn ask(
     emit: &dyn Fn(Event),
     request: &Request<'_>,
 ) -> Permission {
-    let subject = request.details.lines().next().unwrap_or_default();
     let allowed = |reason: &str| {
-        let text = format!("{reason} · {} · {subject}", request.title);
+        let text = decision_line(reason, request.title, request.details);
         emit(Event::Activity(
             "+",
             text,
@@ -2433,11 +2437,16 @@ fn request_approval(control: &Control, emit: &dyn Fn(Event), request: &Request<'
     Permission::Deny
 }
 
+/// What was decided about a request, on one line with the first line of its details.
+fn decision_line(outcome: &str, title: &str, details: &str) -> String {
+    match details.lines().next() {
+        Some(subject) => format!("{outcome} · {title} · {subject}"),
+        None => format!("{outcome} · {title}"),
+    }
+}
+
 fn clock() -> String {
-    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
-    let mut now = SYSTEMTIME::default();
-    // SAFETY: the call only writes the structure it is given.
-    unsafe { GetLocalTime(&mut now) };
+    let now = crate::win32::local_time();
     format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
 }
 

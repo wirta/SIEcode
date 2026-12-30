@@ -1,21 +1,21 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::permissions::{Kind, Request};
+use crate::permissions::{self, Kind, Request};
 use crate::terminal::{agents::Window, link::Link};
 use crate::{
     Agent,
     agent::Inspection,
-    agent_process::{Job, hidden},
     file_review,
     local_agent::{pretty, reference},
+    tool_servers::{self, ToolServer},
+    wire::Wire,
 };
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 pub struct Turn<'a> {
@@ -26,8 +26,8 @@ pub struct Turn<'a> {
     /// A tool call, shown in the conversation and the activity list: its id, its name, what
     /// it works on, and its whole input.
     pub call: &'a dyn Fn(&str, &str, &str, &str),
-    /// What the call with this id returned.
-    pub result: &'a dyn Fn(&str, &str),
+    /// What the call with this id returned, and the pictures among it.
+    pub result: &'a dyn Fn(&str, &str, &[std::path::PathBuf]),
     /// Output of a running command: the id of its call, empty when unknown, and the text.
     pub output: &'a dyn Fn(&str, &str),
     pub approval: &'a dyn Fn(Request<'_>) -> bool,
@@ -70,7 +70,7 @@ pub struct Model {
 
 /// The models Codex or Claude Code offers, from a short-lived process of its own.
 pub fn models(agent: &Agent, project: &Path) -> Result<Vec<Model>, String> {
-    Running::start(agent, project, "", None, Box::new(|| {}))?.models()
+    Running::start(agent, project, "", &[], None, Box::new(|| {}))?.models()
 }
 
 /// The agent process that serves the open conversation. It stays open between messages, so
@@ -81,27 +81,33 @@ pub enum Running {
 }
 
 impl Running {
-    /// Start Codex or Claude Code for a conversation, new when `session` is empty. `notify`
-    /// runs whenever the agent says something, also between turns.
+    /// Start Codex or Claude Code for a conversation, new when `session` is empty, with the
+    /// user's own tool servers. `notify` runs whenever the agent says something, also between
+    /// turns.
     pub fn start(
         agent: &Agent,
         project: &Path,
         session: &str,
+        servers: &[ToolServer],
         trace: Option<&Path>,
         notify: Box<dyn Fn() + Send>,
     ) -> Result<Self, String> {
         match agent {
-            Agent::Claude => Claude::start(project, session, trace, notify).map(Self::Claude),
-            Agent::Codex => Codex::start(project, session, trace, notify).map(Self::Codex),
+            Agent::Claude => {
+                Claude::start(project, session, servers, trace, notify).map(Self::Claude)
+            }
+            Agent::Codex => Codex::start(project, session, servers, trace, notify).map(Self::Codex),
             Agent::Local => Err("The local agent runs inside SIECode.".into()),
         }
     }
 
-    pub fn is(&self, agent: &Agent) -> bool {
-        matches!(
-            (self, agent),
-            (Self::Claude(_), Agent::Claude) | (Self::Codex(_), Agent::Codex)
-        )
+    /// Whether this is the agent, started with these tool servers.
+    pub fn is(&self, agent: &Agent, servers: &[ToolServer]) -> bool {
+        match (self, agent) {
+            (Self::Claude(claude), Agent::Claude) => claude.servers == servers,
+            (Self::Codex(codex), Agent::Codex) => codex.servers == servers,
+            _ => false,
+        }
     }
 
     /// Run the user's message, or with no prompt the turn the agent started by itself.
@@ -177,23 +183,28 @@ pub struct Codex {
     /// Whether Codex hears what its edits leave behind. A benchmark's control runs without.
     check_edits: bool,
     link: Option<Link>,
+    servers: Vec<ToolServer>,
+    /// Why tool servers did not start, until the next turn tells the user.
+    unavailable: Vec<String>,
 }
 
 impl Codex {
     pub fn start(
         project: &Path,
         session: &str,
+        servers: &[ToolServer],
         trace: Option<&Path>,
         notify: Box<dyn Fn() + Send>,
     ) -> Result<Self, String> {
         let agent = Agent::Codex;
         let mut command = agent.executable()?;
         let link = open_link();
-        agent.prepare(&mut command, project, way(&link))?;
+        agent.prepare(&mut command, project, way(&link), servers)?;
         command.args(["app-server", "--listen", "stdio://"]);
-        let wire = Wire::start(command, project, trace, notify)?;
+        let wire = start_wire(command, project, servers, trace, notify)?;
         let mut codex = Self::over(wire, project, session)?;
         codex.link = link;
+        codex.servers = servers.to_vec();
         Ok(codex)
     }
 
@@ -211,6 +222,8 @@ impl Codex {
             compactions: 0,
             check_edits: true,
             link: None,
+            servers: Vec::new(),
+            unavailable: Vec::new(),
         };
         let client =
             json!({"name":"siecode","title":"SIECode","version":env!("CARGO_PKG_VERSION")});
@@ -236,8 +249,9 @@ impl Codex {
         Ok(codex)
     }
 
-    /// Account updates can arrive while awaiting a reply as well as during a turn.
-    fn next_event(&self) -> Result<Option<Value>, String> {
+    /// Account updates and the state of tool servers can arrive while awaiting a reply as well as
+    /// during a turn.
+    fn next_event(&mut self) -> Result<Option<Value>, String> {
         let message = self.wire.next(Duration::from_millis(100))?;
         if let Some(event) = &message
             && event["method"] == "account/rateLimits/updated"
@@ -245,11 +259,19 @@ impl Codex {
         {
             crate::usage_limits::record_codex(path, &event["params"]["rateLimits"]);
         }
+        if let Some(event) = &message
+            && event["method"] == "mcpServer/startupStatus/updated"
+            && event["params"]["status"] == "failed"
+        {
+            let name = event["params"]["name"].as_str().unwrap_or("A tool server");
+            let why = event["params"]["error"].as_str().unwrap_or_default();
+            self.unavailable.push(not_started(name, why));
+        }
         Ok(message)
     }
 
     /// Wait for the answer to request `id` while Codex starts.
-    fn reply(&self, id: u64) -> Result<Value, String> {
+    fn reply(&mut self, id: u64) -> Result<Value, String> {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(60) {
             let Some(message) = self.next_event()? else {
@@ -343,6 +365,9 @@ impl Codex {
         let mut changes = std::collections::BTreeMap::new();
         let mut heard = Instant::now();
         loop {
+            for problem in self.unavailable.drain(..) {
+                (turn.warning)(&problem);
+            }
             pending.extend((turn.steer)());
             if let Some(id) = &current {
                 for text in pending.drain(..) {
@@ -436,8 +461,16 @@ impl Codex {
                     let id = item["id"].as_str().unwrap_or_default();
                     let completed = method == "item/completed";
                     if let Some(name) = codex_step(kind, item) {
-                        if completed {
-                            (turn.result)(id, &pretty(item));
+                        if completed && tool_servers::parts(&name).is_some() {
+                            let content = &item["result"]["content"];
+                            let mut text = tool_servers::said(content);
+                            if item["status"] == "failed" {
+                                let why = item["error"]["message"].as_str().unwrap_or(&text);
+                                text = format!("Error: {why}");
+                            }
+                            (turn.result)(id, &text, &tool_servers::pictures(content));
+                        } else if completed {
+                            (turn.result)(id, &pretty(item), &[]);
                         } else {
                             let asked = match kind {
                                 "mcpToolCall" => &item["arguments"],
@@ -635,14 +668,46 @@ impl Codex {
                 json!({"id":id, "result":{"decision":if accepted {"accept"} else {"decline"}}})
             }
             "item/permissions/requestApproval" => {
+                (turn.warning)("Codex asked for wider permissions, which SIECode does not give");
                 json!({"id":id,"result":{"permissions":{},"scope":"turn"}})
             }
             "mcpServer/elicitation/request" => {
-                json!({"id":id,"result":{"action":"decline","content":null}})
+                json!({"id":id,"result":self.asked_by_server(params, turn)})
             }
             _ => {
+                (turn.warning)(&format!(
+                    "SIECode refused a request it does not know: {method}"
+                ));
                 json!({"id":id,"error":{"code":-32601,"message":"Unsupported SIECode approval request"}})
             }
+        }
+    }
+
+    /// Answer a request about another server's tools: Codex asks whether one may run, or the
+    /// server itself wants something from the user, which SIECode cannot show.
+    fn asked_by_server(&self, params: &Value, turn: &Turn<'_>) -> Value {
+        let server = params["serverName"].as_str().unwrap_or("A tool server");
+        let about = &params["_meta"];
+        let tool = about["tool_name"].as_str();
+        let (Some(tool), true) = (tool, about["codex_approval_kind"] == "mcp_tool_call") else {
+            (turn.warning)(&unshown(server, &params["message"]));
+            return json!({"action":"cancel","content":null});
+        };
+        if params["threadId"].as_str() != Some(self.thread.as_str()) {
+            (turn.warning)(&format!(
+                "SIECode refused {tool} in {server}: the request belongs to another conversation"
+            ));
+            return json!({"action":"decline","content":null});
+        }
+        let name = tool_servers::tool_name(server, tool);
+        let allowed = (turn.approval)(Request {
+            title: &format!("Codex · {}", tool_servers::shown(&name)),
+            details: &permissions::arguments(&about["tool_params"]),
+            kind: Kind::Tool(&name),
+        });
+        match allowed && !turn.cancelled.load(Ordering::Acquire) {
+            true => json!({"action":"accept","content":{}}),
+            false => json!({"action":"decline","content":null}),
         }
     }
 
@@ -688,6 +753,10 @@ pub struct Claude {
     /// The effort last set in this process; empty until one is.
     effort: String,
     link: Option<Link>,
+    servers: Vec<ToolServer>,
+    /// The tool servers whose trouble the user has been told of. Claude Code repeats their state
+    /// with every turn.
+    told: Vec<String>,
 }
 
 impl Claude {
@@ -696,13 +765,14 @@ impl Claude {
     pub fn start(
         project: &Path,
         session: &str,
+        servers: &[ToolServer],
         trace: Option<&Path>,
         notify: Box<dyn Fn() + Send>,
     ) -> Result<Self, String> {
         let agent = Agent::Claude;
         let mut command = agent.executable()?;
         let link = open_link();
-        agent.prepare(&mut command, project, way(&link))?;
+        agent.prepare(&mut command, project, way(&link), servers)?;
         command.args([
             "--print",
             "--verbose",
@@ -725,9 +795,10 @@ impl Claude {
         if !session.is_empty() {
             command.arg("--resume").arg(session);
         }
-        let wire = Wire::start(command, project, trace, notify)?;
+        let wire = start_wire(command, project, servers, trace, notify)?;
         let mut claude = Self::over(wire, project, session)?;
         claude.link = link;
+        claude.servers = servers.to_vec();
         Ok(claude)
     }
 
@@ -767,6 +838,8 @@ impl Claude {
             model: String::new(),
             effort: String::new(),
             link: None,
+            servers: Vec::new(),
+            told: Vec::new(),
         })
     }
 
@@ -830,13 +903,8 @@ impl Claude {
             match self.wire.next(Duration::from_millis(100)) {
                 Ok(Some(message)) if message["type"] == "result" => return,
                 Ok(Some(message)) if message["type"] == "control_request" => {
-                    let id = message["request_id"].clone();
                     let deny = json!({"behavior":"deny","message":"The user stopped the request."});
-                    let _ = self
-                        .wire
-                        .send(&json!({"type":"control_response","response":{
-                            "subtype":"success","request_id":id,"response":deny
-                        }}));
+                    let _ = self.answer(&message["request_id"], deny);
                 }
                 Ok(_) => {}
                 Err(_) => return,
@@ -979,7 +1047,9 @@ impl Claude {
                         if block["type"] == "tool_result"
                             && let Some(id) = block["tool_use_id"].as_str()
                         {
-                            (turn.result)(id, &tool_text(&block["content"]));
+                            let content = &block["content"];
+                            let pictures = tool_servers::pictures(content);
+                            (turn.result)(id, &tool_servers::said(content), &pictures);
                             let verified = block["is_error"] != true;
                             finish_protected(&self.project, id, verified, &mut self.backups, turn);
                         }
@@ -1045,6 +1115,22 @@ impl Claude {
 
     fn system(&mut self, message: &Value, turn: &Turn<'_>) {
         match message["subtype"].as_str() {
+            Some("init") => {
+                for server in message["mcp_servers"].as_array().into_iter().flatten() {
+                    let name = server["name"].as_str().unwrap_or_default();
+                    let problem = match server["status"].as_str() {
+                        Some("failed") => not_started(name, ""),
+                        Some("pending") => {
+                            format!("{name} is still starting. Its tools come later.")
+                        }
+                        _ => continue,
+                    };
+                    if !self.told.contains(&problem) {
+                        (turn.warning)(&problem);
+                        self.told.push(problem);
+                    }
+                }
+            }
             Some("background_tasks_changed") => {
                 let tasks = message["tasks"].as_array().into_iter().flatten();
                 let tasks = tasks
@@ -1076,9 +1162,17 @@ impl Claude {
 
     fn permission(&mut self, message: &Value, turn: &Turn<'_>) -> Result<(), String> {
         let request = &message["request"];
-        let request_id = message["request_id"]
-            .as_str()
-            .ok_or("Claude Code approval has no ID")?;
+        let request_id = &message["request_id"];
+        if request_id.is_null() {
+            return Err("Claude Code approval has no ID".into());
+        }
+        if request["subtype"] == "elicitation" {
+            let server = request["mcp_server_name"]
+                .as_str()
+                .unwrap_or("A tool server");
+            (turn.warning)(&unshown(server, &request["message"]));
+            return self.answer(request_id, json!({"action":"cancel"}));
+        }
         let tool = request["tool_name"].as_str().unwrap_or("tool");
         let input = &request["input"];
         let edit = matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
@@ -1088,9 +1182,9 @@ impl Claude {
             "Bash" | "PowerShell" if !command.is_empty() => Kind::Command(command),
             _ => Kind::Tool(tool),
         };
-        let title = format!("Claude Code · {tool}");
+        let title = format!("Claude Code · {}", tool_servers::shown(tool));
         let details = if command.is_empty() {
-            input.to_string()
+            permissions::arguments(input)
         } else {
             command.to_owned()
         };
@@ -1128,9 +1222,14 @@ impl Claude {
         } else {
             json!({"behavior":"deny","message":refusal})
         };
+        self.answer(request_id, result)
+    }
+
+    /// Answer a request of Claude Code's.
+    fn answer(&mut self, request_id: &Value, response: Value) -> Result<(), String> {
         self.wire
             .send(&json!({"type":"control_response","response":{
-                "subtype":"success","request_id":request_id,"response":result
+                "subtype":"success","request_id":request_id,"response":response
             }}))
     }
 }
@@ -1311,14 +1410,55 @@ fn tell_codex(notice: Option<String>, turn: &Turn<'_>) -> Option<String> {
     ))
 }
 
-/// The name a Codex item is shown under, or None for messages and reasoning.
+/// Start an agent's program. While a tool of the user's servers works, the agent says nothing, so
+/// with such servers it may be silent for as long as a tool may work, and a little longer.
+fn start_wire(
+    command: Command,
+    project: &Path,
+    servers: &[ToolServer],
+    trace: Option<&Path>,
+    notify: Box<dyn Fn() + Send>,
+) -> Result<Wire, String> {
+    let mut wire = Wire::start(command, project, Stdio::null(), trace, notify)?;
+    if !servers.is_empty() {
+        wire.silence = tool_servers::CALL + Duration::from_secs(60);
+    }
+    Ok(wire)
+}
+
+/// What the user is told when a tool server wants a form filled in or a page opened.
+fn unshown(server: &str, question: &Value) -> String {
+    let question = question.as_str().unwrap_or_default();
+    format!("{server} asked for something SIECode cannot show, so it got no answer: {question}")
+}
+
+/// What the user is told when a tool server did not start.
+fn not_started(server: &str, why: &str) -> String {
+    let why = if why.is_empty() {
+        ""
+    } else {
+        &format!(": {why}")
+    };
+    format!(
+        "{server} did not start, so its tools are missing{why}. SETTINGS → TOOL SERVERS can check it."
+    )
+}
+
+/// The name a Codex item is shown under, or None for messages and reasoning. Tools of other
+/// servers have the name that all agents know them by.
 fn codex_step(kind: &str, item: &Value) -> Option<String> {
     Some(match kind {
         "agentMessage" | "userMessage" | "reasoning" => return None,
         "commandExecution" => "run".into(),
         "fileChange" => "edit".into(),
         "webSearch" => "web search".into(),
-        "mcpToolCall" => item["tool"].as_str().unwrap_or("tool").to_owned(),
+        "mcpToolCall" => {
+            let tool = item["tool"].as_str().unwrap_or("tool");
+            match item["server"].as_str() {
+                None | Some(tool_servers::OWN) => tool.to_owned(),
+                Some(server) => tool_servers::tool_name(server, tool),
+            }
+        }
         other => other.to_owned(),
     })
 }
@@ -1348,23 +1488,6 @@ fn claude_content(text: &str, images: &[std::path::PathBuf]) -> Result<Value, St
     Ok(json!(content))
 }
 
-/// A tool result's text: a string, or the text parts of a list of blocks.
-fn tool_text(content: &Value) -> String {
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .map(|block| match block["text"].as_str() {
-                Some(text) => text.to_owned(),
-                None => pretty(block),
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Value::Null => String::new(),
-        other => pretty(other),
-    }
-}
-
 fn finish_protected(
     project: &Path,
     id: &str,
@@ -1383,135 +1506,6 @@ fn finish_protected(
 
 fn rpc(wire: &mut Wire, id: u64, method: &str, params: Value) -> Result<(), String> {
     wire.send(&json!({"method":method,"id":id,"params":params}))
-}
-
-struct Wire {
-    child: Child,
-    input: ChildStdin,
-    output: Receiver<Result<Value, String>>,
-    /// How long the agent may stay silent. Its own commands can take ten minutes.
-    silence: Duration,
-    trace: Option<std::sync::Arc<std::sync::Mutex<std::fs::File>>>,
-    _job: Job,
-}
-
-/// Append one line of agent traffic: `>` was sent, `<` was received.
-fn trace_line(trace: &std::sync::Mutex<std::fs::File>, direction: &str, line: &[u8]) {
-    let mut file = trace.lock().expect("trace lock");
-    let _ = file.write_all(direction.as_bytes());
-    let _ = file.write_all(line.trim_ascii_end());
-    let _ = file.write_all(b"\n");
-}
-
-impl Wire {
-    fn start(
-        mut command: Command,
-        project: &Path,
-        trace: Option<&Path>,
-        notify: Box<dyn Fn() + Send>,
-    ) -> Result<Self, String> {
-        let trace = match trace {
-            Some(path) => {
-                if let Some(folder) = path.parent() {
-                    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-                }
-                let file = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(path)
-                    .map_err(|error| format!("Cannot record agent traffic: {error}"))?;
-                Some(std::sync::Arc::new(std::sync::Mutex::new(file)))
-            }
-            None => None,
-        };
-        let received = trace.clone();
-        let mut child = hidden(&mut command)
-            .current_dir(project)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        let job = match Job::attach(&child) {
-            Ok(job) => job,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Could not scope the agent process: {error}"));
-            }
-        };
-        let input = child.stdin.take().expect("agent stdin");
-        let stdout = child.stdout.take().expect("agent stdout");
-        let (sender, output) = mpsc::sync_channel(64);
-        std::thread::spawn(move || {
-            const MAX_FRAME: u64 = 8 * 1024 * 1024;
-            let mut reader = BufReader::new(stdout);
-            let mut frame = Vec::new();
-            loop {
-                frame.clear();
-                let item = match reader
-                    .by_ref()
-                    .take(MAX_FRAME + 1)
-                    .read_until(b'\n', &mut frame)
-                {
-                    Ok(0) => break,
-                    Ok(length) if length as u64 > MAX_FRAME => {
-                        Err("Agent event is too large".into())
-                    }
-                    Ok(_) => {
-                        if let Some(trace) = &received {
-                            trace_line(trace, "< ", &frame);
-                        }
-                        serde_json::from_slice(&frame)
-                            .map_err(|error| format!("Invalid agent event: {error}"))
-                    }
-                    Err(error) => Err(format!("Agent connection: {error}")),
-                };
-                let failed = item.is_err();
-                if sender.send(item).is_err() || failed {
-                    break;
-                }
-                notify();
-            }
-        });
-        Ok(Self {
-            child,
-            input,
-            output,
-            silence: Duration::from_secs(900),
-            trace,
-            _job: job,
-        })
-    }
-
-    fn send(&mut self, message: &Value) -> Result<(), String> {
-        if let Some(trace) = &self.trace {
-            trace_line(trace, "> ", message.to_string().as_bytes());
-        }
-        serde_json::to_writer(&mut self.input, message).map_err(|error| error.to_string())?;
-        self.input
-            .write_all(b"\n")
-            .and_then(|_| self.input.flush())
-            .map_err(|error| error.to_string())
-    }
-
-    /// The next message if one comes within `wait`.
-    fn next(&self, wait: Duration) -> Result<Option<Value>, String> {
-        match self.output.recv_timeout(wait) {
-            Ok(message) => message.map(Some),
-            Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => {
-                Err("The agent closed its connection before returning a result.".into())
-            }
-        }
-    }
-}
-
-impl Drop for Wire {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 #[cfg(test)]
@@ -1550,7 +1544,20 @@ mod tests {
     fn fixture(script: &str, project: &Path) -> Wire {
         let mut command = Command::new("powershell.exe");
         command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
-        Wire::start(command, project, None, Box::new(|| {})).expect("fixture transport")
+        start_wire(command, project, &[], None, Box::new(|| {})).expect("fixture transport")
+    }
+
+    #[test]
+    fn an_agent_may_be_silent_as_long_as_a_tool_works() {
+        let silence = |servers: &[ToolServer]| {
+            let mut command = Command::new("cmd");
+            command.args(["/c", "exit"]);
+            let project = std::env::temp_dir();
+            let wire = start_wire(command, &project, servers, None, Box::new(|| {})).unwrap();
+            wire.silence
+        };
+        assert!(silence(&[]) < tool_servers::CALL);
+        assert!(silence(&[ToolServer::default()]) > tool_servers::CALL);
     }
 
     #[test]
@@ -1601,7 +1608,7 @@ mod tests {
             delta: &|text| streamed.borrow_mut().push_str(text),
             activity: &|_, _| {},
             call: &|_, _, _, _| {},
-            result: &|_, _| {},
+            result: &|_, _, _| {},
             output: &|_, _| {},
             terminals: None,
             approval: &|request| {
@@ -1640,6 +1647,87 @@ mod tests {
                 .reset
                 .is_some_and(|time| time > crate::usage_limits::now())
         );
+    }
+
+    #[test]
+    fn codex_asks_before_another_servers_tool_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let wire = fixture(
+            r#"
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"id":1,"result":{}}')
+            $null = [Console]::ReadLine()
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"method":"mcpServer/startupStatus/updated","params":{"name":"Gone","status":"failed","error":"program not found"}}')
+            [Console]::WriteLine('{"id":2,"result":{"thread":{"id":"existing"}}}')
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"id":3,"result":{"turn":{"id":"t1"}}}')
+            [Console]::WriteLine('{"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"c1","server":"Blender","tool":"execute_code","arguments":{"code":"sphere()"}}}}')
+            $ask = '{"method":"mcpServer/elicitation/request","id":9,"params":{"threadId":"THREAD","serverName":"Blender","message":"Which name?","_meta":META}}'
+            $meta = '{"codex_approval_kind":"mcp_tool_call","tool_name":"execute_code","tool_params":{"code":"import bpy\nsphere()"}}'
+            $expected = @('accept', 'decline', 'cancel')
+            $asked = @($ask.Replace('THREAD', 'existing').Replace('META', $meta), $ask.Replace('THREAD', 'other').Replace('META', $meta), $ask.Replace('THREAD', 'existing').Replace('META', 'null'))
+            for ($i = 0; $i -lt 3; $i++) {
+                [Console]::WriteLine($asked[$i])
+                $answer = [Console]::ReadLine() | ConvertFrom-Json
+                if ($answer.result.action -ne $expected[$i]) { exit 2 }
+            }
+            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"c1","server":"Blender","tool":"execute_code","status":"completed","result":{"content":[{"type":"text","text":"Done"},{"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="}]}}}}')
+            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"c2","server":"Blender","tool":"execute_code","status":"failed","result":null,"error":{"message":"user rejected MCP tool call"}}}}')
+            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"Ready"}}}')
+            [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}')
+            Start-Sleep -Seconds 5
+        "#,
+            root.path(),
+        );
+        let calls = std::cell::RefCell::new(Vec::new());
+        let asked = std::cell::RefCell::new(Vec::new());
+        let results = std::cell::RefCell::new(Vec::new());
+        let warnings = std::cell::RefCell::new(Vec::new());
+        let turn = Turn {
+            cancelled: &AtomicBool::new(false),
+            delta: &|_| {},
+            activity: &|_, _| {},
+            call: &|_, name, reference, _| calls.borrow_mut().push(format!("{name} {reference}")),
+            result: &|_, text, pictures| {
+                results.borrow_mut().push((text.to_owned(), pictures.len()));
+            },
+            output: &|_, _| {},
+            terminals: None,
+            approval: &|request| {
+                let rule = permissions::rule(&request.kind).unwrap();
+                let line = format!("{}|{}|{}", request.title, request.details, rule.key);
+                asked.borrow_mut().push(line);
+                true
+            },
+            message: &|_| {},
+            context: &|_, _, _| {},
+            tasks: &|_| {},
+            steer: &|| Vec::new(),
+            warning: &|text| warnings.borrow_mut().push(text.to_owned()),
+            images: &[],
+            model: "",
+            effort: "",
+        };
+        let mut codex = Codex::over(wire, root.path(), "existing").unwrap();
+        assert_eq!(codex.turn("Add a sphere", &turn).unwrap().answer, "Ready");
+        assert_eq!(*calls.borrow(), ["mcp__Blender__execute_code sphere()"]);
+        // One question, for the request that belongs to this conversation.
+        assert_eq!(
+            *asked.borrow(),
+            [
+                "Codex · Blender · execute_code|code: import bpy\nsphere()|tool:mcp__Blender__execute_code"
+            ]
+        );
+        let results = results.into_inner();
+        assert_eq!(results[0], ("Done\n[picture]".to_owned(), 1));
+        assert_eq!(results[1].0, "Error: user rejected MCP tool call");
+        let warnings = warnings.into_inner();
+        assert!(
+            warnings[0].contains("Gone did not start") && warnings[0].contains("program not found")
+        );
+        assert!(warnings[1].contains("another conversation"));
+        assert!(warnings[2].contains("cannot show") && warnings[2].contains("Which name?"));
     }
 
     #[test]
@@ -1701,7 +1789,7 @@ mod tests {
             delta: &|_| {},
             activity: &|title, text| activity.borrow_mut().push(format!("{title}: {text}")),
             call: &|_, _, _, _| {},
-            result: &|_, _| {},
+            result: &|_, _, _| {},
             output: &|_, _| {},
             terminals: None,
             approval: &|request| matches!(request.kind, Kind::Edit),
@@ -1757,7 +1845,7 @@ mod tests {
                 delta: &|_| {},
                 activity: &|_, _| {},
                 call: &|_, _, _, _| {},
-                result: &|_, _| {},
+                result: &|_, _, _| {},
                 output: &|_, text| output.borrow_mut().push_str(text),
                 terminals: None,
                 approval: &|_| false,
@@ -1804,7 +1892,7 @@ mod tests {
             delta: &|_| {},
             activity: &|_, _| {},
             call: &|_, _, _, _| {},
-            result: &|_, _| {},
+            result: &|_, _, _| {},
             output: &|_, _| {},
             terminals: None,
             approval: &|_| false,
@@ -1854,7 +1942,7 @@ mod tests {
                     delta: &|_| {},
                     activity: &|_, _| {},
                     call: &|_, _, _, _| {},
-                    result: &|_, _| {},
+                    result: &|_, _, _| {},
                     output: &|_, _| {},
                     terminals: None,
                     approval: &|_| false,
@@ -1874,7 +1962,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_hears_that_its_question_was_not_shown_rather_than_declined() {
+    fn a_question_that_is_not_shown_does_not_count_as_declined() {
         let root = tempfile::tempdir().unwrap();
         // The fixture answers with the message that Claude Code heard.
         let wire = fixture(
@@ -1886,12 +1974,16 @@ mod tests {
             [Console]::WriteLine('{"type":"control_request","request_id":"tool-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which portrait?","header":"Portrait","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],"multiSelect":false}]}}}')
             $answer = [Console]::ReadLine() | ConvertFrom-Json
             if ($answer.response.response.behavior -ne 'deny') { exit 3 }
+            [Console]::WriteLine('{"type":"control_request","request_id":"form-1","request":{"subtype":"elicitation","mcp_server_name":"Blender","message":"Which name?","mode":"form"}}')
+            $form = [Console]::ReadLine() | ConvertFrom-Json
+            if ($form.response.request_id -ne 'form-1' -or $form.response.response.action -ne 'cancel') { exit 4 }
             [Console]::WriteLine((@{type='result';session_id='fixture';result=$answer.response.response.message;is_error=$false} | ConvertTo-Json -Compress))
         "#,
             root.path(),
         );
         let mut claude = Claude::over(wire, root.path(), "").unwrap();
         let asked = std::cell::Cell::new(false);
+        let warnings = std::cell::RefCell::new(Vec::new());
         let result = claude
             .turn(
                 Some("choose"),
@@ -1900,7 +1992,7 @@ mod tests {
                     delta: &|_| {},
                     activity: &|_, _| {},
                     call: &|_, _, _, _| {},
-                    result: &|_, _| {},
+                    result: &|_, _, _| {},
                     output: &|_, _| {},
                     terminals: None,
                     approval: &|_| {
@@ -1911,7 +2003,7 @@ mod tests {
                     context: &|_, _, _| {},
                     tasks: &|_| {},
                     steer: &Vec::new,
-                    warning: &|_| {},
+                    warning: &|text| warnings.borrow_mut().push(text.to_owned()),
                     images: &[],
                     model: "",
                     effort: "",
@@ -1921,6 +2013,10 @@ mod tests {
         assert_eq!(result.answer, UNASKED);
         // The user was never asked, so nothing says that they declined.
         assert!(!asked.get());
+        // A program's form is not shown either, and the user hears of it.
+        let warnings = warnings.into_inner();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("Blender") && warnings[0].contains("Which name?"));
     }
 
     #[test]
@@ -1960,7 +2056,7 @@ mod tests {
                 delta: &|_| {},
                 activity: &|_, _| {},
                 call: &|_, _, _, _| {},
-                result: &|_, _| {},
+                result: &|_, _, _| {},
                 output: &|_, _| {},
                 terminals: None,
                 approval: &|_| false,
@@ -2050,7 +2146,9 @@ mod tests {
                             input.contains("x.rs"),
                         ))
                     },
-                    result: &|id, text| results.borrow_mut().push((id.to_owned(), text.to_owned())),
+                    result: &|id, text, _| {
+                        results.borrow_mut().push((id.to_owned(), text.to_owned()))
+                    },
                     output: &|_, _| {},
                     terminals: None,
                     approval: &|_| false,
@@ -2086,7 +2184,7 @@ mod tests {
             delta: &|_| {},
             activity: &|_, _| {},
             call: &|_, _, _, _| {},
-            result: &|_, _| {},
+            result: &|_, _, _| {},
             output: &|_, _| {},
             terminals: None,
             approval: &|_| false,
@@ -2101,7 +2199,7 @@ mod tests {
         };
         let ask = "Remember the word PELICAN. Reply only with OK.";
         let mut claude =
-            Running::Claude(Claude::start(root.path(), "", None, Box::new(|| {})).unwrap());
+            Running::Claude(Claude::start(root.path(), "", &[], None, Box::new(|| {})).unwrap());
         claude.turn(Some(ask), &turn).unwrap();
         let compacted = claude.turn(Some(COMPACT), &turn).unwrap();
         eprintln!(
@@ -2119,7 +2217,7 @@ mod tests {
         assert!(compactions.get() >= 1);
         compactions.set(0);
         let mut codex =
-            Running::Codex(Codex::start(root.path(), "", None, Box::new(|| {})).unwrap());
+            Running::Codex(Codex::start(root.path(), "", &[], None, Box::new(|| {})).unwrap());
         codex.turn(Some(ask), &turn).unwrap();
         let compacted = codex.turn(Some(COMPACT), &turn).unwrap();
         eprintln!(
@@ -2152,7 +2250,7 @@ mod tests {
             delta: &|_| {},
             activity: &|_, _| {},
             call: &|_, _, _, _| {},
-            result: &|_, _| {},
+            result: &|_, _, _| {},
             output: &|_, _| {},
             terminals: None,
             approval: &|_| false,
@@ -2166,11 +2264,11 @@ mod tests {
             effort: "",
         };
         let ask = "Which colour fills the attached image? Reply with one lowercase word.";
-        let mut claude = Claude::start(root.path(), "", None, Box::new(|| {})).unwrap();
+        let mut claude = Claude::start(root.path(), "", &[], None, Box::new(|| {})).unwrap();
         let answer = claude.turn(Some(ask), &turn).unwrap().answer;
         eprintln!("claude: {answer}");
         assert!(answer.to_lowercase().contains("red"), "{answer}");
-        let mut codex = Codex::start(root.path(), "", None, Box::new(|| {})).unwrap();
+        let mut codex = Codex::start(root.path(), "", &[], None, Box::new(|| {})).unwrap();
         let answer = codex.turn(ask, &turn).unwrap().answer;
         eprintln!("codex: {answer}");
         assert!(answer.to_lowercase().contains("red"), "{answer}");
@@ -2189,7 +2287,7 @@ mod tests {
             delta: &|_| {},
             activity: &|text, _| log("activity", text),
             call: &|_, name, reference, _| log("call", &format!("{name} {reference}")),
-            result: &|_, text| log("result", text),
+            result: &|_, text, _| log("result", text),
             output: &|_, _| {},
             terminals: None,
             approval: &|_| true,
@@ -2202,7 +2300,7 @@ mod tests {
             model: "",
             effort: "",
         };
-        let mut claude = Claude::start(root.path(), "", None, Box::new(|| {})).unwrap();
+        let mut claude = Claude::start(root.path(), "", &[], None, Box::new(|| {})).unwrap();
         let first = claude
             .turn(
                 Some("Run this exact shell command in the background (run_in_background): sleep 8; echo finished-ok . Then reply only with the word STARTED."),
@@ -2239,7 +2337,7 @@ mod tests {
             delta: &|_| {},
             activity: &|text, _| log("activity", text),
             call: &|_, name, reference, _| log("call", &format!("{name} {reference}")),
-            result: &|_, _| {},
+            result: &|_, _, _| {},
             output: &|_, _| {},
             terminals: None,
             approval: &|_| true,
@@ -2252,7 +2350,7 @@ mod tests {
             model: "",
             effort: "",
         };
-        let mut codex = Codex::start(root.path(), "", None, Box::new(|| {})).unwrap();
+        let mut codex = Codex::start(root.path(), "", &[], None, Box::new(|| {})).unwrap();
         let first = codex
             .turn(
                 "Start this PowerShell command so it keeps running in the background and do not wait for it: Start-Sleep -Seconds 15; 'finished-ok' | Out-File done.txt . Then reply only with the word STARTED.",
@@ -2306,7 +2404,7 @@ mod tests {
                 }
             },
             call: &|_, name, reference, _| log("call", &format!("{name} {reference}")),
-            result: &|_, _| {},
+            result: &|_, _, _| {},
             output: &|_, _| {},
             terminals: None,
             approval: &|_| true,
@@ -2319,7 +2417,7 @@ mod tests {
             model: "",
             effort: "",
         };
-        let mut codex = Codex::start(root.path(), "", None, Box::new(|| {})).unwrap();
+        let mut codex = Codex::start(root.path(), "", &[], None, Box::new(|| {})).unwrap();
         let result = codex
             .turn(
                 "In Renderer.cs, delete only the line that declares _rippleVertices, with apply_patch. Do not read or search any other file. If SIECode tells you anything after the edit, quote it exactly in your reply; otherwise reply NONE.",
@@ -2347,9 +2445,7 @@ mod tests {
         );
         let mut command = Agent::Codex.executable().unwrap();
         let map = std::path::PathBuf::from(setting("SIECODE_BENCH_MAP"));
-        Agent::Codex
-            .prepare_with(&mut command, &project, &map, None)
-            .unwrap();
+        Agent::Codex.prepare_with(&mut command, &project, &map, None, &[]);
         command.args([
             "-c",
             "memories.generate_memories=false",
@@ -2364,7 +2460,7 @@ mod tests {
             command.env_remove(name);
         }
         let trace = std::path::PathBuf::from(setting("SIECODE_BENCH_TRACE"));
-        let wire = Wire::start(command, &project, Some(&trace), Box::new(|| {})).unwrap();
+        let wire = start_wire(command, &project, &[], Some(&trace), Box::new(|| {})).unwrap();
         let mut codex = Codex::over(wire, &project, "").unwrap();
         codex.check_edits = setting("SIECODE_BENCH_WARN") == "1";
         let notices = std::cell::RefCell::new(Vec::new());
@@ -2380,7 +2476,7 @@ mod tests {
                 }
             },
             call: &|_, name, reference, _| calls.borrow_mut().push(json!([name, reference])),
-            result: &|_, _| {},
+            result: &|_, _, _| {},
             output: &|_, _| {},
             terminals: None,
             // Edits and builds go ahead. The game and its checks need a session that the
@@ -2469,7 +2565,7 @@ mod tests {
             delta: &|_| {},
             activity: &|_, _| {},
             call: &|_, _, _, _| {},
-            result: &|_, _| {},
+            result: &|_, _, _| {},
             output: &|_, _| {},
             terminals: None,
             approval: &|_| false,

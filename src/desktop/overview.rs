@@ -108,10 +108,9 @@ impl Overview {
             Kind::Read => self.reads += 1,
             _ => {}
         }
-        let label = format!("{name} {}", reference.replace(['\r', '\n'], " "));
         self.calls.push(Call {
             id: id.to_owned(),
-            label: label.chars().take(160).collect(),
+            label: call_line(name, reference),
             purpose: purpose(arguments),
             kind,
             started: Instant::now(),
@@ -317,6 +316,13 @@ fn purpose(arguments: &str) -> String {
         .chars()
         .take(80)
         .collect()
+}
+
+/// A call on one line: the tool and what it works on.
+pub fn call_line(name: &str, reference: &str) -> String {
+    let name = crate::tool_servers::shown(name);
+    let line = format!("{name} {}", reference.replace(['\r', '\n'], " "));
+    line.chars().take(160).collect()
 }
 
 /// What kind of work a call is, from its tool and what it works on.

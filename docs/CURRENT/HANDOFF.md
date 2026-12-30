@@ -61,6 +61,21 @@ And also not released yet: **the window draws itself**, which ends the memory le
 - `SIECODE_RENDERER=software` draws on the processor, as does a computer without a
   working graphics card. The value `glow` is gone.
 
+And also not released yet: **tools of other programs, for every agent**.
+
+- SETTINGS > TOOL SERVERS lists programs such as Blender once, with the projects that use
+  them. Claude Code, Codex and the local agent all get their tools, and single tools can be
+  switched off. The local agent has an MCP client of SIECode's own, without a new library
+  (see the [architecture](../architecture.md#tools-of-other-programs)).
+- Codex asked before it used such a tool, and SIECode refused without a word. Now the user is
+  asked, with the server, the tool and readable code. What SIECode still refuses, it tells.
+- Pictures that a tool returns stand in the conversation, and the local model gets them.
+- **Links in answers** also work with a slash before the drive, with percent escapes, spaces
+  and line numbers, and from the project's folder
+  (see the [architecture](../architecture.md#links-in-an-answer)).
+- `wire` now carries the messages for Codex, Claude Code and the tool servers. It was part of
+  `agent_bridge`.
+
 What 0.15.2 brought:
 
 - **The check of a commit.** After a command that commits, the agent is told
@@ -191,6 +206,14 @@ terminal five times of five, against three times of eight with two earlier wordi
 server idle the window takes 0.5% of a core instead of 0.8%, as it no longer redraws four times a
 second, and each request to the model is 245 tokens shorter.
 
+The tools of other programs were checked in the running window with the real Claude Code and
+Codex and with the local agent. The model and the program behind the tools were stand-ins, so
+nothing was sent anywhere. Checked: the question before a tool runs, allowing all, a picture, a
+tool that fails or is switched off, a server that does not start or asks for a form, a server
+switched off between two messages, one that starts with a script as `npx` does, and the settings
+page in the smallest window. Links were clicked in the window and opened the right folder or file.
+With this code formatting and Clippy are clean and 280 Rust tests passed, with eight ignored.
+
 The new drawing was compared with the old in the running window: no colour differs
 by more than one step of 255. Two tests read back what the card drew, one of them
 after the card was lost. Checked in the running window: full screen, maximizing, several sizes,
@@ -204,6 +227,8 @@ release. No library was added or changed version.
 
 Not verified:
 
+- Blender itself, which is not on the development computer, and a real model that works in it.
+  How well a small local model uses such tools is unmeasured.
 - Answering a program and stopping one by the real Claude Code and Codex.
 - The new drawing on graphics cards other than Intel UHD 620, on Windows 10, and
   through a real update of the graphics driver.
@@ -223,6 +248,8 @@ Not verified:
 
 ## Known gaps
 
+- Forms and sign-in pages that a tool server wants to show are declined, and the user is told.
+  A server that is reached by a web address cannot be added, only one that a command starts.
 - Some older functions are still long, at 175 to 260 lines: `main::run`,
   `Codex::follow` and `Codex::turn`, `local_agent`'s `execute` and `Map::impact`.
 - `impact` of a class that most of a large C# project uses is slow enough to
@@ -278,7 +305,7 @@ for the edit check.
 
 ## Resume here
 
-Nothing is half done. The terminal and the window's own drawing wait for the user's
-trial and a release. The largest known gap is that
-`impact` is slow in large C# projects. A release raises only the last number;
-the user decides when the others change.
+Nothing is half done. The terminal, the window's own drawing and the tools of other
+programs wait for a release. Blender is to be tried by the user on another computer.
+The largest known gap is that `impact` is slow in large C# projects. A release raises
+only the last number; the user decides when the others change.

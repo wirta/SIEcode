@@ -163,7 +163,7 @@ impl Settings {
             ui,
             "Tell SIECode what parts of the project are for. Tests are listed apart from the code they check. An archive stays searchable but is left out of duplicates, impact and edit warnings. Ignored files are not indexed at all. Project code is treated as ordinary code whatever its name says.",
         );
-        if !available.project {
+        if available.project.is_none() {
             notice(ui, "Open a project to label its folders.");
             return None;
         }
@@ -242,7 +242,7 @@ impl Settings {
             ui,
             "The searchable copy of the project's text that agents ask instead of reading every file. It is brought up to date before each question.",
         );
-        if !available.project {
+        if available.project.is_none() {
             notice(ui, "Open a project to see its index.");
             return None;
         }

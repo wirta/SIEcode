@@ -17,7 +17,6 @@ pub mod screen;
 pub use line::{Cell, Color, Style};
 
 use crate::pty::{Pty, Size};
-use crate::win32::plain_path;
 use log::Log;
 use screen::Screen;
 use std::ffi::OsString;
@@ -89,7 +88,7 @@ impl Terminal {
         };
         Self {
             name: name.to_owned(),
-            project: PathBuf::from(plain_path(project)),
+            project: project.to_owned(),
             program: None,
             pty: None,
             shared: Arc::new(Shared {

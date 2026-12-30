@@ -9,9 +9,11 @@ use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
+use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY,
 };
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::core::{GUID, HRESULT};
 
 /// Text as Windows' functions take it: UTF-16 that ends in a zero.
@@ -38,11 +40,12 @@ pub fn quoted(word: &str) -> String {
     text + &"\\".repeat(before) + "\""
 }
 
-/// A path without the mark of Windows' long form, which people do not write and PowerShell does
-/// not always take.
-pub fn plain_path(path: &Path) -> String {
-    let path = path.to_string_lossy();
-    path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
+/// The date and time as the user's clock shows them.
+pub fn local_time() -> SYSTEMTIME {
+    let mut now = SYSTEMTIME::default();
+    // SAFETY: the call only writes the structure it is given.
+    unsafe { GetLocalTime(&mut now) };
+    now
 }
 
 /// A file as Windows itself keeps it: read when it is needed, and shared with the programs that

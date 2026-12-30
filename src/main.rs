@@ -38,9 +38,11 @@ mod sha256;
 mod source_tools;
 #[cfg(windows)]
 mod terminal;
+mod tool_servers;
 mod usage_limits;
 #[cfg(windows)]
 mod win32;
+mod wire;
 
 use agent::{Agent, Session};
 use std::env;
@@ -445,15 +447,32 @@ pub(crate) fn executable(name: &str, setting: Option<&str>) -> Result<PathBuf, S
     } else {
         name.to_owned()
     };
-    let path = env::var_os("PATH").unwrap_or_default();
-    let from_path = env::split_paths(&path)
-        .filter(|directory| directory.is_absolute())
-        .map(|directory| directory.join(&filename))
-        .find(|candidate| is_executable(candidate));
-    from_path.ok_or_else(|| match setting {
+    on_path(&filename, is_executable).ok_or_else(|| match setting {
         Some(key) => format!("cannot find {filename}. Install it on PATH or set {key}."),
         None => format!("cannot find {filename} on PATH."),
     })
+}
+
+/// The first file of this name on PATH that `suits`.
+fn on_path(filename: &str, suits: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    env::split_paths(&path)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(filename))
+        .find(|candidate| suits(candidate))
+}
+
+/// A program as a command line names it. Windows finds only an .exe by its bare name, but npx and
+/// others like it are scripts. One that is not found is returned as it is, so starting it tells.
+pub(crate) fn found_program(name: &str) -> PathBuf {
+    let bare = Path::new(name);
+    if cfg!(not(windows)) || bare.components().count() != 1 || bare.extension().is_some() {
+        return bare.to_owned();
+    }
+    ["exe", "cmd", "bat"]
+        .iter()
+        .find_map(|extension| on_path(&format!("{name}.{extension}"), Path::is_file))
+        .unwrap_or_else(|| bare.to_owned())
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -485,6 +504,20 @@ fn process_exit(status: ExitStatus) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_is_found_by_its_bare_name() {
+        let found = |name: &str| super::found_program(name);
+        // Windows has both on PATH, the second as a script.
+        for (name, file) in [("cmd", "cmd.exe"), ("winrm", "winrm.cmd")] {
+            let path = found(name);
+            assert!(path.is_absolute() && path.ends_with(file), "{path:?}");
+        }
+        for name in ["no-such-program", r"C:\tools\winrm", "winrm.vbs"] {
+            assert_eq!(found(name), std::path::Path::new(name));
+        }
+    }
 
     #[test]
     fn every_library_has_the_users_yes() {

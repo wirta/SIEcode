@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::tool_servers::ToolServer;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -167,6 +168,8 @@ pub struct ModelSettings {
     /// Ask every agent to report, at the end of each turn, what in SIECode slowed it down and
     /// what would help, for improving SIECode.
     pub debug_learning: bool,
+    /// Programs whose tools every agent gets, each in the projects chosen for it.
+    pub tool_servers: Vec<ToolServer>,
 }
 
 impl Default for ModelSettings {
@@ -203,6 +206,7 @@ impl Default for ModelSettings {
             claude_continue: false,
             codex_continue: false,
             debug_learning: false,
+            tool_servers: Vec::new(),
         }
     }
 }
@@ -252,11 +256,16 @@ impl ModelSettings {
     /// Whether debug learning is on: in the saved settings, or SIECODE_DEBUG_LEARNING=1 for a
     /// script. Agents are told when they start, so it applies to agents started after a change.
     pub fn debug_learning() -> bool {
+        Self::current().is_ok_and(|settings| settings.debug_learning)
+    }
+
+    /// The saved settings, with what the environment sets in their place.
+    pub fn current() -> Result<Self, String> {
         #[cfg(windows)]
-        let settings = Self::load().and_then(Self::with_environment);
+        let settings = Self::load()?;
         #[cfg(not(windows))]
-        let settings = Self::from_environment();
-        settings.is_ok_and(|settings| settings.debug_learning)
+        let settings = Self::default();
+        settings.with_environment()
     }
 
     /// Whether a model is chosen that SIECode can start itself.
@@ -490,9 +499,12 @@ impl ModelSettings {
     }
 }
 
-/// SIECode's own folder in the user's local app data, for settings and pasted images.
-#[cfg(windows)]
+/// SIECode's own folder in the user's local app data, for settings and images. Tests have
+/// another, so they neither read nor change the user's.
 pub fn app_folder() -> Result<PathBuf, String> {
+    if cfg!(test) {
+        return Ok(std::env::temp_dir().join("siecode-tests"));
+    }
     let path =
         std::env::var_os("LOCALAPPDATA").ok_or("Windows local app-data directory missing")?;
     Ok(PathBuf::from(path).join("SIECode"))

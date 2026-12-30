@@ -7,6 +7,7 @@ use crate::model_settings::{Endpoint, ModelSettings, is_private};
 use crate::permissions::{Permission, Request};
 #[cfg(windows)]
 use crate::terminal::{self, Terminal};
+use crate::tool_servers::client::Connections;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read};
 use std::sync::Mutex;
@@ -30,8 +31,8 @@ pub enum Progress<'a> {
         arguments: &'a Value,
     },
     Failed(&'a str),
-    /// What the last action returned to the model.
-    Result(&'a str),
+    /// What the last action returned to the model, and the pictures among it.
+    Result(&'a str, &'a [std::path::PathBuf]),
     Activity(&'a str),
     /// Raw command output.
     Output(&'a str),
@@ -61,6 +62,8 @@ pub struct Run<'a> {
     pub steering: &'a Mutex<Vec<String>>,
     pub report: &'a dyn Fn(Progress<'_>),
     pub approval: &'a dyn Fn(Request<'_>) -> Permission,
+    /// The conversation's own connections to the servers whose tools the agent gets.
+    pub servers: &'a Connections,
     /// The window's terminals. None where there is no window.
     #[cfg(windows)]
     pub terminals: Option<&'a dyn terminal::agents::Window>,
@@ -651,6 +654,26 @@ pub fn read_images(paths: &[std::path::PathBuf]) -> Result<Vec<Image>, String> {
     Ok(images)
 }
 
+/// Keep an image as a file in the folder, named by its hash, so the same one is kept once.
+pub fn keep_image(
+    bytes: &[u8],
+    folder: &std::path::Path,
+    kind: &str,
+) -> Result<std::path::PathBuf, String> {
+    let extension = match image::guess_format(bytes).map_err(|error| error.to_string())? {
+        image::ImageFormat::Png => "png",
+        image::ImageFormat::Jpeg => "jpg",
+        _ => return Err("Only PNG and JPEG images are kept".into()),
+    };
+    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let hash = crate::sha256::hex(bytes);
+    let path = folder.join(format!("{kind}-{}.{extension}", &hash[..12]));
+    if !path.exists() {
+        std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+    }
+    Ok(path)
+}
+
 pub fn image_message(prompt: &str, paths: &[std::path::PathBuf]) -> Result<Value, String> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     if paths.is_empty() {
@@ -838,6 +861,7 @@ mod tests {
                     starting: false,
                     steering: &Mutex::default(),
                     report: &|_| {},
+                    servers: &Connections::default(),
                     terminals: None,
                     approval: &|_| Permission::Deny,
                 },
@@ -943,6 +967,7 @@ mod tests {
             starting: false,
             steering: &Mutex::default(),
             report: &|_| {},
+            servers: &Connections::default(),
             terminals: None,
             approval: &|_| Permission::Deny,
         };
@@ -1092,6 +1117,7 @@ data: {event}
                     starting: false,
                     steering: &Mutex::default(),
                     report: &|_| {},
+                    servers: &Connections::default(),
                     terminals: None,
                     approval: &|_| Permission::Deny,
                 },

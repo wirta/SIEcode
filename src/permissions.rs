@@ -45,6 +45,34 @@ pub struct Request<'a> {
     pub kind: Kind<'a>,
 }
 
+/// What a tool is given, as the user reads it: a line for each argument, with the text itself
+/// instead of JSON, so code has its own lines. Letters that do not show are written out, because
+/// the user allows what they see.
+pub fn arguments(input: &serde_json::Value) -> String {
+    let Some(given) = input.as_object() else {
+        return input.to_string();
+    };
+    let lines = given.iter().map(|(name, value)| match value.as_str() {
+        Some(text) => format!("{name}: {text}"),
+        None => format!("{name}: {value}"),
+    });
+    let text = lines.collect::<Vec<_>>().join("\n").replace("\r\n", "\n");
+    let mut shown = String::with_capacity(text.len());
+    for letter in text.chars() {
+        match invisible(letter) {
+            true => shown.extend(letter.escape_unicode()),
+            false => shown.push(letter),
+        }
+    }
+    shown
+}
+
+/// Whether a letter changes a text without showing in it. Line breaks and tabs do show.
+pub fn invisible(letter: char) -> bool {
+    letter.is_control() && !matches!(letter, '\n' | '\t')
+        || matches!(letter, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
 /// A rule's stored key and what it allows, for the button and the settings list.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Rule {
@@ -94,7 +122,10 @@ pub fn describe(key: &str) -> String {
     } else if key == "edits" {
         "file edits, each backed up for revert".into()
     } else if let Some(tool) = key.strip_prefix("tool:") {
-        format!("the {tool} tool")
+        match crate::tool_servers::parts(tool) {
+            Some((server, tool)) => format!("{tool} in {server}"),
+            None => format!("the {tool} tool"),
+        }
     } else if let Some(folder) = key.strip_prefix("outside:") {
         format!("reading {folder}")
     } else {

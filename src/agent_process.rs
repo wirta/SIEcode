@@ -29,14 +29,7 @@ pub fn capture(
         .spawn()
         .map_err(|error| format!("Could not start agent: {error}"))?;
     #[cfg(windows)]
-    let job = match windows::Job::attach(&child) {
-        Ok(job) => job,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("Could not scope the agent process: {error}"));
-        }
-    };
+    let job = Job::of(&mut child)?;
 
     let mut stdin = child.stdin.take().expect("piped agent input");
     let stdout = child.stdout.take().expect("piped agent output");
@@ -162,14 +155,7 @@ pub fn run_command(
         .spawn()
         .map_err(|error| format!("Could not start the command: {error}"))?;
     #[cfg(windows)]
-    let job = match windows::Job::attach(&child) {
-        Ok(job) => job,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("Could not scope the command: {error}"));
-        }
-    };
+    let job = Job::of(&mut child)?;
     output(&format!("> {command}\n"));
     let (sender, receiver) = mpsc::channel();
     forward(
@@ -265,6 +251,15 @@ mod windows {
     }
 
     impl Job {
+        /// The job of a program that was just started. One that gets no job is ended.
+        pub fn of(child: &mut std::process::Child) -> Result<Self, String> {
+            Self::attach(child).map_err(|error| {
+                let _ = child.kill();
+                let _ = child.wait();
+                format!("Could not scope the process: {error}")
+            })
+        }
+
         pub fn attach(process: &impl AsRawHandle) -> io::Result<Self> {
             // A non-inheritable job handle scopes the subprocess and its descendants.
             let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
