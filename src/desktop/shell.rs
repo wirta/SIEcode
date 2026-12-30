@@ -198,7 +198,7 @@ impl Workspace {
         right.add_space(theme::SECTION);
         let connected = self.connected();
         let external = self.preferences.model.external;
-        let managed = self.server.is_some() || self.starting.is_some();
+        let managed = self.manages_server();
         let idle = !self.busy();
         let hint = if (connected || external) && !managed {
             "External server: stop it outside SIECode"
@@ -207,7 +207,7 @@ impl Workspace {
         } else {
             "Stop model server"
         };
-        let stoppable = self.server.is_some() && idle;
+        let stoppable = self.server_runs() && idle;
         if icon_button(&mut right, Icon::Stop, theme::BOX, stoppable, hint).clicked() {
             self.stop_server();
         }
@@ -222,7 +222,7 @@ impl Workspace {
         )
         .clicked()
         {
-            self.start_server();
+            self.start_server(ui.ctx());
         }
         right.add_space(theme::GAP);
         let (label, color) = match (connected, managed) {

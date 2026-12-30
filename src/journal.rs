@@ -214,10 +214,6 @@ impl Journal {
         Ok((before, self.count(system, budget)))
     }
 
-    pub fn task(&self) -> &str {
-        &self.task
-    }
-
     pub fn compactions(&self) -> Result<usize, String> {
         self.db
             .query_row(

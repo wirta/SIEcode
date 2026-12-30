@@ -1,11 +1,10 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The right-hand side: pending changes, activity, raw output and the user's terminals.
+//! The right-hand side: pending changes, activity, the model server and the user's terminals.
 use super::theme::{self, Icon, button, pixel};
-use super::{Workspace, chat, terminal_view};
+use super::{Workspace, terminal_view};
 use crate::file_review::{self, Decision};
-use crate::processes::View;
 use crate::terminal::Terminal;
 use egui::{
     self, Rect, Sense, Stroke, Ui, pos2,
@@ -56,7 +55,7 @@ pub struct Activity {
     pub level: Level,
 }
 
-/// One of the project's terminals as the panel shows it.
+/// A terminal as the panel shows it: one of the project's, or the model server's.
 pub struct Pane {
     pub terminal: Terminal,
     pub open: bool,
@@ -78,10 +77,6 @@ pub struct Inspector {
     /// The sections start minimized. Their counters tell when something arrives.
     changes_open: bool,
     activity_open: bool,
-    /// Shown only while there is output: the model server's, a command's or a process's.
-    output_open: bool,
-    /// The process whose output is shown instead of everything.
-    process: Option<u64>,
     /// The file whose difference fills the window.
     review: Option<String>,
     /// The terminal that fills the window, by its name.
@@ -95,36 +90,24 @@ impl Workspace {
             pos2(rect.left() + theme::INSET, rect.top()),
             pos2(rect.right() - theme::SECTION, theme::sections_bottom(rect)),
         );
-        let processes = self.processes.views(&self.chat.session);
-        let outputs = processes.len()
-            + [&self.server_output, self.command_output()]
-                .iter()
-                .filter(|text| !text.is_empty())
-                .count();
         let now = self.now(ui.ctx());
         // The open sections share the height their headings leave. With none open, the
         // terminals sit at the bottom, as ARCHIVE does in the conversation list.
         let view = &self.inspector;
-        let shown_output = outputs > 0;
-        let heads = CHANGES_HEAD
-            + (theme::SECTION_HEAD + 1.0)
-                * (1 + usize::from(shown_output) + self.terminals.len()) as f32;
-        let open = [
-            view.changes_open,
-            view.activity_open,
-            view.output_open && shown_output,
-        ];
-        let opened = open.iter().filter(|open| **open).count()
-            + self.terminals.iter().filter(|pane| pane.open).count();
+        let servers = usize::from(self.server.is_some());
+        let head_of = |sections: usize| (theme::SECTION_HEAD + 1.0) * sections as f32;
+        let heads = CHANGES_HEAD + head_of(1 + servers + self.terminals.len());
+        let open = [view.changes_open, view.activity_open];
+        let panes = self.server.iter().chain(&self.terminals);
+        let opened =
+            open.iter().filter(|open| **open).count() + panes.filter(|pane| pane.open).count();
         let share = (inner.height() - heads) / opened.max(1) as f32;
         let height = |open: bool| if open { share } else { 0.0 };
 
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), CHANGES_HEAD));
         let count = self.changes.len().to_string();
-        // Clicked signs take effect after the panel is drawn as it was laid out.
-        let mut toggled = [false; 3];
-        let mut toggled_terminal = None;
-        toggled[0] = theme::collapsible_heading(ui, head, "CHANGES", &count, open[0]);
+        // A clicked sign takes effect after its section is drawn as the panel was laid out.
+        let changes_toggled = theme::collapsible_heading(ui, head, "CHANGES", &count, open[0]);
         let mut split = head.bottom() + height(open[0]);
         if open[0] {
             let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
@@ -134,29 +117,21 @@ impl Workspace {
         // What is going on: the agent's own work counts, its idle state does not.
         let idle = usize::from(self.chat.work.is_none());
         let count = (now.len() - idle).to_string();
-        toggled[1] = theme::collapsible_heading(ui, head, "ACTIVITY", &count, open[1]);
+        let activity_toggled = theme::collapsible_heading(ui, head, "ACTIVITY", &count, open[1]);
         split = head.bottom() + height(open[1]);
         if open[1] {
             let list = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
             self.activity_list(ui, list, &now);
         }
-        if shown_output {
-            let head = next_head(ui, inner, split);
-            let count = outputs.to_string();
-            toggled[2] =
-                theme::collapsible_heading(ui, head, "OUTPUT", &count, self.inspector.output_open);
-            split = head.bottom() + height(open[2]);
-            if open[2] {
-                let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
-                self.output(ui, rect, &processes);
+        self.inspector.changes_open ^= changes_toggled;
+        self.inspector.activity_open ^= activity_toggled;
+        let terminals = self.terminals.len();
+        let panes = self.server.iter_mut().chain(&mut self.terminals);
+        for (index, pane) in panes.enumerate() {
+            if opened == 0 && index == servers {
+                split = inner.bottom() - head_of(terminals);
             }
-        }
-        if opened == 0 {
-            split = inner.bottom() - (theme::SECTION_HEAD + 1.0) * self.terminals.len() as f32;
-        }
-        for index in 0..self.terminals.len() {
             let head = next_head(ui, inner, split);
-            let pane = &mut self.terminals[index];
             let count = if pane.terminal.command().is_some() {
                 "1"
             } else {
@@ -169,13 +144,9 @@ impl Workspace {
             let clicked = ui.push_id(("terminal", index), |ui| {
                 theme::section_heading(ui, head, &pane.terminal.name, count, &signs)
             });
-            match clicked.inner {
-                Some(0) => toggled_terminal = Some(index),
-                Some(_) => {
-                    pane.view.take_keyboard = true;
-                    self.inspector.large = Some(pane.terminal.name.clone());
-                }
-                None => {}
+            if clicked.inner == Some(1) {
+                pane.view.take_keyboard = true;
+                self.inspector.large = Some(pane.terminal.name.clone());
             }
             split = head.bottom() + height(pane.open);
             let large = self.inspector.large.as_ref() == Some(&pane.terminal.name);
@@ -184,22 +155,10 @@ impl Workspace {
                 let mut ui = theme::area(ui, rect, &pane.terminal.name, theme::column());
                 terminal_section(&mut ui, rect, pane);
             }
-        }
-        let view = &mut self.inspector;
-        for (open, toggled) in [
-            &mut view.changes_open,
-            &mut view.activity_open,
-            &mut view.output_open,
-        ]
-        .into_iter()
-        .zip(toggled)
-        {
-            *open ^= toggled;
-        }
-        if let Some(index) = toggled_terminal {
-            let pane = &mut self.terminals[index];
-            pane.open ^= true;
-            pane.view.take_keyboard = pane.open;
+            if clicked.inner == Some(0) {
+                pane.open ^= true;
+                pane.view.take_keyboard = pane.open && !pane.terminal.only_shows();
+            }
         }
     }
 
@@ -322,28 +281,28 @@ impl Workspace {
         }
     }
 
-    /// A terminal over the whole window. Escape goes to its program, so only the button closes it.
+    /// A terminal over the whole window. Escape goes to its program, so only the button closes it,
+    /// unless the terminal takes no keys.
     pub(super) fn large_terminal(&mut self, ctx: &egui::Context) {
         let Some(name) = &self.inspector.large else {
             return;
         };
-        let pane = self
-            .terminals
-            .iter_mut()
-            .find(|pane| &pane.terminal.name == name);
+        let mut panes = self.server.iter_mut().chain(&mut self.terminals);
+        let pane = panes.find(|pane| &pane.terminal.name == name);
         // It may have been removed, or belong to the project that was open before.
         let Some(Pane { terminal, view, .. }) = pane else {
             self.inspector.large = None;
             return;
         };
         let title = format!("{name}  ·  {}", at_work(terminal));
+        let takes_keys = !terminal.only_shows();
         let mut stop = false;
         let closed = theme::full_view(
             ctx,
             "large-terminal",
             "Back to the panel",
             |ui| {
-                stop = stop_button(ui, theme::BOX);
+                stop = takes_keys && stop_button(ui, theme::BOX);
                 theme::view_title(ui, &title);
             },
             |ui| {
@@ -355,29 +314,10 @@ impl Workspace {
             terminal.stop();
         }
         if closed || stop {
-            view.take_keyboard = true;
+            view.take_keyboard = takes_keys;
         }
         if closed {
             self.inspector.large = None;
-        }
-    }
-
-    /// The command output the OUTPUT section shows: the open conversation's, when the user
-    /// chose to see it there.
-    fn command_output(&self) -> &str {
-        if self.preferences.model.output_panel {
-            &self.chat.output
-        } else {
-            ""
-        }
-    }
-
-    /// The name of the OUTPUT section's view of everything but one process.
-    fn all_output(&self) -> &'static str {
-        if self.preferences.model.output_panel {
-            "Model server and commands"
-        } else {
-            "Model server"
         }
     }
 
@@ -425,96 +365,6 @@ impl Workspace {
             },
         );
     }
-
-    /// The output section's body: which process to show, then its output.
-    fn output(&mut self, ui: &mut Ui, rect: Rect, processes: &[View]) {
-        let mut body = rect;
-        let mut shown = None;
-        if !processes.is_empty() {
-            let row = Rect::from_min_size(body.min, vec2(body.width(), 30.0));
-            body.min.y = row.bottom() + 7.0;
-            shown = self.process_row(ui, row, processes);
-            if processes.iter().any(|process| process.running) {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(500));
-            }
-        }
-        let mut ui = theme::area(ui, body, "output", theme::column());
-        theme::stick_to_end(&mut ui, "output", |ui| {
-            let color = theme::colors().detail;
-            if let Some(process) = shown {
-                chat::output(ui, process.output.trim_end(), color);
-                return;
-            }
-            for text in [self.server_output.as_str(), self.command_output()] {
-                if !text.is_empty() {
-                    chat::output(ui, text.trim_end(), color);
-                }
-            }
-        });
-    }
-}
-
-impl Workspace {
-    /// Choose whose output is shown, and stop a running process.
-    fn process_row<'a>(
-        &mut self,
-        ui: &mut Ui,
-        rect: Rect,
-        processes: &'a [View],
-    ) -> Option<&'a View> {
-        let mut row = theme::area(ui, rect, "process", theme::row_right());
-        row.spacing_mut().item_spacing.x = 8.0;
-        let chosen = self.inspector.process;
-        let shown = processes.iter().find(|process| Some(process.id) == chosen);
-        let running = shown.is_some_and(|process| process.running);
-        if button("Stop")
-            .size(16.0)
-            .height(28.0)
-            .enabled(running)
-            .clicked(&mut row)
-            && let Some(process) = shown
-        {
-            let _ = self.processes.stop(&self.chat.session, process.id);
-        }
-        let size = vec2(row.available_width(), 28.0);
-        let (select, response, color) = theme::framed(
-            &mut row,
-            size,
-            true,
-            theme::colors().accent,
-            "Process output",
-        );
-        let all = self.all_output();
-        let label = shown.map_or(all, |process| &process.label);
-        let galley = theme::single_line(row.painter(), label, 16.0, color, select.width() - 34.0);
-        let top = select.center().y - galley.size().y / 2.0;
-        row.painter()
-            .galley(pos2(select.left() + 8.0, top), galley, color);
-        theme::chevron(&row, select, color);
-        let popup = row.make_persistent_id("process-popup");
-        if response.clicked() {
-            row.memory_mut(|memory| memory.toggle_popup(popup));
-        }
-        egui::popup_below_widget(
-            &row,
-            popup,
-            &response,
-            egui::PopupCloseBehavior::CloseOnClick,
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                if theme::option(ui, all, shown.is_none()) {
-                    self.inspector.process = None;
-                }
-                for process in processes {
-                    if theme::option(ui, &process.label, Some(process.id) == chosen) {
-                        self.inspector.process = Some(process.id);
-                    }
-                }
-            },
-        );
-        shown
-    }
 }
 
 /// The rule below a section and the heading of the next one.
@@ -527,9 +377,14 @@ fn next_head(ui: &Ui, inner: Rect, split: f32) -> Rect {
 }
 
 /// A terminal in its section, and below it the field for the next command. While one runs, the
-/// field names it. The button beside it stops what runs.
+/// field names it. The button beside it stops what runs. One that takes no keys has neither.
 fn terminal_section(ui: &mut Ui, rect: Rect, pane: &mut Pane) {
     const ROW: f32 = theme::BUTTON_HEIGHT;
+    if pane.terminal.only_shows() {
+        let body = rect.with_max_y(rect.bottom() - theme::GAP);
+        terminal_view::show(ui, body, None, &mut pane.terminal, &mut pane.view);
+        return;
+    }
     let row = Rect::from_min_max(
         pos2(rect.left(), rect.bottom() - ROW - theme::GAP),
         pos2(rect.right(), rect.bottom() - theme::GAP),
@@ -554,8 +409,11 @@ fn stop_button(ui: &mut Ui, size: f32) -> bool {
 
 /// What a terminal does: the command that runs, or the folder its shell waits in.
 fn at_work(terminal: &Terminal) -> String {
-    let folder = || terminal.folder().to_string_lossy().replace('\\', "/");
-    terminal.command().unwrap_or_else(folder)
+    let waits = || match terminal.only_shows() {
+        true => "ended".into(),
+        false => terminal.folder().to_string_lossy().replace('\\', "/"),
+    };
+    terminal.command().unwrap_or_else(waits)
 }
 
 /// The height of the CHANGES heading, which stands below the panel's top.

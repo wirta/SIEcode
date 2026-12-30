@@ -29,8 +29,6 @@ mod mcp;
 mod memory;
 mod model_settings;
 mod permissions;
-#[cfg(windows)]
-mod processes;
 mod project_search;
 #[cfg(windows)]
 mod pty;

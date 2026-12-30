@@ -68,6 +68,8 @@ impl Workspace {
     }
 
     fn info(&self) -> String {
+        let server = self.server.as_ref();
+        let server = server.map(|pane| pane.terminal.state().screen.output());
         let info = serde_json::json!({
             "siecode": env!("CARGO_PKG_VERSION"),
             "provider": self.chat.provider.key(),
@@ -82,7 +84,7 @@ impl Workspace {
                 "compactions": context.compactions,
             })),
             "settings": self.preferences.model,
-            "server_output_tail": tail(&self.server_output, 20_000),
+            "server_output_tail": tail(&server.unwrap_or_default(), 20_000),
             "command_output_tail": tail(&self.chat.output, 20_000),
         });
         serde_json::to_string_pretty(&info).unwrap_or_default()

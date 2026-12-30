@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, INFINITE, InitializeProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
@@ -61,13 +61,14 @@ impl Drop for Console {
 
 impl Pty {
     /// Start the program that a command line names. `hear` gets its output, and returns what to
-    /// answer; `ended` is called when the program ends. Both are called on threads of their own.
+    /// answer; `ended` is told the exit code when the program ends. Both are called on threads of
+    /// their own.
     pub fn start(
         command: &OsStr,
         folder: &Path,
         size: Size,
         hear: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
-        ended: impl FnOnce() + Send + 'static,
+        ended: impl FnOnce(i32) + Send + 'static,
     ) -> Result<Self> {
         let (console_input, mut input) = std::io::pipe()?;
         let (mut output, console_output) = std::io::pipe()?;
@@ -105,10 +106,14 @@ impl Pty {
             }
         });
         std::thread::spawn(move || {
-            unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) };
+            let mut code = 0;
+            unsafe {
+                WaitForSingleObject(process.as_raw_handle(), INFINITE);
+                GetExitCodeProcess(process.as_raw_handle(), &mut code);
+            }
             // The last output may still be on its way.
             std::thread::sleep(LAST_OUTPUT);
-            ended();
+            ended(code as i32);
         });
         Ok(Self {
             _job: job,

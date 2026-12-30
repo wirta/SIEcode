@@ -28,7 +28,7 @@ without a new library.
   the whole window.
 - The owners are `pty`, `terminal` with its parser, screen, lines and log, and
   `desktop::terminal_view` (see the [architecture](../architecture.md#terminals)).
-  The old terminal behind pipes and `processes::Session` are gone.
+  The old terminal behind pipes is gone.
 - Characters that the window's font lacks now come from the fonts of Windows, in
   the whole window.
 - **Agents work in the terminals**, with the user's permission: they run commands, answer
@@ -42,6 +42,11 @@ without a new library.
   and earlier commands work in it (see the
   [architecture](../architecture.md#the-field-in-the-panel)). Over the whole window the
   terminal is like any other.
+
+- **Programs that keep running are seen in terminals only.** The section OUTPUT, its setting and
+  the local agent's hidden processes (`processes`, the tool `process`) are gone. The local agent
+  starts servers in the terminals. SIECode's own model server has the section MODEL SERVER, a
+  terminal that takes no keys (see the [architecture](../architecture.md#the-model-servers-terminal)).
 
 And also not released yet: **the window draws itself**, which ends the memory leak.
 
@@ -178,6 +183,14 @@ server, without a word about terminals. Both opened a new terminal for it by the
 checked it with a command of their own. Renaming, moving, adding and removing terminals and a new
 width of the panel were checked in the window too.
 
+The model server's terminal and the local agent's use of the terminals were checked in the running
+window with llama.cpp b13815 for the processor and Qwen3 1.7B: starting, stopping and starting
+again, the whole window, Escape, a server that fails, and a web server that the agent started.
+The small model first chose `run` for the web server. With the prompt as it is now it chose the
+terminal five times of five, against three times of eight with two earlier wordings. With the
+server idle the window takes 0.5% of a core instead of 0.8%, as it no longer redraws four times a
+second, and each request to the model is 245 tokens shorter.
+
 The new drawing was compared with the old in the running window: no colour differs
 by more than one step of 255. Two tests read back what the card drew, one of them
 after the card was lost. Checked in the running window: full screen, maximizing, several sizes,
@@ -191,8 +204,7 @@ release. No library was added or changed version.
 
 Not verified:
 
-- Answering a program and stopping one by the real Claude Code and Codex, and the local agent's
-  use of the terminals with a real model.
+- Answering a program and stopping one by the real Claude Code and Codex.
 - The new drawing on graphics cards other than Intel UHD 620, on Windows 10, and
   through a real update of the graphics driver.
 - Pasting text into the terminal with the right mouse button, since the window
@@ -222,9 +234,10 @@ Not verified:
 - The edit check still gives some false names, mostly for a function whose
   common name another language passes to something like `call`.
 - A command that runs in the background is not checked.
-- The local agent has two ways to keep a program running: the tool `terminal`, and the older
-  `process`, which runs it unseen and shows its output in OUTPUT (`processes`). Whether
-  `process` goes is the user's decision.
+- Windows starts programs from the Microsoft Store, such as its Python, outside the job object
+  that ends an agent's programs. The local agent's `run` and the terminals end them anyway. One
+  that Claude Code or Codex started by itself in the background may go on after SIECode closes.
+  This has not been tried.
 - What a program adds to the end of PowerShell's prompt can stand in the terminal's field
   until the next command (see the [architecture](../architecture.md#the-field-in-the-panel)).
 - In the terminal, accents written apart from their letter are left out, emoji have

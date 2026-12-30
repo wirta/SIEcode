@@ -1085,7 +1085,7 @@ pub fn rule(ui: &Ui, rect: Rect, top: f32, color: Color32) {
     ui.painter().rect_filled(line, 0.0, color);
 }
 
-/// The height of a side panel section's heading below the first: ACTIVITY, OUTPUT, ARCHIVE.
+/// The height of a side panel section's heading below the first, and of ARCHIVE's.
 pub const SECTION_HEAD: f32 = 59.0;
 
 /// The height of the row of buttons below the message field.
@@ -1169,7 +1169,7 @@ pub fn option(ui: &mut Ui, text: &str, active: bool) -> bool {
 }
 
 /// The mark of a control that opens a list.
-pub fn chevron(ui: &Ui, rect: Rect, color: Color32) {
+fn chevron(ui: &Ui, rect: Rect, color: Color32) {
     chevron_at(ui, rect.right() - 18.0, rect.center().y, color);
 }
 

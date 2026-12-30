@@ -5,7 +5,7 @@
 use super::mascot::{self, Busy};
 use super::theme::{self, format, pixel};
 use egui::{
-    self, Color32, RichText, Sense, Stroke, Ui,
+    self, Color32, Sense, Stroke, Ui,
     text::{LayoutJob, TextFormat},
     vec2,
 };
@@ -946,16 +946,6 @@ fn highlight(code: &str) -> LayoutJob {
     }
     job.append(&code[last..], 0.0, style(theme::colors().text));
     job
-}
-
-/// Plain command or server output.
-pub fn output(ui: &mut Ui, text: &str, color: Color32) {
-    ui.add(
-        egui::Label::new(RichText::new(text).font(theme::font(16.0)).color(color))
-            .selectable(true)
-            .sense(theme::drag_select(ui))
-            .wrap(),
-    );
 }
 
 #[cfg(test)]

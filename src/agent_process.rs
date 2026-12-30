@@ -203,6 +203,12 @@ pub fn run_command(
         } else {
             continue;
         };
+        // The job misses programs from the Microsoft Store, such as its Python, which Windows
+        // starts outside of it. They are found as long as the shell that started them is there.
+        #[cfg(windows)]
+        let _ = hidden(&mut Command::new("taskkill"))
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .output();
         let _ = child.kill();
         break (
             child.wait().map_err(|error| error.to_string())?,

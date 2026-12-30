@@ -158,7 +158,9 @@ pub fn show(
         }
     }
     if response.has_focus() {
-        ui.memory_mut(|memory| memory.set_focus_lock_filter(id, EVERY_KEY));
+        if !terminal.only_shows() {
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(id, EVERY_KEY));
+        }
         let key = |key, held| keys::key(key, held, &modes, in_program);
         keyboard(ui, terminal, view, &modes, key, &mut typed);
     }
@@ -215,7 +217,9 @@ pub fn show(
         };
         told.extend(wheel_keys(wheel, pointed, &modes));
         brush.lines(ui, origin, screen, &rows, view);
-        let (line, column) = screen.cursor().filter(|_| at_prompt.is_none())?;
+        // The cursor tells where typed text goes, so it is left out where none does.
+        let elsewhere = at_prompt.is_some() || terminal.only_shows();
+        let (line, column) = screen.cursor().filter(|_| !elsewhere)?;
         let (row, across) = rows.place(line, column);
         let at = origin + vec2(across as f32, row as f32) * brush.cell;
         let under = screen.line(line).0.get(column).copied();
@@ -260,7 +264,7 @@ fn text_response(ui: &Ui, rect: Rect, id: egui::Id) -> Response {
 }
 
 /// Take the keys and the text typed while the terminal has the keyboard, so nothing else in the
-/// window acts on them.
+/// window acts on them. One that only shows its program takes just the copying.
 fn keyboard(
     ui: &Ui,
     terminal: &Terminal,
@@ -272,15 +276,15 @@ fn keyboard(
     let (events, held) = ui.input_mut(|input| {
         let mut taken = Vec::new();
         input.events.retain(|event| {
-            let ours = matches!(
-                event,
+            let ours = match event {
+                Event::Copy => true,
                 Event::Text(_)
-                    | Event::Key { .. }
-                    | Event::Copy
-                    | Event::Cut
-                    | Event::Paste(_)
-                    | Event::Ime(_)
-            );
+                | Event::Key { .. }
+                | Event::Cut
+                | Event::Paste(_)
+                | Event::Ime(_) => !terminal.only_shows(),
+                _ => false,
+            };
             if ours {
                 taken.push(event.clone());
             }
@@ -336,7 +340,7 @@ fn copy_or_paste(ui: &Ui, terminal: &Terminal, view: &mut View) {
     if let Some(text) = selected(terminal, view) {
         ui.ctx().copy_text(text);
         view.selection = None;
-    } else {
+    } else if !terminal.only_shows() {
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
     }

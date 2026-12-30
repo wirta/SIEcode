@@ -23,6 +23,7 @@ use crate::local_model::{Model, Problem, Progress};
 use crate::model_settings::Endpoint;
 use crate::permissions::{self, Permission, Request};
 use crate::terminal::agents::{self, Access, Found};
+use crate::terminal::{self, Terminal};
 use crate::{
     Agent, Session, agent_bridge, file_review, local_agent, local_model, memory, project_directory,
 };
@@ -284,7 +285,7 @@ struct Conversation {
     agent: Arc<Mutex<Option<agent_bridge::Running>>>,
     /// What the agent is doing now and what the conversation has done.
     overview: overview::Overview,
-    /// The output of the commands its agent ran, newest last, for the OUTPUT section.
+    /// The output of the commands its agent ran, newest last, for ACTIVITY and the debug export.
     output: String,
 }
 
@@ -379,10 +380,12 @@ struct Workspace {
     memory_map: Option<memory_map::MemoryMap>,
     preferences: settings::Settings,
     probe: Arc<Probe>,
-    server: Option<local_model::Server>,
-    starting: Option<mpsc::Receiver<Result<local_model::Server, String>>>,
-    server_output: String,
-    processes: Arc<crate::processes::Processes>,
+    /// The model server that SIECode started last, in the terminal that shows it. One that
+    /// failed stays, as it tells why.
+    server: Option<inspector::Pane>,
+    starting: Option<mpsc::Receiver<Result<Terminal, String>>>,
+    /// The section of the model server that was stopped was open, and so is the next one's.
+    server_open: bool,
     approval_height: f32,
     /// The logo as an image, at the size it was last drawn.
     logo: Option<egui::TextureHandle>,
@@ -557,11 +560,11 @@ impl Workspace {
             self.requested_scale = None;
         }
         self.poll(ctx);
-        self.poll_server(ctx);
+        self.poll_server();
         self.poll_models();
         self.watch_agent(ctx);
         // The terminals that this frame draws are watched again.
-        for pane in &self.terminals {
+        for pane in self.server.iter().chain(&self.terminals) {
             pane.terminal.watch(false);
         }
         let screen = ctx.screen_rect();
@@ -659,24 +662,36 @@ impl Workspace {
         self.probe.connected()
     }
 
+    fn server_runs(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|pane| pane.terminal.alive())
+    }
+
+    /// Whether SIECode's own server runs or is about to.
+    fn manages_server(&self) -> bool {
+        self.starting.is_some() || self.server_runs()
+    }
+
     /// Whether SIECode may start its own server: the settings use one and nothing answers.
     fn startable(&self) -> bool {
         !self.preferences.model.external
-            && self.server.is_none()
-            && self.starting.is_none()
+            && !self.manages_server()
             && !self.connected()
             && self.probe.problem().is_none()
     }
 
-    fn start_server(&mut self) {
-        if self.server.is_some() || self.starting.is_some() {
+    fn start_server(&mut self, ctx: &egui::Context) {
+        if self.manages_server() {
             return;
         }
         let (sender, receiver) = mpsc::channel();
         let settings = self.preferences.model.clone();
+        let wake = waker(ctx);
         // Checking the executable for TurboQuant support can take seconds.
         std::thread::spawn(move || {
-            let _ = sender.send(local_model::start_server(&settings));
+            let _ = sender.send(local_model::start_server(&settings, wake.clone()));
+            wake();
         });
         self.starting = Some(receiver);
         self.log("Starting llama-server");
@@ -805,13 +820,18 @@ impl Workspace {
         }
     }
 
-    fn poll_server(&mut self, ctx: &egui::Context) {
+    fn poll_server(&mut self) {
         self.probe.watch(self.preferences.model.endpoint());
         if let Some(starting) = &self.starting {
             match starting.try_recv() {
-                Ok(Ok(server)) => {
-                    self.server = Some(server);
+                Ok(Ok(terminal)) => {
                     self.starting = None;
+                    let mut pane = inspector::Pane::new(terminal);
+                    pane.open = self
+                        .server
+                        .take()
+                        .map_or(self.server_open, |last| last.open);
+                    self.server = Some(pane);
                 }
                 Ok(Err(error)) => {
                     self.starting = None;
@@ -820,22 +840,13 @@ impl Workspace {
                 Err(mpsc::TryRecvError::Disconnected) => self.starting = None,
                 Err(mpsc::TryRecvError::Empty) => {}
             }
-            ctx.request_repaint_after(Duration::from_millis(250));
         }
-        let Some(server) = self.server.as_mut() else {
-            return;
-        };
-        self.server_output = server.output();
-        match server.status() {
-            Ok(None) => ctx.request_repaint_after(Duration::from_millis(250)),
-            Ok(Some(status)) => {
-                self.server = None;
-                self.server_lost(format!("llama-server exited ({status})"));
-            }
-            Err(error) => {
-                self.server = None;
-                self.server_lost(error.to_string());
-            }
+        let ended = self
+            .server
+            .as_mut()
+            .and_then(|pane| pane.terminal.take_end());
+        if let Some(code) = ended {
+            self.server_lost(format!("llama-server ended with exit code {code}"));
         }
     }
 
@@ -849,13 +860,9 @@ impl Workspace {
     }
 
     fn stop_server(&mut self) {
-        if let Some(mut server) = self.server.take() {
-            if let Err(error) = server.stop() {
-                self.fail(error.to_string());
-            }
-            // A server stopped on purpose has nothing more to say; the output of one that
-            // failed stays, as it tells why.
-            self.server_output.clear();
+        // It ends with its terminal. Stopped on purpose, it has nothing more to say.
+        if let Some(pane) = self.server.take_if(|pane| pane.terminal.alive()) {
+            self.server_open = pane.open;
             self.log("Model server stopped");
         }
     }
@@ -954,7 +961,7 @@ impl Workspace {
         let title = window_title(Some(&project));
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         // The terminals belong to the project: the previous one's end with their commands.
-        self.terminals = crate::terminal::names(&project)
+        self.terminals = terminal::names(&project)
             .iter()
             .map(|name| new_pane(ctx, &project, name))
             .collect();
@@ -1127,12 +1134,11 @@ impl Workspace {
         }
         let model = self.preferences.model.clone();
         if model.auto_start && self.startable() && model.can_start() {
-            self.start_server();
+            self.start_server(ctx);
         }
-        let starting = !model.external && (self.server.is_some() || self.starting.is_some());
+        let starting = !model.external && self.manages_server();
         let session = self.chat.session.clone();
         let everything = Arc::clone(&self.chat.everything);
-        let processes = Arc::clone(&self.processes);
         self.start(ctx, "Context ready", true, move |project, control, emit| {
             let client = control.client.as_ref().expect("local task client");
             local_agent::run(
@@ -1146,7 +1152,6 @@ impl Workspace {
                     settings: &model,
                     starting,
                     steering: &control.steering,
-                    processes: &processes,
                     report: &|progress| report(project, emit, progress),
                     approval: &|request| ask(project, &everything, control, emit, &request),
                     terminals: Some(&Terminals(emit)),
@@ -1155,7 +1160,7 @@ impl Workspace {
             .map(Output::Answer)
         });
         self.mark_turn();
-        self.chat.doing = if starting {
+        self.chat.doing = if starting && !self.connected() {
             "Waiting for the local model to start"
         } else {
             "Reading the context"
@@ -1907,10 +1912,6 @@ impl Workspace {
                 jobs.push(format!("{}: {command}", pane.terminal.name));
             }
         }
-        let processes = self.processes.running();
-        if processes > 0 {
-            jobs.push(format!("{processes} program(s) an agent started"));
-        }
         if self.starting.is_some() {
             jobs.push("The local model server, still starting".into());
         }
@@ -1949,7 +1950,7 @@ impl Workspace {
             project: self.project.is_some(),
             terminals: self.terminal_names(),
             start: idle && self.startable(),
-            stop: idle && self.server.is_some(),
+            stop: idle && self.server_runs(),
         };
         let open = &mut self.settings_open;
         let action = self.preferences.draw(ctx, open, left, &available);
@@ -1981,7 +1982,7 @@ impl Workspace {
                 Err(error) => self.fail(error),
             },
             Some(Action::Browse(file)) => self.browse_model_file(file),
-            Some(Action::Start) => self.start_server(),
+            Some(Action::Start) => self.start_server(ctx),
             Some(Action::Stop) => self.stop_server(),
             Some(Action::CheckSetup) => {
                 let found = Arc::clone(&self.preferences.setup);
@@ -2007,7 +2008,7 @@ impl Workspace {
             }
             Some(Action::ExportDebug) => self.export_debug(ctx),
             Some(Action::AddTerminal) => {
-                let name = crate::terminal::next_name(&self.terminal_names());
+                let name = terminal::next_name(&self.terminal_names());
                 self.add_terminal(ctx, name);
             }
             Some(Action::RemoveTerminal(name)) => {
@@ -2156,7 +2157,7 @@ impl Workspace {
         let place = names.iter().position(|name| name == old);
         let place = place.ok_or("The terminal is gone.")?;
         names.remove(place);
-        let name = crate::terminal::checked_name(new, &names)?;
+        let name = terminal::checked_name(new, &names)?;
         self.terminals[place].terminal.rename(&name)?;
         self.save_terminals();
         Ok(())
@@ -2189,7 +2190,7 @@ impl Workspace {
     /// Keep the terminals' names and their order.
     fn save_terminals(&mut self) {
         if let Some(project) = &self.project
-            && let Err(error) = crate::terminal::save_names(project, &self.terminal_names())
+            && let Err(error) = terminal::save_names(project, &self.terminal_names())
         {
             self.fail(error);
         }
@@ -2245,9 +2246,13 @@ impl Workspace {
 
 /// A terminal of the project, whose shell starts when its section is opened.
 fn new_pane(ctx: &egui::Context, project: &Path, name: &str) -> inspector::Pane {
+    inspector::Pane::new(Terminal::new(project, name, waker(ctx)))
+}
+
+/// Has the window draw what another thread has got.
+fn waker(ctx: &egui::Context) -> impl Fn() + Clone + Send + Sync + 'static {
     let ctx = ctx.clone();
-    let wake = move || ctx.request_repaint();
-    inspector::Pane::new(crate::terminal::Terminal::new(project, name, wake))
+    move || ctx.request_repaint()
 }
 
 impl Drop for Workspace {
@@ -2256,8 +2261,6 @@ impl Drop for Workspace {
         for chat in &self.parked {
             chat.stop();
         }
-        self.stop_server();
-        self.processes.stop_all();
     }
 }
 

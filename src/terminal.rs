@@ -6,6 +6,7 @@
 //! The shell's prompt tells SIECode, unseen, where each command starts and ends, its exit code
 //! and the folder. What a terminal shows is also kept as text in the project (`log`), so
 //! agents can read it. With the user's permission they also work in a terminal (`agents`).
+//! SIECode's own model server runs in a terminal too, which only shows it.
 pub mod agents;
 mod line;
 pub mod link;
@@ -38,14 +39,19 @@ const READ: usize = 12_000;
 const FOLDER: &str = ".siecode/terminals";
 /// The terminal every project has.
 pub const FIRST: &str = "TERMINAL";
+/// The one that shows the model server. It belongs to the window, not to a project.
+pub const SERVER: &str = "MODEL SERVER";
 
 pub struct Terminal {
     pub name: String,
     project: PathBuf,
+    /// The one program that the terminal shows, in place of a shell. It takes no keys, and the
+    /// agents do not get to read it.
+    program: Option<OsString>,
     /// The console the shell runs in. The shell starts when the terminal is first shown.
     pty: Option<Pty>,
     shared: Arc<Shared>,
-    /// Wakes the thread that saves the log.
+    /// Wakes the thread that saves the log. None while there is nothing to save.
     changed: Option<SyncSender<()>>,
     /// The width changed since the last key, so the shell has its prompt in the wrong place.
     moved: bool,
@@ -84,6 +90,7 @@ impl Terminal {
         Self {
             name: name.to_owned(),
             project: PathBuf::from(plain_path(project)),
+            program: None,
             pty: None,
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
@@ -102,6 +109,33 @@ impl Terminal {
             changed: None,
             moved: false,
         }
+    }
+
+    /// A terminal that shows one program, which starts at once from its command line.
+    pub fn of_program(
+        name: &str,
+        command: OsString,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        let mut terminal = Self::new(&std::env::current_dir()?, name, wake);
+        terminal.program = Some(command);
+        terminal.run()?;
+        Ok(terminal)
+    }
+
+    /// Whether the terminal only shows its program, which takes no keys.
+    pub fn only_shows(&self) -> bool {
+        self.program.is_some()
+    }
+
+    /// Whether its shell or program runs.
+    pub fn alive(&self) -> bool {
+        self.state().alive
+    }
+
+    /// The exit code of the program that has ended. It is told once.
+    pub fn take_end(&mut self) -> Option<i32> {
+        self.state().screen.code.take()
     }
 
     /// What the terminal shows. Its shell's output waits while this is held.
@@ -140,10 +174,15 @@ impl Terminal {
             state.size = size;
             state.screen.resize(size);
         }
+        let (new, alive) = (state.start == 0, state.alive);
         drop(state);
-        if self.changed.is_none() {
+        if new {
             self.start();
-        } else if changed && let Some(pty) = &self.pty {
+        } else if changed
+            && alive
+            // Without its program Windows' console would draw over what SIECode told of the end.
+            && let Some(pty) = &self.pty
+        {
             let _ = pty.resize(size);
         }
     }
@@ -151,6 +190,9 @@ impl Terminal {
     /// Give the program what the user typed, as a terminal sends it. After the shell has ended,
     /// Enter starts it again.
     pub fn send(&mut self, typed: &[u8]) {
+        if self.only_shows() {
+            return;
+        }
         let state = self.shared.state();
         let (alive, at_prompt) = (state.alive, state.screen.command.is_none());
         drop(state);
@@ -236,17 +278,30 @@ impl Terminal {
     }
 
     fn start(&mut self) {
+        if let Err(error) = self.run() {
+            self.state().over(&format!(
+                "The shell did not start: {error}. Press Enter to try again."
+            ));
+        }
+    }
+
+    /// Start the shell or the program.
+    fn run(&mut self) -> std::io::Result<()> {
         self.end();
         let folder = Some(self.folder()).filter(|folder| folder.is_dir());
         let folder = folder.unwrap_or_else(|| self.project.clone());
         let mut state = self.shared.state();
         state.screen.restart();
+        state.screen.command = self
+            .program
+            .as_ref()
+            .map(|line| line.to_string_lossy().into());
         state.alive = true;
         let (start, size) = (state.start, state.size);
         drop(state);
         self.moved = false;
 
-        let changed = self.changed.get_or_insert_with(|| {
+        if self.changed.is_none() && self.program.is_none() {
             let (changed, changes) = mpsc::sync_channel(1);
             let shared = Arc::clone(&self.shared);
             std::thread::spawn(move || {
@@ -255,10 +310,15 @@ impl Terminal {
                     shared.save();
                 }
             });
-            changed
-        });
+            self.changed = Some(changed);
+        }
+        let save = {
+            let changed = self.changed.clone();
+            // A full channel means that the change is going to be saved anyway.
+            move || changed.iter().for_each(|changed| _ = changed.try_send(()))
+        };
         let hear = {
-            let (shared, changed) = (Arc::clone(&self.shared), changed.clone());
+            let (shared, save) = (Arc::clone(&self.shared), save.clone());
             move |output: &[u8]| {
                 let mut state = shared.state();
                 if state.start != start {
@@ -271,8 +331,7 @@ impl Terminal {
                 let told = screen.command.is_some() != before;
                 state.heard = Instant::now();
                 drop(state);
-                // A full channel means that the change is going to be saved anyway.
-                let _ = changed.try_send(());
+                save();
                 if told || shared.watched.load(Ordering::Relaxed) {
                     (shared.wake)();
                 }
@@ -280,23 +339,26 @@ impl Terminal {
             }
         };
         let ended = {
-            let (shared, changed) = (Arc::clone(&self.shared), changed.clone());
-            move || {
+            let (shared, is_shell) = (Arc::clone(&self.shared), self.program.is_none());
+            move |code| {
                 let mut state = shared.state();
-                if state.start == start {
-                    state.over("The shell ended. Press Enter to start it again.");
-                    drop(state);
-                    let _ = changed.try_send(());
-                    (shared.wake)();
+                if state.start != start {
+                    return;
                 }
+                if is_shell {
+                    state.over("The shell ended. Press Enter to start it again.");
+                } else {
+                    state.over(&format!("Ended with exit code {code}."));
+                    state.screen.code = Some(code);
+                }
+                drop(state);
+                save();
+                (shared.wake)();
             }
         };
-        match Pty::start(&shell(), &folder, size, hear, ended) {
-            Ok(pty) => self.pty = Some(pty),
-            Err(error) => self.state().over(&format!(
-                "The shell did not start: {error}. Press Enter to try again."
-            )),
-        }
+        let command = self.program.clone().unwrap_or_else(shell);
+        self.pty = Some(Pty::start(&command, &folder, size, hear, ended)?);
+        Ok(())
     }
 }
 
@@ -371,10 +433,13 @@ pub fn names(project: &Path) -> Vec<String> {
 fn place(names: &[String], name: &str) -> Option<usize> {
     match name.trim() {
         "" => (!names.is_empty()).then_some(0),
-        name => names
-            .iter()
-            .position(|known| file_name(known) == file_name(name)),
+        name => names.iter().position(|known| alike(known, name)),
     }
+}
+
+/// Whether two names mean the same terminal and log.
+fn alike(one: &str, other: &str) -> bool {
+    file_name(one) == file_name(other)
 }
 
 /// The name for a terminal beside the others as it is kept, in the capitals of the panel's other
@@ -391,8 +456,9 @@ pub fn checked_name(name: &str, others: &[String]) -> Result<String, String> {
             "A terminal's name has at most {LONGEST} characters."
         ));
     }
-    match place(others, &name) {
-        Some(other) => Err(format!("The name is too much like {}.", others[other])),
+    let own = [SERVER.to_owned()];
+    match others.iter().chain(&own).find(|other| alike(other, &name)) {
+        Some(other) => Err(format!("The name is too much like {other}.")),
         None => Ok(name),
     }
 }
@@ -721,6 +787,39 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_can_show_one_program_that_takes_no_keys() {
+        let told = Arc::new(AtomicBool::new(false));
+        let wake = {
+            let told = Arc::clone(&told);
+            move || told.store(true, Ordering::Relaxed)
+        };
+        let line = "cmd.exe /c \"echo one& ping -n 3 127.0.0.1 >nul& echo two& exit 3\"";
+        let mut terminal = Terminal::of_program(SERVER, line.into(), wake).unwrap();
+        assert!(terminal.only_shows() && terminal.alive());
+        assert_eq!(terminal.command().as_deref(), Some(line));
+        until(&terminal, |text| text.contains("one"));
+        assert_eq!(terminal.take_end(), None);
+        terminal.show(SIZE);
+        terminal.send(b"typed\x03");
+        until(&terminal, |text| text.contains("Ended"));
+        assert!(!terminal.alive() && told.load(Ordering::Relaxed));
+        assert_eq!(terminal.command(), None);
+        // Enter would start a shell again, and Windows' console would draw over the last line.
+        terminal.send(b"\r");
+        terminal.show(Size { rows: 20, ..SIZE });
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!terminal.alive());
+        let output = terminal.state().screen.output();
+        assert_eq!(output, "one\ntwo\nEnded with exit code 3.\n");
+        assert_eq!((terminal.take_end(), terminal.take_end()), (Some(3), None));
+        // It is not one of the project's, which are kept for the agents.
+        let project = std::env::current_dir().unwrap();
+        drop(terminal);
+        assert!(!log_file(&project, SERVER).exists());
+        assert!(Terminal::of_program(SERVER, "no-such-program.exe".into(), || {}).is_err());
+    }
+
+    #[test]
     fn terminals_are_named_and_kept_per_project() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(names(root.path()), [FIRST]);
@@ -740,7 +839,7 @@ mod tests {
         assert_eq!(place(&kept, "other"), None);
         // An agent has to be able to tell them apart.
         assert_eq!(checked_name("  my  api ", &kept).unwrap(), "MY API");
-        for name in ["", " - ", "web_server", &"x".repeat(25)] {
+        for name in ["", " - ", "web_server", "Model-server", &"x".repeat(25)] {
             assert!(checked_name(name, &kept).is_err(), "{name}");
         }
     }

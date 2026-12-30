@@ -420,12 +420,11 @@ that have not returned with what the agent said they are for and their latest ou
 commands in the background), what
 **this conversation** has done (context in use, turns, calls, file reads, map questions against
 the agent's own searches, and the latest result of each test command). Errors, retries and
-refused edits are told in the conversation as one-line notes. **OUTPUT** below appears while the
-model server or a background process has output; stopping the model server clears its part. A
-command's output goes into its step in the conversation, live while it runs for Codex and the local
-agent. **SETTINGS > CODEX > Show command output in the OUTPUT section** shows the open
-conversation's command output there too. **TERMINAL** at the bottom of the right panel is a real
-terminal with PowerShell in the project folder, so programs that use colours, single keys or the
+refused edits are told in the conversation as one-line notes. A command's output goes into its step
+in the conversation, live while it runs for Codex and the local agent. **MODEL SERVER** below
+appears when SIECode starts the model server, and shows what the server writes. If the server ends
+by itself, its section stays so that you can see why. **TERMINAL** at the bottom of the right panel
+is a real terminal with PowerShell in the project folder, so programs that use colours, single keys or the
 whole screen work in it, Claude Code and Codex among them. Type a quick command in the field below
 it: Tab completes, and the arrow keys bring back earlier commands. While a program runs, what you
 type goes to it. Click elsewhere to leave the terminal. Drag to select, then Ctrl+C or a right click

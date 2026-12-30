@@ -19,6 +19,25 @@ pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
 }
 
+/// A word of a command line, written so that the program reads it back as it is.
+pub fn quoted(word: &str) -> String {
+    if !word.is_empty() && !word.contains([' ', '\t', '"']) {
+        return word.to_owned();
+    }
+    let mut text = String::from('"');
+    // Backslashes count as such, except before a quotation mark, where each needs another.
+    let mut before = 0;
+    for character in word.chars() {
+        match character {
+            '\\' => before += 1,
+            '"' => text.push_str(&"\\".repeat(std::mem::take(&mut before) + 1)),
+            _ => before = 0,
+        }
+        text.push(character);
+    }
+    text + &"\\".repeat(before) + "\""
+}
+
 /// A path without the mark of Windows' long form, which people do not write and PowerShell does
 /// not always take.
 pub fn plain_path(path: &Path) -> String {
@@ -105,4 +124,38 @@ pub struct Base {
     pub query: unsafe extern "system" fn(This, *const GUID, *mut This) -> HRESULT,
     skipped: usize,
     release: unsafe extern "system" fn(This) -> u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+
+    #[test]
+    fn a_quoted_word_is_read_back_as_it_was() {
+        let words = [
+            "plain",
+            "",
+            "two words",
+            r"C:\A folder\",
+            r"C:\folder\",
+            r#"a "b\" \\"#,
+            "ä\t€",
+        ];
+        let line = words.map(quoted).join(" ");
+        let mut count = 0;
+        let read =
+            unsafe { CommandLineToArgvW(wide(format!("x.exe {line}")).as_ptr(), &mut count) };
+        assert!(!read.is_null());
+        let read_back: Vec<String> = (1..count as usize)
+            .map(|index| unsafe {
+                let word = *read.add(index);
+                let length = (0..).take_while(|at| *word.add(*at) != 0).count();
+                String::from_utf16(std::slice::from_raw_parts(word, length)).unwrap()
+            })
+            .collect();
+        unsafe { LocalFree(read.cast()) };
+        assert_eq!(read_back, words);
+    }
 }

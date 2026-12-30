@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 #[cfg(windows)]
-use crate::agent_process::{Job, hidden};
+use crate::agent_process::hidden;
 use crate::model_settings::{Endpoint, ModelSettings, is_private};
 use crate::permissions::{Permission, Request};
+#[cfg(windows)]
+use crate::terminal::{self, Terminal};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read};
 use std::sync::Mutex;
@@ -57,13 +59,11 @@ pub struct Run<'a> {
     pub starting: bool,
     /// Instructions the user adds while the task runs.
     pub steering: &'a Mutex<Vec<String>>,
-    #[cfg(windows)]
-    pub processes: &'a crate::processes::Processes,
     pub report: &'a dyn Fn(Progress<'_>),
     pub approval: &'a dyn Fn(Request<'_>) -> Permission,
     /// The window's terminals. None where there is no window.
     #[cfg(windows)]
-    pub terminals: Option<&'a dyn crate::terminal::agents::Window>,
+    pub terminals: Option<&'a dyn terminal::agents::Window>,
 }
 
 impl Run<'_> {
@@ -83,46 +83,6 @@ pub struct Reply {
     pub truncated: bool,
 }
 
-#[cfg(windows)]
-const SERVER_LOG_LIMIT: usize = 64 * 1024;
-
-#[cfg(windows)]
-pub struct Server {
-    child: std::process::Child,
-    output: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>,
-    /// The server ends with SIECode, even when SIECode does not end cleanly.
-    _job: Option<Job>,
-}
-
-#[cfg(windows)]
-impl Server {
-    pub fn status(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-        self.child.try_wait()
-    }
-
-    pub fn output(&self) -> String {
-        let output = self.output.lock().expect("server output lock");
-        let (first, second) = output.as_slices();
-        let bytes = [first, second].concat();
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
-
-    pub fn stop(&mut self) -> std::io::Result<()> {
-        if self.child.try_wait()?.is_none() {
-            self.child.kill()?;
-            self.child.wait()?;
-        }
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.stop();
-    }
-}
-
 /// The options SIECode always starts llama-server with. They save memory and keep answers quick;
 /// how the model picks its words is left to the model and the user.
 #[cfg(windows)]
@@ -130,10 +90,9 @@ pub const SERVER_OPTIONS: &str = "--parallel 1 --jinja --flash-attn on \
     --cache-type-k q8_0 --cache-ram 2048 --ctx-checkpoints 4 --batch-size 1024 \
     --ubatch-size 512 --reasoning off";
 
+/// The command line that starts llama-server.
 #[cfg(windows)]
-fn server_command(settings: &ModelSettings) -> Result<std::process::Command, String> {
-    use std::os::windows::process::CommandExt;
-
+fn server_command(settings: &ModelSettings) -> Result<String, String> {
     settings.validate()?;
     let program = if settings.executable.as_os_str().is_empty() {
         crate::executable("llama-server", Some("SIECODE_LLAMA_SERVER"))?
@@ -142,73 +101,65 @@ fn server_command(settings: &ModelSettings) -> Result<std::process::Command, Str
     } else {
         return Err("Choose an absolute path to the llama-server executable".into());
     };
-    let mut command = std::process::Command::new(&program);
+    let mut line = crate::win32::quoted(&program.to_string_lossy());
+    let mut add = |words: &[&str]| {
+        for word in words {
+            line.push(' ');
+            line.push_str(&crate::win32::quoted(word));
+        }
+    };
     if settings.model_file.as_os_str().is_empty() && !settings.hf_model.trim().is_empty() {
-        command.args(["-hf", settings.hf_model.trim()]);
+        add(&["-hf", settings.hf_model.trim()]);
     } else if settings.model_file.is_absolute() && settings.model_file.is_file() {
-        command.arg("--model").arg(&settings.model_file);
+        add(&["--model", &settings.model_file.to_string_lossy()]);
     } else {
         return Err("Choose a local GGUF model or a Hugging Face model in Settings".into());
     }
     if !settings.alias.trim().is_empty() {
-        command.args(["--alias", settings.alias.trim()]);
+        add(&["--alias", settings.alias.trim()]);
     }
     if settings.server_context > 0 {
         let context = settings.server_context.to_string();
-        command.args(["--ctx-size", &context, "--fit", "on", "--fit-ctx", &context]);
-        command.args(["--fit-target", "384"]);
+        add(&["--ctx-size", &context, "--fit", "on", "--fit-ctx", &context]);
+        add(&["--fit-target", "384"]);
     }
-    command.args(SERVER_OPTIONS.split_whitespace());
+    add(&SERVER_OPTIONS.split_whitespace().collect::<Vec<_>>());
     let help = server_help(&program);
     let turbo = help.contains("turbo3");
-    command.args(["--cache-type-v", if turbo { "turbo3" } else { "q8_0" }]);
+    add(&["--cache-type-v", if turbo { "turbo3" } else { "q8_0" }]);
     // Read the whole model into memory. Newer servers have another option for it and refuse
     // to start with the old one.
     if help.contains("--load-mode") {
-        command.args(["--load-mode", "none"]);
+        add(&["--load-mode", "none"]);
     } else {
-        command.arg("--no-mmap");
+        add(&["--no-mmap"]);
     }
     if settings.projector.as_os_str().is_empty() {
-        command.arg("--no-mmproj");
+        add(&["--no-mmproj"]);
     } else {
         if !settings.projector.is_absolute() || !settings.projector.is_file() {
             return Err("Choose the absolute path of a local multimodal projector".into());
         }
-        command.arg("--mmproj").arg(&settings.projector);
+        add(&["--mmproj", &settings.projector.to_string_lossy()]);
     }
     // llama-server uses the last of an option given twice: the user's choice comes after
     // SIECode's own, and the address where SIECode looks for the server after both.
-    command.raw_arg(&settings.server_options);
-    command.args(["--host", "127.0.0.1", "--port", &settings.port.to_string()]);
-    Ok(command)
+    let own = settings.server_options.trim();
+    if !own.is_empty() {
+        line = format!("{line} {own}");
+    }
+    Ok(format!("{line} --host 127.0.0.1 --port {}", settings.port))
 }
 
+/// Start llama-server in a terminal that shows what it writes. It ends with the terminal, and with
+/// SIECode, even when SIECode does not end cleanly. `wake` is called when there is something new.
 #[cfg(windows)]
-pub fn start_server(settings: &ModelSettings) -> Result<Server, String> {
-    use std::process::Stdio;
-
-    let mut child = hidden(&mut server_command(settings)?)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("Could not start llama-server: {error}"))?;
-    let output = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
-    collect_server_log(
-        child.stdout.take().expect("model stdout pipe"),
-        output.clone(),
-    );
-    collect_server_log(
-        child.stderr.take().expect("model stderr pipe"),
-        output.clone(),
-    );
-    let job = Job::attach(&child).ok();
-    Ok(Server {
-        child,
-        output,
-        _job: job,
-    })
+pub fn start_server(
+    settings: &ModelSettings,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> Result<Terminal, String> {
+    Terminal::of_program(terminal::SERVER, server_command(settings)?.into(), wake)
+        .map_err(|error| format!("Could not start llama-server: {error}"))
 }
 
 /// Start the model with the saved settings and keep it running until SIECode is stopped,
@@ -236,18 +187,16 @@ pub fn serve(settings: &ModelSettings) -> Result<(), String> {
     if !settings.can_start() {
         return Err("Choose a GGUF file or a Hugging Face model in Settings first".into());
     }
-    let mut server = start_server(settings)?;
+    let mut server = start_server(settings, || {})?;
     eprintln!("Starting llama-server on port {}", settings.port);
     let mut ready = false;
     loop {
-        if let Some(status) = server.status().map_err(|error| error.to_string())? {
-            let log = server.output();
+        if server.take_end().is_some() {
+            // Its last line tells the exit code.
+            let log = server.state().screen.output();
             let tail: Vec<&str> = log.lines().rev().take(20).collect();
             let tail: Vec<&str> = tail.into_iter().rev().collect();
-            return Err(format!(
-                "llama-server ended ({status}):\n{}",
-                tail.join("\n")
-            ));
+            return Err(format!("llama-server ended:\n{}", tail.join("\n")));
         }
         if !ready && check(&settings.endpoint(), None).is_ok() {
             println!(
@@ -272,32 +221,6 @@ fn server_help(program: &std::path::Path) -> String {
             String::from_utf8_lossy(&text).to_lowercase()
         })
         .unwrap_or_default()
-}
-
-#[cfg(windows)]
-fn collect_server_log(
-    mut stream: impl Read + Send + 'static,
-    output: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>,
-) {
-    std::thread::spawn(move || {
-        let mut bytes = [0; 4096];
-        loop {
-            match stream.read(&mut bytes) {
-                Ok(0) => break,
-                Ok(count) => {
-                    let mut output = output.lock().expect("server output lock");
-                    let discard = output
-                        .len()
-                        .saturating_add(count)
-                        .saturating_sub(SERVER_LOG_LIMIT);
-                    output.drain(..discard);
-                    output.extend(&bytes[..count]);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
-        }
-    });
 }
 
 pub fn client() -> ureq::Agent {
@@ -914,8 +837,6 @@ mod tests {
                     settings: &settings,
                     starting: false,
                     steering: &Mutex::default(),
-                    #[cfg(windows)]
-                    processes: &Default::default(),
                     report: &|_| {},
                     terminals: None,
                     approval: &|_| Permission::Deny,
@@ -1021,7 +942,6 @@ mod tests {
             settings: &settings,
             starting: false,
             steering: &Mutex::default(),
-            processes: &Default::default(),
             report: &|_| {},
             terminals: None,
             approval: &|_| Permission::Deny,
@@ -1068,14 +988,7 @@ mod tests {
             model_file,
             ..Default::default()
         };
-        let line = |settings: &ModelSettings| {
-            let command = server_command(settings).unwrap();
-            let words: Vec<_> = command
-                .get_args()
-                .map(|word| word.to_string_lossy())
-                .collect();
-            words.join(" ")
-        };
+        let line = |settings: &ModelSettings| server_command(settings).unwrap();
         let plain = line(&settings);
         for option in ["--temp", "--top-p", "--top-k", "--min-p"] {
             assert!(!plain.contains(option), "{plain}");
@@ -1178,8 +1091,6 @@ data: {event}
                     settings: &settings,
                     starting: false,
                     steering: &Mutex::default(),
-                    #[cfg(windows)]
-                    processes: &Default::default(),
                     report: &|_| {},
                     terminals: None,
                     approval: &|_| Permission::Deny,
