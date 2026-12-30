@@ -15,7 +15,7 @@ Private projects are mentioned here only in general terms, without their names, 
 
 ## The window's own drawing, 30 December 2026
 
-After 0.15.3, not released yet. "Before" draws with `wgpu`, "after" with `desktop::direct3d`.
+0.20.0 against 0.15.3's way of drawing. "Before" draws with `wgpu`, "after" with `desktop::direct3d`.
 Everything else is the same. Windows 11 build 26300, Intel UHD 620, release profile.
 
 | | Before | After |
@@ -33,7 +33,7 @@ came from.
 
 ## The terminal, 30 December 2026
 
-After 0.15.3, not released yet. Windows 11 build 26300, release profile, a window of 1875 by 1200
+0.20.0. Windows 11 build 26300, release profile, a window of 1875 by 1200
 pixels. Processor time is of one core, over three seconds, in two runs. "Before" and "after" are the
 two ways of drawing above.
 
@@ -740,6 +740,8 @@ Intel Core i5-8250U, Windows 11 Home 10.0.26300, release build, 5 December 2026.
 | Newtonsoft.Json (C#) | 197,000 lines | 9.3 s | 1.7 s | 4.6 s | 32.9 MiB | 29 MiB |
 
 On 29 December 2026, 0.15.2 on the same machine: a fresh copy of SIECode's 143 tracked files, with 51,000 lines of Rust and Python, was indexed in 4.7 s (median of three, 4.6 to 4.8 s) with a peak of 23 to 37 MiB. `explain Journal::compact` took 250 ms and `impact project_search::walk` 253 ms, medians of five. The database was 7.6 MiB.
+
+On 30 December 2026 the packaged 0.20.0 and 0.15.3 were compared in turns on the same machine, each in two rounds of three, with a copy of 171 files and 59,000 lines. The first indexing took 4.7 s with 0.20.0 (median of six, 4.0 to 5.3 s) and 4.9 s with 0.15.3 (4.1 to 5.3 s), with a peak of 23 to 35 MiB and 25 to 39 MiB. `explain` took 93 ms instead of 159 to 249 ms, and `impact` 91 ms instead of 179 to 227 ms. Both answers gained about the same time, which points to a faster start of the program and not to a faster map. An agent that keeps `siecode mcp` running does not gain it.
 
 `tests/benchmark_native.py`, 2,001 files: the first indexing took 7.7 s with Rust and 20.3 s with Python, and the median search 190 ms and 332 ms. Before the map, Rust indexing took 4.3 s. The extra time goes to reading and storing definitions and references. It is paid once, because later only changed files are read.
 

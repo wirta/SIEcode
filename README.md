@@ -15,7 +15,9 @@ local model needs less memory, so a larger model fits on the same GPU.
 > **Status: early development.** SIECode works and is measured on Windows today. Windows, Linux
 > and macOS are all targets. See [Platforms](#platforms).
 
-[Developer documentation](docs/README.md) | [Instructions for coding agents](AGENTS.md)
+[Getting started](#getting-started) | [The desktop app](#the-desktop-app) | [Commands](#commands) |
+[Local models](#local-models) | [Developer documentation](docs/README.md) |
+[Instructions for coding agents](AGENTS.md)
 
 ## Results at a glance
 
@@ -85,8 +87,8 @@ hidden test. Early figures, mostly one run per task: see [the details](#early-be
   to read whole files: a local model on one consumer GPU answered 96% of the questions with
   SIECode's agent, against 63% in Claude Code, and GPT-6-Luna in Codex went from 62% to 96%.
 - **Native and light.** One Rust binary with SQLite built in. On a laptop processor from 2017 it
-  mapped its own 51,000 lines in 4.7 s, once, with at most 37 MiB of memory. After that an answer
-  takes about 0.25 s. Nothing leaves your machine except what your agent sends to its own provider.
+  mapped its own 59,000 lines in 4.7 s, once, with at most 35 MiB of memory. After that an answer
+  takes about 0.1 s. Nothing leaves your machine except what your agent sends to its own provider.
 
 ## What it does
 
@@ -133,9 +135,10 @@ error, the decision and its reason, what was already tried. SIECode keeps them f
 | `message 120` | One message exactly as it was, with its neighbours |
 
 SIECode reads Claude Code's and Codex's own session files without changing them, and its local
-agent's archive, into one search index. A session started in one agent can be continued in another. That covers sessions started inside or outside SIECode, and the
-asking session's own beginning after it was compacted. A new session can therefore pick up
-unfinished work instead of starting over, so you can start one before quality drops. When a long
+agent's archive, into one search index. That covers sessions started inside or outside SIECode, and
+the asking session's own beginning after it was compacted. A session started in one agent can be
+continued in another, and a new session can pick up unfinished work instead of starting over, so you
+can start one before quality drops. When a long
 job was stopped halfway, as a usage limit stops it, a fresh session with SIECode finished all of
 it with Claude Code and with Codex, while one without SIECode lost most of it
 ([measurements](docs/performance.md#a-long-job-stopped-by-a-usage-limit)).
@@ -263,9 +266,9 @@ Nothing leaves your machine except what your chosen agent sends to its own provi
 ## Early benchmark results
 
 Real runs on SIECode's own source: Claude through Claude Code (version 2.1.334), OpenAI's models
-through Codex (codex-cli 0.167.1), and a local model through Claude Code and SIECode's own agent. These are early results, mostly from one run
-per task. The scripts are in [tests](tests) so anyone can repeat them, and details are
-in the [performance notes](docs/performance.md).
+through Codex (codex-cli 0.167.1), and a local model through Claude Code and SIECode's own agent.
+These are early results, mostly from one run per task. The scripts are in [tests](tests) so anyone
+can repeat them, and details are in the [performance notes](docs/performance.md).
 
 **Continuing work in a new session.** In session 1 the user gives requirements or a bug report
 and asks for part of the work. Session 2 is told only to continue ("Make the fix we discussed
@@ -409,116 +412,146 @@ siecode map --project C:\Projects\MyApp -- "explain Store.Save"
 siecode map --project C:\Projects\MyApp -- "history"
 ```
 
-### Desktop app
+## The desktop app
 
-The window title shows only the project folder name, or SIECode when no project is open.
-Chat answers support Markdown pipe tables with aligned columns, wrapped text,
-inline formatting and links. Wide tables scroll horizontally.
+`siecode gui`, or starting `siecode` with no arguments, opens the window. Conversations are on the
+left, the open one is in the middle, and what the agent changes and does is on the right.
 
-In the Claude Code and Codex settings, **Continue automatically when possible.** is a
-separate toggle for each agent. Both start off. Save settings to keep your choice.
-When the provider confirms a five-hour cutoff and supplies the reset time, SIECode
-shows the time and sends one continuation in the same conversation after the reset.
-For Claude Code it waits a minute past the reset, since a message sent right at that
-time can still meet the limit.
-Keep that conversation open. Sending a new instruction, leaving the conversation,
-closing the window or turning the setting off clears the pending continuation.
-The usual command and edit permissions apply.
+1. Choose a project with **CHANGE** at the top.
+2. Pick an agent or model at the bottom. With Claude Code or Codex a second button beside the agent
+   shows the model it uses and lets you choose another. The list comes from the agent itself, and the
+   open conversation switches with your next message.
+3. Send with Enter or the arrow. Shift+Enter starts a new line.
 
-`siecode gui` (or starting `siecode` with no arguments) opens the window. Choose a project with
-**CHANGE** at the top, pick a model or agent at the bottom, and send with Enter or the arrow;
-Shift+Enter starts a new line. With Claude Code or Codex a second button beside the agent shows the
-model it uses and lets you choose another; the list comes from the agent itself, and the open
-conversation switches with your next message. **SETTINGS → CLAUDE CODE** and **CODEX** show how
-much of the account's five-hour and weekly usage limits is used and when each resets. Claude Code never credits itself in commits or pull
-requests that it writes in SIECode. Conversations are on the left; the box at the end of each row
-moves it to **ARCHIVE** below them, which opens like the sections on the right and brings a
-conversation back the same way. File changes and activity are on the right: click a changed file to see its difference over the whole window. **ACTIVITY** shows what
-happens **now** (what the agent is doing, for how long, a permission request waiting for your answer, calls
-that have not returned with what the agent said they are for and their latest output line, and
-commands in the background), what
-**this conversation** has done (context in use, turns, calls, file reads, map questions against
-the agent's own searches, and the latest result of each test command). Errors, retries and
-refused edits are told in the conversation as one-line notes. A command's output goes into its step
-in the conversation, live while it runs for Codex and the local agent. **MODEL SERVER** below
-appears when SIECode starts the model server, and shows what the server writes. If the server ends
-by itself, its section stays so that you can see why. **TERMINAL** at the bottom of the right panel
-is a real terminal with PowerShell in the project folder, so programs that use colours, single keys or the
-whole screen work in it, Claude Code and Codex among them. Type a quick command in the field below
-it: Tab completes, and the arrow keys bring back earlier commands. While a program runs, what you
-type goes to it. Click elsewhere to leave the terminal. Drag to select, then Ctrl+C or a right click
-copies; Ctrl+V or a right click with nothing selected pastes. Ctrl+C with nothing selected
-interrupts the running command, and the stop button ends the shell with everything it started and
-opens a new one in the same folder. The number in its heading is 1 while a command runs. The four
-corners beside it show the same terminal over the whole window, where you type in it directly.
-**SETTINGS → TERMINALS** adds more, renames them and changes their order. The terminals belong
-to the project and stay when you switch conversations. The agents can read what they show, so you
-can ask about an error you see there. They can also run
-commands in them, answer a program and open new terminals, for example to start a development
-server. You are asked first, and see everything they do. Closing SIECode while an agent works or
-something runs asks first. F11 toggles full screen. While an agent works, the mascot at the end of the
-conversation acts out what it does: it munches files it reads, digs when it searches, fidgets
-through test runs and ponders while it thinks. It dozes while only background commands run, and
-shows for how long and what the agent did last. Every tool call appears in the conversation, and
-opening it shows what it sent and got back. You can select and copy any text, also on a touch screen
-with a mouse. Attach images with IMAGE, or paste one into the prompt with Ctrl+V: a copied picture
-or image files copied in Explorer. They go to any of the agents and appear in your message; click
-one to see it over the whole window. Web addresses, file links and paths in an answer can be
-clicked, also those that start at the project, such as `src/main.rs:42`: a web page opens in your
-browser, a document or folder with its own program, and any other file is shown in Explorer rather
-than run. Point at a link to see where it leads. Images an answer links to on this computer appear
-under its line. You can send new instructions while the agent works, and continue a task that was stopped.
+F11 toggles full screen. Closing SIECode while an agent works or something runs asks first.
 
-Codex and Claude Code keep running between your messages, so commands they started in the
-background, such as long test runs, finish. For Claude Code the status line counts them, and when
-one ends Claude Code continues by itself and its answer appears in the conversation. The status line also shows how much of the
-model's context is in use. A permission request waits until you answer it. Claude Code's own
-multiple-choice questions are not shown yet: Claude hears that, asks in its answer instead and you
-reply in your next message.
+### Conversations
 
-Several conversations can work at once. Start a new one with **+**, or open another from the list,
-while an agent works: the one you left keeps running, marked `*` in the list, or `?` when it waits
-for your permission, and a notice tells you when it finishes. **COMPACT** in the status line, or
-the message `/compact`, shrinks a long conversation's context between turns: Claude Code and Codex
-summarise it themselves, and the local agent keeps its pinned constraints, recent actions and
-changed files. For a new task, a new conversation is usually better; the map still finds what the
-earlier ones did.
+- **While an agent works** you can send new instructions. A task that was stopped can be continued.
+- **Several conversations can work at once.** Start a new one with **+**, or open another from the
+  list: the one you left keeps running, marked `*` in the list, or `?` when it waits for your
+  permission, and a notice tells you when it finishes.
+- **Commands in the background,** such as long test runs, finish, because Codex and Claude Code keep
+  running between your messages. For Claude Code the status line counts them, and when one ends
+  Claude Code continues by itself and its answer appears in the conversation.
+- **The context.** The status line shows how much of the model's context is in use. **COMPACT** beside
+  it, or the message `/compact`, shrinks a long conversation between turns: Claude Code and Codex
+  summarise it themselves, and the local agent keeps its pinned constraints, recent actions and
+  changed files. For a new task, a new conversation is usually better; the map still finds what the
+  earlier ones did.
+- **The archive.** The box at the end of a conversation's row moves it to **ARCHIVE** below the list,
+  and brings it back the same way.
 
-If something goes wrong, turn on **SETTINGS → DEBUG → Record agent traffic**, repeat it, and
-choose **Save session for analysis**: a zip on the Desktop holds the conversation, the events, the
-recorded traffic and the agent's own session log. It contains your source code and command output.
+Claude Code's own multiple-choice questions are not shown yet: Claude hears that, asks in its answer
+instead and you reply in your next message. Claude Code never credits itself in commits or pull
+requests that it writes in SIECode.
 
-To improve SIECode itself, turn on **SETTINGS → DEBUG → Debug learning**. Agents then report what
-in SIECode slowed them down in a turn and what would have helped. SIECode notes what each turn's
-tool calls were, such as how many asked the map, and waste it measures itself, such as repeated or
-failed calls or searching again after the map answered. Both go to `.siecode/debug/siecode-feedback.md` in the project. `edit-check.log`
-beside it records each check after an edit or a command. `SIECODE_DEBUG_LEARNING=1` does the same
-for `siecode ask`.
+### Answers, images and links
 
-Measured feedback includes the SIECode version, session ID, short `find` queries, ranked
-project paths and lines, and the next actions. A matching file and an overlapping read
-range are counted separately. A delayed overlap after the next `find` is labeled separately
-when only the earlier results include the file. A command that both reads and searches
-counts once in each category. Review the log for private information before sharing it.
+- Every tool call appears in the conversation, and opening it shows what it sent and got back. A
+  command's output goes into its step, live while it runs for Codex and the local agent. You can
+  select and copy any text.
+- Answers support Markdown, with tables whose columns are aligned. Wide tables scroll sideways.
+- Attach images with **IMAGE**, or paste one with Ctrl+V: a copied picture, or image files copied in
+  Explorer. They go to any of the agents and appear in your message. Click one to see it over the
+  whole window.
+- Web addresses, file links and paths in an answer can be clicked, also those that start at the
+  project, such as `src/main.rs:42`. A web page opens in your browser, a document or folder with its
+  own program, and any other file is shown in Explorer rather than run. Point at a link to see where
+  it leads. Images an answer links to on this computer appear under its line.
 
-When an agent asks for permission, you can allow the request once, **always** in this project
-(for example every `cargo test …` command, or all file edits), or **allow all in conversation**.
-Saved rules apply to the local agent, Codex and Claude Code alike, and are listed under
-**SETTINGS > PERMISSIONS**, where you can remove them. A command that chains, pipes or redirects
-is never covered by a saved rule. SIECode's own map never asks, because it only reads. In your
-terminals the same rules apply to an agent's commands, and text that it types to a running program is
-asked about every time. It may stop what an agent started there, but not your own program without
-asking.
+### What the agent is doing
 
-Every edit an agent makes is backed up and waits in **CHANGES** for you to approve or revert it.
-For long sessions, **SETTINGS > PERMISSIONS > Auto approve changes** approves them as each turn
-ends. That includes an edited file that changed again afterwards, for example when the agent ran a
-formatter, because approving keeps the file as it is. Only a proposal whose file changed since it
-was made still waits, as applying it would undo that change. When SIECode cannot back an edit
-up, the agent is told why instead of being told that you declined it, and the reason appears in
-**ACTIVITY**. **SETTINGS > DEBUG** shows the SIECode version, to match a problem to its source.
+**ACTIVITY** on the right has two parts:
 
-### Commands
+- **Now:** what the agent is doing and for how long, a permission request waiting for your answer,
+  calls that have not returned with their latest output line, and commands in the background.
+- **This conversation:** context in use, turns, calls, file reads, map questions against the agent's
+  own searches, and the latest result of each test command.
+
+Errors, retries and refused edits are told in the conversation as one-line notes. The mascot at its
+end acts out what the agent does: it munches files it reads, digs when it searches, fidgets through
+test runs and ponders while it thinks. It dozes while only background commands run, and shows for how
+long and what the agent did last.
+
+### Terminals
+
+**TERMINAL** at the bottom of the right panel is a real terminal with PowerShell in the project
+folder. Programs that use colours, single keys or the whole screen work in it, Claude Code and Codex
+among them.
+
+- **In the panel** you type a quick command in the field below the output. Tab completes, and the
+  arrow keys bring back earlier commands. While a program runs, what you type goes to it.
+- **The four corners** in the heading show the same terminal over the whole window, where you type in
+  it directly. The number beside them is 1 while a command runs.
+- **Copy and paste.** Drag to select, then Ctrl+C or a right click copies. Ctrl+V, or a right click
+  with nothing selected, pastes.
+- **Stopping.** Ctrl+C with nothing selected interrupts the running command. The stop button ends the
+  shell with everything it started and opens a new one in the same folder.
+- **More terminals.** **SETTINGS → TERMINALS** adds, renames and orders them. They belong to the
+  project and stay when you switch conversations.
+
+**The agents can use the terminals too.** They read what the terminals show, so you can ask about an
+error you see there. They can also run commands in them, answer a program and open new terminals, for
+example to start a development server. You are asked first, and see everything they do.
+
+**MODEL SERVER** above the terminals appears when SIECode starts the model server, and shows what the
+server writes. If the server ends by itself, its section stays so that you can see why.
+
+### Permissions
+
+When an agent asks for permission, you can allow the request once, **always** in this project (for
+example every `cargo test …` command, or all file edits), or **allow all in conversation**. A request
+waits until you answer it.
+
+Saved rules apply to the local agent, Codex and Claude Code alike. **SETTINGS → PERMISSIONS** lists
+them, and you can remove them there. Some things have rules of their own:
+
+- A command that chains, pipes or redirects is never covered by a saved rule.
+- SIECode's own map never asks, because it only reads.
+- In your terminals the same rules apply to an agent's commands. Text that it types to a running
+  program is asked about every time. It may stop what an agent started there, but not your own program
+  without asking.
+
+### Changes
+
+Every edit an agent makes is backed up and waits in **CHANGES** for you to approve or revert it. Click
+a file to see its difference over the whole window.
+
+For long sessions, **SETTINGS → PERMISSIONS → Auto approve changes** approves them as each turn ends.
+That includes an edited file that changed again afterwards, for example when the agent ran a formatter,
+because approving keeps the file as it is. Only a proposal whose file changed since it was made still
+waits, as applying it would undo that change. When SIECode cannot back an edit up, the agent is told
+why instead of being told that you declined it, and the reason appears in the conversation.
+
+### Usage limits
+
+**SETTINGS → CLAUDE CODE** and **CODEX** show how much of the account's five-hour and weekly limits is
+used and when each resets.
+
+**Continue automatically when possible** is a separate setting for each agent, off by default. When
+the provider confirms a five-hour cutoff and gives the reset time, SIECode shows the time and sends
+one continuation in the same conversation after the reset. For Claude Code it waits a minute past the
+reset, since a message sent right at that time can still meet the limit. Keep that conversation open:
+a new instruction, leaving the conversation, closing the window or turning the setting off cancels it.
+The usual permissions apply.
+
+### When something goes wrong
+
+Turn on **SETTINGS → DEBUG → Record agent traffic**, repeat the problem, and choose **Save session for
+analysis**. A zip on the Desktop then holds the conversation, the events, the recorded traffic and the
+agent's own session log. It contains your source code and command output. The same page shows the
+SIECode version.
+
+To improve SIECode itself, turn on **Debug learning** on that page, or set `SIECODE_DEBUG_LEARNING=1`
+for `siecode ask`. Agents then report what in SIECode slowed them down in a turn and what would have
+helped, and SIECode measures the turn itself: how many calls asked the map, repeated or failed calls,
+and searching again after the map answered. Both go to `.siecode/debug/siecode-feedback.md` in the
+project, and `edit-check.log` beside it records each check after an edit or a command. They hold the
+SIECode version, the session, short `find` queries and project paths, so review them before you share
+them. The [architecture](docs/architecture.md#debug-learning) tells how the figures are counted.
+
+## Commands
 
 ```powershell
 siecode gui [--project DIR]
@@ -542,48 +575,59 @@ agent's normal interactive view. `--last` continues the agent's latest session i
 changes as proposals that take effect only when approved. `changes` shows Git status and diffs.
 `siecode --help` lists every option.
 
-### Local models
+## Local models
+
+SIECode's own agent works with a model on your computer, or on a server that someone else runs.
+
+### On this computer
 
 Open **SETTINGS → LOCAL MODEL** and give the path to llama-server and a GGUF file or Hugging Face
-model name. Everything else can stay empty: llama-server then chooses its context size, and
-SIECode fits the prompt and reply to it. SIECode starts the server when needed. If a server is
-already running on the chosen port, SIECode uses it and shows **EXTERNAL**, and stopping affects
-only servers SIECode started.
-Images need a multimodal projector. On the command line these environment variables override the saved settings; without saved settings they are the defaults:
-`SIECODE_LLAMA_PORT`, `SIECODE_LLAMA_MODEL`, `SIECODE_LLAMA_SERVER`, `SIECODE_LLAMA_GGUF` and
-`SIECODE_LLAMA_OPTIONS`.
-llama-server always ends with SIECode, even if SIECode does not exit cleanly.
+model name. Everything else can stay empty: llama-server then chooses its context size, and SIECode
+fits the prompt and reply to it. Images need a multimodal projector.
 
-**Temperature**, **Top-p**, **Top-k** and **Min-p** decide how the model picks its words. A field
-left empty uses the value in the model file, or llama-server's own if the file has none.
+SIECode starts the server when needed, and it always ends with SIECode, even if SIECode does not exit
+cleanly. If a server is already running on the chosen port, SIECode uses it and shows **EXTERNAL**, and
+stopping affects only servers SIECode started.
 
-**More llama-server options** takes any other options as you would write them on llama-server's
-command line, such as `--threads 8 --cache-ram 8192`. The page lists the options SIECode uses by
-itself, and the same option in the field replaces SIECode's. Only the port has its own field, and
-the server always listens on this computer alone.
+- **Temperature**, **Top-p**, **Top-k** and **Min-p** decide how the model picks its words. A field left
+  empty uses the value in the model file, or llama-server's own if the file has none.
+- **More llama-server options** takes any other options as you would write them on llama-server's
+  command line, such as `--threads 8 --cache-ram 8192`. The page lists the options SIECode uses by
+  itself, and the same option in the field replaces SIECode's. Only the port has its own field, and the
+  server always listens on this computer alone.
 
-SIECode can also use a server that someone else runs, on this computer or another one, such as
-Strata with local network sharing on. Turn on **Connect to a model server** on the same page,
-enter its address (for example `http://192.168.0.10:8792/v1`) and its API key if it has one, and
-choose **Test connection**. SIECode reads the model's context size from the server and fits the
-prompt and reply to it. It uses the model the server has loaded; if there are several, choose one
-beside **SETTINGS**. The four fields for picking words are here too, and the server decides those
-left empty. The key is kept in Windows Credential Manager, not in the settings file. The
-connection is unencrypted HTTP, so SIECode accepts only addresses on your local network or a VPN
-such as Tailscale. For scripts, `SIECODE_LLAMA_URL` and `SIECODE_LLAMA_API_KEY` give the address
-and key.
+### On another server
 
-On the command line, `siecode ask` starts the model from the saved settings when nothing answers
-and stops it with the answer. `siecode model` starts it and keeps it running until you stop it,
-so that several questions share one loaded model. `ask` continues the project's default
-conversation; `--resume NAME` continues a named one, and a new name starts a new conversation. It
-cannot ask for permission, so it runs only the commands, and uses only the tools of other programs,
-that a rule saved for the project allows.
-`local` instead runs Codex in its `--oss` mode with the local model configured in Codex.
+SIECode can also use a server that someone else runs, on this computer or another one, such as Strata
+with local network sharing on. Turn on **Connect to a model server** on the same page, enter its
+address (for example `http://192.168.0.10:8792/v1`) and its API key if it has one, and choose **Test
+connection**. SIECode reads the model's context size from the server and fits the prompt and reply to
+it. It uses the model the server has loaded; if there are several, choose one beside **SETTINGS**. The
+four fields for picking words are here too, and the server decides those left empty.
 
-The local agent edits files directly and backs up every edit. Review each difference from the
-changes on the right and approve or revert the file, or use `pending`, `preview`, `approve` and `revert`. Each command
-asks for permission unless a saved rule covers it; **PERMISSIONS** can block the local agent's
+The key is kept in Windows Credential Manager, not in the settings file. The connection is unencrypted
+HTTP, so SIECode accepts only addresses on your local network or a VPN such as Tailscale.
+
+### On the command line
+
+- `siecode ask` starts the model from the saved settings when nothing answers and stops it with the
+  answer. It continues the project's default conversation; `--resume NAME` continues a named one, and a
+  new name starts a new conversation. It cannot ask for permission, so it runs only the commands, and
+  uses only the tools of other programs, that a rule saved for the project allows.
+- `siecode model` starts the model and keeps it running until you stop it, so that several questions
+  share one loaded model.
+- `siecode local` instead runs Codex in its `--oss` mode with the local model configured in Codex.
+
+These environment variables override the saved settings on the command line. Without saved settings
+they are the defaults: `SIECODE_LLAMA_PORT`, `SIECODE_LLAMA_MODEL`, `SIECODE_LLAMA_SERVER`,
+`SIECODE_LLAMA_GGUF` and `SIECODE_LLAMA_OPTIONS`. `SIECODE_LLAMA_URL` and `SIECODE_LLAMA_API_KEY` give
+the address and key of another server.
+
+### What it may do
+
+The local agent edits files directly and backs up every edit. Review each difference from the changes
+on the right and approve or revert the file, or use `pending`, `preview`, `approve` and `revert`. Each
+command asks for permission unless a saved rule covers it; **PERMISSIONS** can block the local agent's
 commands entirely. Commands are not sandboxed and their changes are not backed up.
 
 ## Project

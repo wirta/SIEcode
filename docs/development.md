@@ -9,6 +9,7 @@ Find the current owner in the [architecture](architecture.md). Use `rg` to find 
 - Use the existing data types, errors and service boundaries when their meaning fits the use case.
 - If two callers need the same rule, implement the rule in the owner of that state and call it from both. Code that looks the same can belong to different modules if it implements a different rule.
 - If a compatibility adapter is needed, keep it close to the interface whose old format it reads. Record why compatibility is needed and when the adapter can be removed.
+- Do not call egui `Context` or `Response` methods inside `data_mut`, `memory_mut` or `input` closures. The context lock then freezes the window.
 - Add a test when the current suite does not cover a concrete regression. Use the feature's normal startup or call path. For storage changes, also check old data and the state after an interruption.
 
 ## Before handing over
@@ -41,10 +42,22 @@ When the parser or the way the map follows names changes, compare its connection
 
 The Windows smoke test for the local model uses Python as a test server. It checks the Rust release binary's streaming, continuing a conversation, an error response, reading, editing and reverting a large file, blocked commands, and reading an old SQLite archive. It says nothing about the quality of a real model.
 
-`tests/local_benchmark.py` measures a real model. It runs the same questions, coding tasks and two-session tasks as the Claude Code benchmarks, without the map (`SIECODE_NO_MAP=1`) and with it, and checks the results with hidden tests. The model follows SIECode's saved settings, and the script starts it with `siecode model`. A loop guard stops a run that gets the same error eight times or goes past 120 calls or 20 minutes. It does not count repeats of the same call, because a progress line shows only the file: reading different lines of one file would look like a repeat. A stopped run counts as failed, with its reason. The agent has its own guard (see the architecture), so the benchmark's guard only stops runs that get past it. The same Claude Code benchmarks can run against a local model: set `ANTHROPIC_BASE_URL` to the llama-server address, give the model's name, and run one at a time (`BENCH_WORKERS=1`). That measures the same model with two agents. A model named `gpt-...` runs the Claude Code benchmarks in Codex instead, through `tests/codex_agent.py`, with your Codex login and with Codex memories off. Its two-session runs keep their first session, so they appear in your Codex session list. The benchmark copies share one Cargo build folder, so verification updates the times of a copy's source files before testing. Otherwise Cargo could reuse another copy's test binary. The README's charts are drawn by `tests/readme_charts.py` from the numbers in it, into `docs/images`; update them there when the results change.
-
-`python tests/package_release.py` builds the downloadable Windows program with the C runtime built in, so it runs without the Visual C++ runtime installed, and packs it into `target/package` with `LICENSE`, the README and `THIRD_PARTY_LICENSES.txt`. `tests/third_party.py` writes the last one: the licenses of the font, of Rust's own library and of every library compiled into the program, each once, after the works it covers and their copyright notices. It takes them from Cargo's sources, one license where a library offers a choice, and the standard text with the package's authors where a library names its license but ships no file. These licenses require their notices to travel with the program. Run on its own, the script also asks osv.dev for known security problems; do that before every release. Packing stops when a library has no license to pass on or isn't in the [list of libraries](libraries.md). Attach the zip to a GitHub release named after the version in `Cargo.toml`.
-
-Do not call egui `Context` or `Response` methods inside `data_mut`, `memory_mut` or `input` closures. The context lock then freezes the window.
-
 Check the use case of the changed feature on Windows. An agent startup test can check the program path and arguments with a test process. Actually continuing a conversation, the permission prompt and interruption are checked with that agent's own CLI. See the port's acceptance evidence in the [migration table](migration.md). In the results, say what you ran and what was left unverified.
+
+## Benchmarks with a real model
+
+`tests/local_benchmark.py` runs the same questions, coding tasks and two-session tasks as the Claude Code benchmarks, without the map (`SIECODE_NO_MAP=1`) and with it, and checks the results with hidden tests. The model follows SIECode's saved settings, and the script starts it with `siecode model`.
+
+- A loop guard stops a run that gets the same error eight times or goes past 120 calls or 20 minutes. A stopped run counts as failed, with its reason. The guard does not count repeats of the same call, because a progress line shows only the file: reading different lines of one file would look like a repeat. The agent has [a guard of its own](architecture.md#its-loop), so this one only stops runs that get past it.
+- **The same model in Claude Code:** set `ANTHROPIC_BASE_URL` to the llama-server address, give the model's name, and run one at a time (`BENCH_WORKERS=1`). That measures the same model with two agents.
+- **Codex:** a model named `gpt-...` runs the Claude Code benchmarks in Codex instead, through `tests/codex_agent.py`, with your Codex login and with Codex memories off. Its two-session runs keep their first session, so they appear in your Codex session list.
+- The benchmark copies share one Cargo build folder, so verification updates the times of a copy's source files before testing. Otherwise Cargo could reuse another copy's test binary.
+- `tests/readme_charts.py` draws the README's charts from the numbers in it, into `docs/images`. Update them there when the results change.
+
+## Packaging a release
+
+`python tests/package_release.py` builds the downloadable Windows program with the C runtime built in, so it runs without the Visual C++ runtime installed, and packs it into `target/package` with `LICENSE`, the README and `THIRD_PARTY_LICENSES.txt`. Attach the zip to a GitHub release named after the version in `Cargo.toml`.
+
+`tests/third_party.py` writes the last file: the licenses of the font, of Rust's own library and of every library compiled into the program, each once, after the works it covers and their copyright notices. These licenses require their notices to travel with the program. It takes them from Cargo's sources, one license where a library offers a choice, and the standard text with the package's authors where a library names its license but ships no file. Packing stops when a library has no license to pass on or isn't in the [list of libraries](libraries.md).
+
+Run on its own, the script also asks osv.dev for known security problems. Do that before every release.
