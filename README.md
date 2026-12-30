@@ -430,10 +430,11 @@ it: Tab completes, and the arrow keys bring back earlier commands. While a progr
 type goes to it. Click elsewhere to leave the terminal. Drag to select, then Ctrl+C or a right click
 copies; Ctrl+V or a right click with nothing selected pastes. Ctrl+C with nothing selected
 interrupts the running command, and the stop button ends the shell with everything it started and
-opens a new one in the same folder. The four corners in its heading show the same terminal over the
-whole window, where you type in it directly. **SETTINGS → TERMINALS** adds more, renames them and
-changes their order. The terminals belong to the project and stay when you switch conversations.
-The agents can read what they show, so you can ask about an error you see there. They can also run
+opens a new one in the same folder. The number in its heading is 1 while a command runs. The four
+corners beside it show the same terminal over the whole window, where you type in it directly.
+**SETTINGS → TERMINALS** adds more, renames them and changes their order. The terminals belong
+to the project and stay when you switch conversations. The agents can read what they show, so you
+can ask about an error you see there. They can also run
 commands in them, answer a program and open new terminals, for example to start a development
 server. You are asked first, and see everything they do. Closing SIECode while an agent works or
 something runs asks first. F11 toggles full screen. While an agent works, the mascot at the end of the

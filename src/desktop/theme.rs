@@ -377,8 +377,15 @@ pub fn single_line(
     painter.layout_job(job)
 }
 
-pub fn text_at(painter: &Painter, pos: Pos2, text: &str, size: f32, color: Color32) -> Rect {
-    painter.text(pos, Align2::LEFT_CENTER, text, font(size), color)
+/// One line at the left of `rect` and in the middle of its height, shortened to its width.
+fn line_in(painter: &Painter, rect: Rect, text: &str, size: f32, color: Color32) {
+    let galley = single_line(painter, text, size, color, rect.width());
+    let top = rect.center().y - galley.size().y / 2.0;
+    painter.galley(pos2(rect.left(), top), galley, color);
+}
+
+pub fn text_at(painter: &Painter, pos: Pos2, text: &str, size: f32, color: Color32) {
+    painter.text(pos, Align2::LEFT_CENTER, text, font(size), color);
 }
 
 /// One line that keeps the end of a path, which tells projects and files apart.
@@ -870,16 +877,9 @@ pub fn full_view(
 
 /// The title of a full view, in what is left of its header row.
 pub fn view_title(ui: &Ui, text: &str) {
-    let galley = single_line(
-        ui.painter(),
-        text,
-        19.0,
-        colors().body,
-        ui.available_width(),
-    );
-    let rect = ui.max_rect();
-    let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, colors().body);
+    let row = ui.max_rect();
+    let left = row.with_max_x(row.left() + ui.available_width());
+    line_in(ui.painter(), left, text, 19.0, colors().body);
 }
 
 /// An icon button without a border, in the same box as the framed ones.
@@ -904,15 +904,9 @@ pub fn bare_icon_button(
     response.on_hover_text(hint)
 }
 
-/// The title of a side panel section: conversations, changes or activity.
-pub fn heading(ui: &Ui, rect: Rect, title: &str) -> Rect {
-    text_at(
-        ui.painter(),
-        rect.left_center(),
-        title,
-        HEADING,
-        colors().text,
-    )
+/// The title of a side panel section: conversations, changes, activity or a terminal's name.
+pub fn heading(ui: &Ui, rect: Rect, title: &str) {
+    line_in(ui.painter(), rect, title, HEADING, colors().text);
 }
 
 pub struct Button<'a> {
@@ -1121,8 +1115,8 @@ pub fn toggle_sign(open: bool) -> (Icon, &'static str) {
     }
 }
 
-/// A section's heading with its count and its signs, the first at the right edge. Tells which
-/// one was clicked.
+/// A section's heading with its count and its signs: the first at the right edge, the count
+/// beside it, then the others. The title gets the room that is left. Tells which sign was clicked.
 pub fn section_heading(
     ui: &mut Ui,
     rect: Rect,
@@ -1131,7 +1125,6 @@ pub fn section_heading(
     signs: &[(Icon, &str)],
 ) -> Option<usize> {
     let rect = rect.translate(vec2(0.0, 1.0));
-    heading(ui, rect, title);
     // The minus, the widest sign, ends where the panel's content ends.
     let mut center = pos2(rect.right() - 7.0, rect.center().y);
     let mut clicked = None;
@@ -1142,16 +1135,21 @@ pub fn section_heading(
                 ui.ctx().request_repaint();
             }
             center.x -= BOX;
+            if index == 0 {
+                // In every heading at the same place, whatever other signs it has.
+                let counted = ui.painter().text(
+                    pos2(center.x + BOX / 2.0 - 8.0, center.y),
+                    egui::Align2::RIGHT_CENTER,
+                    count,
+                    font(19.0),
+                    colors().muted,
+                );
+                center.x = counted.left() - 8.0 - BOX / 2.0;
+            }
         }
     });
-    // Counted from the signs, so the headings' lengths do not move the numbers.
-    ui.painter().text(
-        pos2(center.x + BOX / 2.0 - 8.0, center.y),
-        egui::Align2::RIGHT_CENTER,
-        count,
-        font(19.0),
-        colors().muted,
-    );
+    // A sign is smaller than its box, so the title may reach a little into the last one's.
+    heading(ui, rect.with_max_x(center.x + BOX / 2.0 + 4.0), title);
     clicked
 }
 
@@ -1166,10 +1164,8 @@ pub fn option(ui: &mut Ui, text: &str, active: bool) -> bool {
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(row, 0.0, fill);
-    let galley = single_line(ui.painter(), text, 20.0, colors().text, row.width() - 12.0);
-    let top = row.center().y - galley.size().y / 2.0;
-    ui.painter()
-        .galley(pos2(row.left() + 6.0, top), galley, colors().text);
+    let inside = row.shrink2(vec2(6.0, 0.0));
+    line_in(ui.painter(), inside, text, 20.0, colors().text);
     let kind = WidgetType::SelectableLabel;
     response.widget_info(|| WidgetInfo::selected(kind, true, active, text));
     response.clicked()

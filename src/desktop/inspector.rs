@@ -132,17 +132,13 @@ impl Workspace {
                 split = inner.bottom() - head_of(terminals);
             }
             let head = next_head(ui, inner, split);
-            let count = if pane.terminal.command().is_some() {
-                "1"
-            } else {
-                ""
-            };
+            let count = usize::from(pane.terminal.command().is_some()).to_string();
             let signs = [
                 theme::toggle_sign(pane.open),
                 (Icon::FullView, "Show over the whole window"),
             ];
             let clicked = ui.push_id(("terminal", index), |ui| {
-                theme::section_heading(ui, head, &pane.terminal.name, count, &signs)
+                theme::section_heading(ui, head, &pane.terminal.name, &count, &signs)
             });
             if clicked.inner == Some(1) {
                 pane.view.take_keyboard = true;
