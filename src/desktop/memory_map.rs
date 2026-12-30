@@ -8,7 +8,7 @@
 use super::settings;
 use super::theme::{self, button, pixel};
 use crate::code_map::Graph;
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 /// The distance the layout keeps between cells.
 const SPACING: f32 = 46.0;

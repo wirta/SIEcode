@@ -5,7 +5,6 @@
 use super::chat::Body;
 use super::{Output, Provider, Workspace};
 use crate::agent_process;
-use eframe::egui;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 

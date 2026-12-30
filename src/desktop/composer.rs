@@ -4,9 +4,7 @@
 //! The prompt field, its attachments and the buttons beside it.
 use super::theme::{self, Icon, button, icon_button};
 use super::{Provider, Workspace};
-use eframe::egui::{
-    self, Align2, Color32, Galley, Rect, Sense, Stroke, Ui, pos2, text::LayoutJob, vec2,
-};
+use egui::{self, Align2, Color32, Galley, Rect, Sense, Stroke, Ui, pos2, text::LayoutJob, vec2};
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 

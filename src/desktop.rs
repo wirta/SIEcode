@@ -5,6 +5,7 @@
 mod chat;
 mod composer;
 mod debug;
+mod direct3d;
 mod file_dialog;
 mod inspector;
 mod mascot;
@@ -15,6 +16,7 @@ mod shell;
 mod terminal_view;
 mod theme;
 mod titlebar;
+mod window;
 
 use crate::local_agent::{Entry, Transcript};
 use crate::local_model::{Model, Problem, Progress};
@@ -24,7 +26,7 @@ use crate::{
     Agent, Session, agent_bridge, file_review, local_agent, local_model, memory, project_directory,
 };
 use chat::{Body, Message};
-use eframe::egui::{self, Rect, pos2, vec2};
+use egui::{self, Rect, pos2, vec2};
 use file_dialog::Wanted;
 use inspector::{Activity, Change, Level};
 use std::path::{Path, PathBuf};
@@ -443,34 +445,12 @@ fn window_title(project: Option<&Path>) -> String {
 
 pub fn run(project: Option<PathBuf>) -> Result<(), String> {
     leave_own_console();
-    let icon =
-        eframe::icon_data::from_png_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/window.png")))
-            .map_err(|error| error.to_string())?;
     let title = window_title(project.as_deref());
-    let options = |renderer| eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(&title)
-            .with_decorations(false)
-            .with_icon(icon.clone())
-            .with_inner_size([1250.0, 800.0])
-            .with_min_inner_size([750.0, 530.0]),
-        renderer,
-        wgpu_options: direct3d(),
-        event_loop_builder: Some(Box::new(|builder| {
-            use winit::platform::windows::EventLoopBuilderExtWindows;
-            builder.with_msg_hook(paste_hook);
-        })),
-        ..Default::default()
-    };
-    // Direct3D 12 through wgpu draws a frame with a fraction of the processor time OpenGL
-    // takes on some drivers. A machine where it cannot start gets OpenGL, as does anyone
-    // who sets SIECODE_RENDERER=glow.
-    if std::env::var("SIECODE_RENDERER").as_deref() != Ok("glow")
-        && open_window(options(eframe::Renderer::Wgpu), project.clone()).is_ok()
-    {
-        return Ok(());
-    }
-    open_window(options(eframe::Renderer::Glow), project)
+    window::run(&title, paste_hook, move |ctx, window| {
+        titlebar::keep_frame_while_minimized(window);
+        let mut workspace = Workspace::open(ctx, project);
+        move |ctx: &egui::Context| workspace.update(ctx)
+    })
 }
 
 /// Set when Ctrl+V or Shift+Insert is pressed. egui hears of a paste only when the clipboard
@@ -541,67 +521,30 @@ fn save_pasted(image: arboard::ImageData, folder: &Path) -> Result<PathBuf, Stri
     Ok(path)
 }
 
-/// wgpu limited to Direct3D 12. Left to choose, it takes Vulkan where the driver has it: a
-/// Vulkan window is not composed with the desktop, so it stutters when moved, and it loads
-/// every backend's driver beside it, which tripled the memory in use. The integrated GPU
-/// is preferred, as a window needs no more, and one drawn on the other GPU of a laptop is
-/// copied to the screen's every frame.
-fn direct3d() -> eframe::egui_wgpu::WgpuConfiguration {
-    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
-    use eframe::wgpu;
-    let setup = WgpuSetupCreateNew::default();
-    WgpuConfiguration {
-        wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {
-            instance_descriptor: wgpu::InstanceDescriptor {
-                backends: wgpu::Backends::DX12,
-                ..setup.instance_descriptor
-            },
-            power_preference: wgpu::PowerPreference::LowPower,
-            // A window's few textures need no large blocks reserved in advance.
-            device_descriptor: std::sync::Arc::new(move |adapter| wgpu::DeviceDescriptor {
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
-                ..(setup.device_descriptor)(adapter)
-            }),
-            ..setup
-        }),
-        ..WgpuConfiguration::default()
+impl Workspace {
+    fn open(ctx: &egui::Context, project: Option<PathBuf>) -> Self {
+        let settings = crate::model_settings::ModelSettings::load();
+        let chosen = settings.as_ref().map(|settings| settings.theme.as_str());
+        theme::install(ctx, theme::Theme::from_key(chosen.unwrap_or("")));
+        let mut workspace = Self::default();
+        workspace.composer_height = composer::HEIGHT;
+        workspace.probe = Probe::start(ctx);
+        workspace.requested_scale = std::env::var("SIECODE_UI_SCALE")
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| (0.75..=2.5).contains(value));
+        match settings {
+            Ok(settings) => workspace.preferences.model = settings,
+            Err(error) => workspace.fail(error),
+        }
+        if let Some(project) = project {
+            workspace.set_project(ctx, project);
+        }
+        workspace
     }
-}
 
-fn open_window(options: eframe::NativeOptions, project: Option<PathBuf>) -> Result<(), String> {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    eframe::run_native(
-        "SIECode",
-        options,
-        Box::new(move |cc| {
-            let settings = crate::model_settings::ModelSettings::load();
-            let chosen = settings.as_ref().map(|settings| settings.theme.as_str());
-            theme::install(&cc.egui_ctx, theme::Theme::from_key(chosen.unwrap_or("")));
-            if let RawWindowHandle::Win32(window) = cc.window_handle()?.as_raw() {
-                titlebar::keep_frame_while_minimized(window.hwnd.get() as _);
-            }
-            let mut workspace = Workspace::default();
-            workspace.composer_height = composer::HEIGHT;
-            workspace.probe = Probe::start(&cc.egui_ctx);
-            workspace.requested_scale = std::env::var("SIECODE_UI_SCALE")
-                .ok()
-                .and_then(|value| value.parse::<f32>().ok())
-                .filter(|value| (0.75..=2.5).contains(value));
-            match settings {
-                Ok(settings) => workspace.preferences.model = settings,
-                Err(error) => workspace.fail(error),
-            }
-            if let Some(project) = project {
-                workspace.set_project(&cc.egui_ctx, project);
-            }
-            Ok(Box::new(workspace))
-        }),
-    )
-    .map_err(|error| error.to_string())
-}
-
-impl eframe::App for Workspace {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    /// Draw a frame.
+    fn update(&mut self, ctx: &egui::Context) {
         if let Some(scale) = self.requested_scale
             && let Some(native) = ctx.input(|input| input.viewport().native_pixels_per_point)
         {
@@ -661,9 +604,7 @@ impl eframe::App for Workspace {
         // A paste the composer did not take in this frame is not kept for a later one.
         PASTE.store(false, Ordering::Relaxed);
     }
-}
 
-impl Workspace {
     /// Widths of the conversation list and the inspector. An open panel always stays
     /// visible, and the chat gives up its width in a small window.
     fn panel_widths(&self, screen: f32) -> (f32, f32) {

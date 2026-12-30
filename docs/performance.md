@@ -13,33 +13,54 @@ Record the test machine, versions, method, number of repeats, and the median and
 
 Private projects are mentioned here only in general terms, without their names, files or figures.
 
+## The window's own drawing, 30 December 2026
+
+After 0.15.3, not released yet. "Before" draws with `wgpu`, "after" with `desktop::direct3d`.
+Everything else is the same. Windows 11 build 26300, Intel UHD 620, release profile.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Own memory at the start screen | 114 MB | 15 MB |
+| Working set at the start screen | 137 MB | 45 MB |
+| Graphics memory, which is shared with the system here | 105 MB | 17 MB |
+| Growth in ten minutes of constant redrawing | 7.5 MB | none |
+| From process start to a visible window, median of ten | 370 ms | 177 ms |
+| Size of `siecode.exe` | 18.4 MB | 13.5 MB |
+
+Ten minutes after, memory had moved between 16.7 and 16.9 MB without a direction. The growth before
+was about 210 bytes for each redraw. The [architecture](architecture.md#the-window) tells where it
+came from.
+
 ## The terminal, 30 December 2026
 
 After 0.15.3, not released yet. Windows 11 build 26300, release profile, a window of 1875 by 1200
-pixels. Processor time is of one core, over three seconds, in two runs.
+pixels. Processor time is of one core, over three seconds, in two runs. "Before" and "after" are the
+two ways of drawing above.
 
-| State | Processor time |
-| --- | ---: |
-| Terminal open, nothing running | 0% |
-| A line that changes 10 times a second, in the panel | 7-8% |
-| The same over the whole window | 10-12% |
-| 60 times a second, over the whole window | 26-27% |
-| The same with the window minimized | 1% |
-| The same with the right panel hidden | 2-3% |
+| State | Before | After |
+| --- | ---: | ---: |
+| Terminal open, nothing running | 0% | 0% |
+| A line that changes 10 times a second, in the panel | 4-5% | 3-4% |
+| The same over the whole window | 4% | 3-5% |
+| 60 times a second, over the whole window | 13-15% | 10-12% |
+| The same with the window minimized | under 1% | under 1% |
+| The same with the right panel hidden | under 1% | 1% |
+
+A few hours earlier the same program needed about twice the time in the "before" column, so only
+figures measured one after the other can be compared.
 
 Each change draws the whole window again, which is most of the cost. SIECode's own memory was
-114 MB before the terminal was opened and 121 MB after 100,000 lines of output. The shell is a
-process of its own and is not counted. The fonts of Windows are mapped, so they added nothing
-that could be measured: 0.15.2 and the new version both held 112 MB at the start screen.
+16 MB with the terminal open and 23 MB after 100,000 lines of output. The shell is a process of its
+own and is not counted. The fonts of Windows are mapped, so they added nothing that could be measured.
 
 The time to show long output, against Windows' own console with a window of its own size
 (120 by 30 characters, SIECode's 174 by 37), in two runs:
 
-| Output | Windows' console | SIECode |
-| --- | ---: | ---: |
-| `type` of a file with 60,000 lines | 5.9 and 6.4 s | 8.2 and 8.5 s |
-| 20,000 numbers from PowerShell | 4.4 and 4.4 s | 6.0 and 6.3 s |
-| 20,000 lines from Python, one by one | 1.6 and 1.7 s | 2.4 and 2.4 s |
+| Output | Windows' console | Before | After |
+| --- | ---: | ---: | ---: |
+| `type` of a file with 60,000 lines | 4.5 and 5.6 s | 7.0 and 7.1 s | 7.2 and 7.6 s |
+| 20,000 numbers from PowerShell | 3.6 and 3.6 s | 5.1 and 5.2 s | 5.0 and 5.2 s |
+| 20,000 lines from Python, one by one | 1.3 and 1.3 s | 1.8 and 2.0 s | 2.0 and 2.0 s |
 
 Everything SIECode shows has first gone through the same Windows console. With the section
 closed, so that nothing was drawn, an earlier build took 7.7 s for the file, against 9.1 s when it

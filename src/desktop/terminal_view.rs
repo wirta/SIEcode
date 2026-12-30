@@ -10,7 +10,7 @@ use super::theme;
 use crate::pty::Size;
 use crate::terminal::screen::{Modes, Mouse, Screen, Shape};
 use crate::terminal::{Cell, Color, Style, Terminal};
-use eframe::egui::{
+use egui::{
     self, Color32, Event, FontId, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, Ui, Vec2,
     emath::GuiRounding as _,

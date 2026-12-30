@@ -9,7 +9,7 @@ use super::{Permission, Provider, Workspace};
 use crate::local_model::Problem;
 use crate::memory;
 use crate::win32::plain_path;
-use eframe::egui::{
+use egui::{
     self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
     text::{LayoutJob, TextFormat},
     vec2,

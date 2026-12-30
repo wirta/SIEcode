@@ -4,7 +4,7 @@
 //! The conversation: messages, tool steps and the reply being written.
 use super::mascot::{self, Busy};
 use super::theme::{self, format, pixel};
-use eframe::egui::{
+use egui::{
     self, Color32, RichText, Sense, Stroke, Ui,
     text::{LayoutJob, TextFormat},
     vec2,

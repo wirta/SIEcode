@@ -25,13 +25,12 @@ similar = "2"
 ureq = { version = "3.5.2", default-features = false, features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
-# Already in eframe's build: reads a pasted image, which egui passes on only as text.
+# Already in egui-winit's build: reads a pasted image, which egui passes on only as text.
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
-eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "wgpu"] }
-# eframe's wgpu leaves out Direct3D 12; this turns it on. No other crate of its own.
-wgpu = { version = "24.0.5", default-features = false, features = ["dx12"] }
-# Already in eframe's build: its message hook sees Ctrl+V when the clipboard holds no text.
-winit = { version = "0.30.13", default-features = false }
+egui = { version = "0.31.1", default-features = false, features = ["default_fonts"] }
+# What the user does in a winit window, as egui takes it.
+egui-winit = { version = "0.31.1", default-features = false, features = ["clipboard", "links"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]

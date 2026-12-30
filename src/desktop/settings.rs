@@ -12,7 +12,7 @@ use crate::labels::{self, Entry, Label, Survey};
 use crate::local_model::{self, Problem};
 use crate::model_settings::{Endpoint, ModelSettings, Sampling, server_address};
 use crate::project_search::{self, Part, Usage};
-use eframe::egui::{self, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{self, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::str::FromStr;

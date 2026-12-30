@@ -7,7 +7,7 @@ use super::{Workspace, chat, terminal_view};
 use crate::file_review::{self, Decision};
 use crate::processes::View;
 use crate::terminal::Terminal;
-use eframe::egui::{
+use egui::{
     self, Rect, Sense, Stroke, Ui, pos2,
     text::{LayoutJob, TextFormat},
     vec2,

@@ -2,16 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! What every call to Windows' own functions needs.
-use std::ffi::OsStr;
+use std::ffi::{OsStr, c_void};
 use std::fs::File;
 use std::io::{Error, Result};
+use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY,
 };
-use windows_sys::core::HRESULT;
+use windows_sys::core::{GUID, HRESULT};
 
 /// Text as Windows' functions take it: UTF-16 that ends in a zero.
 pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
@@ -61,4 +62,47 @@ pub fn succeeded(result: i32) -> Result<()> {
         return Err(Error::last_os_error());
     }
     Ok(())
+}
+
+/// A COM object as Windows' functions take it.
+pub type This = *mut c_void;
+
+/// A COM object of SIECode's, which is let go of when this is dropped. It points to the table of
+/// its methods, whose layout is `T`.
+pub struct Object<T>(pub This, PhantomData<T>);
+
+impl<T> Object<T> {
+    /// The object that a function of Windows made and gave to the caller.
+    pub fn new(object: This) -> Self {
+        Self(object, PhantomData)
+    }
+
+    /// The object that `create` puts in the place it is given.
+    pub fn from(create: impl FnOnce(*mut This) -> HRESULT) -> Result<Self> {
+        let mut object = std::ptr::null_mut();
+        check(create(&mut object))?;
+        Ok(Self::new(object))
+    }
+
+    pub fn table(&self) -> &T {
+        unsafe { &**self.0.cast::<*const T>() }
+    }
+}
+
+impl<T> Drop for Object<T> {
+    fn drop(&mut self) {
+        // Every object's table starts with the same three methods.
+        unsafe {
+            let base = &**self.0.cast::<*const Base>();
+            (base.release)(self.0);
+        }
+    }
+}
+
+/// `IUnknown`, what every COM object starts with.
+#[repr(C)]
+pub struct Base {
+    pub query: unsafe extern "system" fn(This, *const GUID, *mut This) -> HRESULT,
+    skipped: usize,
+    release: unsafe extern "system" fn(This) -> u32,
 }

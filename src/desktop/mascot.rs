@@ -7,7 +7,7 @@
 use super::overview::Kind;
 use super::theme;
 use crate::artwork::Drawing;
-use eframe::egui::{Painter, Pos2, Rect, Sense, Ui, pos2, vec2};
+use egui::{Painter, Pos2, Rect, Sense, Ui, pos2, vec2};
 use std::sync::LazyLock;
 use std::time::Duration;
 

@@ -3,7 +3,7 @@
 
 //! What a terminal sends its program for the keyboard and the mouse, as xterm does.
 use crate::terminal::screen::Modes;
-use eframe::egui::{Key, Modifiers, PointerButton};
+use egui::{Key, Modifiers, PointerButton};
 
 /// Shift, Alt and Ctrl as sequences count them.
 fn held(modifiers: Modifiers) -> u8 {

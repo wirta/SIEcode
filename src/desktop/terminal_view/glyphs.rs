@@ -3,7 +3,7 @@
 
 //! Characters that programs build pictures of: lines, blocks and dots. They must meet from
 //! cell to cell without gaps, so they are drawn to fill their cell instead of taken from a font.
-use eframe::egui::{Color32, Painter, Rect, Stroke, emath::GuiRounding as _, lerp, pos2, vec2};
+use egui::{Color32, Painter, Rect, Stroke, emath::GuiRounding as _, lerp, pos2, vec2};
 
 /// The line characters U+2500 to U+257F by their arms to the left, right, up and down, two bits
 /// for each: none, light, heavy or double. Made from the characters' Unicode names. Dashed ones

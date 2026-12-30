@@ -4,7 +4,7 @@
 //! The window's own frame in place of the system title bar: moving, resizing and the
 //! minimize, maximize and close buttons, and full screen with F11.
 use super::theme::{self, Icon};
-use eframe::egui::{
+use egui::{
     self, Color32, CursorIcon, Rect, ResizeDirection, Sense, Stroke, StrokeKind, Ui,
     ViewportCommand, pos2, vec2,
 };
@@ -85,12 +85,6 @@ fn toggle_fullscreen(ui: &Ui) {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
-        // A window of exactly the screen's size makes the OpenGL driver bypass the desktop,
-        // which can hide dialogs and screen captures. One more row of pixels prevents it.
-        if let Some(size) = ui.input(|input| input.viewport().monitor_size) {
-            let row = vec2(0.0, 1.0 / ctx.pixels_per_point());
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size + row));
-        }
     }
 }
 

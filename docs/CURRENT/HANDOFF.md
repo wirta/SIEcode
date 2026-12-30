@@ -33,6 +33,19 @@ without a new library.
   the whole window.
 - Agents read the terminals through the map as before.
 
+And also not released yet: **the window draws itself**, which ends the memory leak.
+
+- Up to 0.15.3 the window's memory grew by about 210 bytes with every redraw.
+  `wgpu` made two new buffers each time, and Intel's graphics driver keeps 87 bytes
+  for each, even after it was given back.
+- `desktop::window` now runs the window and `desktop::direct3d` draws it with
+  Direct3D 11, with two buffers that are used again
+  (see the [architecture](../architecture.md#the-window)). `eframe`, `wgpu` and
+  OpenGL are gone, and with them 54 of 161 libraries. `egui` still lays out the
+  interface and `winit` still opens the window.
+- `SIECODE_RENDERER=software` draws on the processor, as does a computer without a
+  working graphics card. The value `glow` is gone.
+
 What 0.15.2 brought:
 
 - **The check of a commit.** After a command that commits, the agent is told
@@ -138,12 +151,26 @@ incomplete, and cost the same where it was complete.
 The terminal was checked in the running window: PowerShell, Python, `git log`,
 Claude Code and Codex with a new line by Shift+Enter, selecting and copying,
 the wheel and clicks in a program that follows the mouse, changes of width,
-stopping, closing with and without a running command, all three themes and
-OpenGL. Its speed and cost are in
-[performance](../performance.md#the-terminal-30-december-2026).
+stopping, closing with and without a running command, and all three themes. Its
+speed and cost are in [performance](../performance.md#the-terminal-30-december-2026).
+
+The new drawing was compared with the old in the running window: no colour differs
+by more than one step of 255. Two tests read back what the card drew, one of them
+after the card was lost. Checked in the running window: full screen, maximizing, several sizes,
+24 openings from the taskbar, sizing in Windows' own loop, the question before
+closing, the file dialog, a pasted image, settings, the large terminal and drawing
+on the processor. Its memory, speed and start time are in
+[performance](../performance.md#the-windows-own-drawing-30-december-2026). With this
+code formatting and Clippy are clean and 255 Rust tests passed, with eight ignored.
+osv.dev could not be reached, so `tests/third_party.py` has to run again before a
+release. No library was added or changed version.
 
 Not verified:
 
+- The new drawing on graphics cards other than Intel UHD 620, on Windows 10, and
+  through a real update of the graphics driver.
+- Pasting text into the terminal with the right mouse button, since the window
+  became SIECode's own.
 - The terminal with a PowerShell profile of the user's own, and with an input
   method for Chinese, Japanese or Korean. A prompt changed in the shell, as a
   Python environment does, is tested in code.
@@ -176,14 +203,10 @@ Not verified:
 
 ## Next
 
-1. **The memory leak.** With Intel's graphics driver the window's memory grows by
-   about 210 bytes with every redraw, 7.5 MB in ten minutes of constant redrawing.
-   `egui-wgpu` makes two new buffers for each redraw, and the driver keeps 87 bytes
-   for each, even after it was given back. Using the same buffers again stops it. The
-   newest `egui-wgpu` still makes new ones. Planned: drawing code of our own, tried
-   on Windows first, instead of an edited copy of the library.
-2. **The terminal's input field**, designed in the
-   [architecture](../architecture.md#next-the-input-field). It comes after the leak.
+1. **The terminal's input field**, designed in the
+   [architecture](../architecture.md#next-the-input-field).
+2. **macOS and Linux.** The [window](../architecture.md#the-window) needs a painter
+   for each, and the terminal its pseudo console and a hook for the shell.
 
 ## Postponed by the user's agreement
 
@@ -213,7 +236,7 @@ for the edit check.
 
 ## Resume here
 
-Nothing is half done. The terminal waits for the user's trial and a release.
-After it comes the port to macOS and Linux. The largest known gap is that
+Nothing is half done. The terminal and the window's own drawing wait for the user's
+trial and a release. The largest known gap is that
 `impact` is slow in large C# projects. A release raises only the last number;
 the user decides when the others change.

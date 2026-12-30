@@ -56,7 +56,7 @@ pub fn span(time: Duration) -> String {
 /// What a row of the overview shows; it is drawn like an event.
 fn row(key: impl std::hash::Hash, glyph: &'static str, text: String, time: String) -> Activity {
     Activity {
-        id: eframe::egui::Id::new(("overview", key)).value(),
+        id: egui::Id::new(("overview", key)).value(),
         glyph,
         text,
         detail: String::new(),

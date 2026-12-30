@@ -3,8 +3,8 @@
 
 //! Windows' own dialog for choosing files or a folder. It is a COM object, which `windows-sys`
 //! doesn't describe, so the tables of methods it has are written down here.
-use crate::win32::{check, wide};
-use std::ffi::{OsString, c_void};
+use crate::win32::{Base, Object, This, check, wide};
+use std::ffi::OsString;
 use std::io::Result;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -106,41 +106,6 @@ impl Drop for Com {
     fn drop(&mut self) {
         unsafe { CoUninitialize() };
     }
-}
-
-type This = *mut c_void;
-
-/// A COM object: it points to the table of its methods, whose layout is `T`.
-struct Object<T>(This, std::marker::PhantomData<T>);
-
-impl<T> Object<T> {
-    /// The object that `create` puts in the place it is given.
-    fn from(create: impl FnOnce(*mut This) -> HRESULT) -> Result<Self> {
-        let mut object = std::ptr::null_mut();
-        check(create(&mut object))?;
-        Ok(Self(object, std::marker::PhantomData))
-    }
-
-    fn table(&self) -> &T {
-        unsafe { &**self.0.cast::<*const T>() }
-    }
-}
-
-impl<T> Drop for Object<T> {
-    fn drop(&mut self) {
-        // Every object's table starts with the same three methods.
-        unsafe {
-            let base = &**self.0.cast::<*const Base>();
-            (base.release)(self.0);
-        }
-    }
-}
-
-/// `IUnknown`. The names of the skipped methods are in Microsoft's `ShObjIdl_core.h`.
-#[repr(C)]
-struct Base {
-    skipped: [usize; 2],
-    release: unsafe extern "system" fn(This) -> u32,
 }
 
 /// The identifier of `IFileOpenDialog`.
