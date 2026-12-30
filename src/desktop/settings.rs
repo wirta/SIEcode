@@ -912,7 +912,7 @@ fn terminals(ui: &mut Ui, available: &Available) -> Option<Action> {
     title(ui, "TERMINALS");
     notice(
         ui,
-        "Each terminal is a section of the right panel with its own PowerShell in the project folder. Click it to type. The button at its lower right shows it over the whole window. Agents can read what the terminals show, so you can ask them about an error you see there.",
+        "Each terminal is a section of the right panel with its own PowerShell in the project folder. Click it to type. The four corners in its heading show it over the whole window. Agents can read what the terminals show, so you can ask them about an error you see there.",
     );
     notice(
         ui,

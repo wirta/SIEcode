@@ -162,21 +162,27 @@ impl Workspace {
             } else {
                 ""
             };
-            let toggled = ui.push_id(("terminal", index), |ui| {
-                theme::collapsible_heading(ui, head, &pane.terminal.name, count, pane.open)
+            let signs = [
+                theme::toggle_sign(pane.open),
+                (Icon::FullView, "Show over the whole window"),
+            ];
+            let clicked = ui.push_id(("terminal", index), |ui| {
+                theme::section_heading(ui, head, &pane.terminal.name, count, &signs)
             });
-            if toggled.inner {
-                toggled_terminal = Some(index);
+            match clicked.inner {
+                Some(0) => toggled_terminal = Some(index),
+                Some(_) => {
+                    pane.view.take_keyboard = true;
+                    self.inspector.large = Some(pane.terminal.name.clone());
+                }
+                None => {}
             }
             split = head.bottom() + height(pane.open);
             let large = self.inspector.large.as_ref() == Some(&pane.terminal.name);
             if pane.open && !large {
                 let rect = Rect::from_min_max(head.left_bottom(), pos2(inner.right(), split));
                 let mut ui = theme::area(ui, rect, &pane.terminal.name, theme::column());
-                if terminal_section(&mut ui, rect, pane) {
-                    pane.view.take_keyboard = true;
-                    self.inspector.large = Some(pane.terminal.name.clone());
-                }
+                terminal_section(&mut ui, rect, pane);
             }
         }
         let view = &mut self.inspector;
@@ -517,9 +523,8 @@ fn next_head(ui: &Ui, inner: Rect, split: f32) -> Rect {
     )
 }
 
-/// A terminal in its section, and below it what runs there, with buttons that open it over the
-/// whole window and stop what runs. True when it is to be opened large.
-fn terminal_section(ui: &mut Ui, rect: Rect, pane: &mut Pane) -> bool {
+/// A terminal in its section, and below it what runs there, with a button that stops it.
+fn terminal_section(ui: &mut Ui, rect: Rect, pane: &mut Pane) {
     const ROW: f32 = theme::BUTTON_HEIGHT;
     let row = Rect::from_min_max(
         pos2(rect.left(), rect.bottom() - ROW - theme::GAP),
@@ -529,8 +534,6 @@ fn terminal_section(ui: &mut Ui, rect: Rect, pane: &mut Pane) -> bool {
     terminal_view::show(ui, body, &mut pane.terminal, &mut pane.view);
     let mut row = theme::area(ui, row, "row", theme::row_right());
     row.spacing_mut().item_spacing.x = theme::GAP;
-    let hint = "Open over the whole window";
-    let large = theme::icon_button(&mut row, Icon::Maximize, ROW, true, hint).clicked();
     if stop_button(&mut row, ROW) {
         pane.terminal.stop();
         pane.view.take_keyboard = true;
@@ -546,7 +549,6 @@ fn terminal_section(ui: &mut Ui, rect: Rect, pane: &mut Pane) -> bool {
     };
     let top = left.y - galley.size().y / 2.0;
     row.painter().galley(pos2(left.x, top), galley, color);
-    large
 }
 
 fn stop_button(ui: &mut Ui, size: f32) -> bool {

@@ -665,6 +665,8 @@ pub enum Icon {
     Minimize,
     Maximize,
     Restore,
+    /// Four corners: show over the whole window.
+    FullView,
     Close,
     /// A box with its lid: put a conversation away.
     Archive,
@@ -768,6 +770,17 @@ fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, color: Color32, text: 
             line(at(-2.0, -6.0), at(6.0, -6.0));
             line(at(6.0, -6.0), at(6.0, 2.0));
             line(at(6.0, 2.0), at(2.0, 2.0));
+        }
+        // As wide as the minus it stands beside, with its line; a corner is a third of a side.
+        Icon::FullView => {
+            let side = sign_length(14.0, text);
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let corner = center + vec2(x, y) * (side / 2.0);
+                for arm in [vec2(side / 3.0, LINE), vec2(LINE, side / 3.0)] {
+                    let rect = Rect::from_two_pos(corner, corner - vec2(x, y) * arm);
+                    painter.rect_filled(rect, 0.0, color);
+                }
+            }
         }
         Icon::Close => {
             line(at(-5.0, -5.0), at(5.0, 5.0));
@@ -1072,30 +1085,50 @@ pub fn sections_bottom(panel: Rect) -> f32 {
 /// panel, which was laid out for the state before the click, so a frame is never shown half
 /// moved; the next frame shows the new state.
 pub fn collapsible_heading(ui: &mut Ui, rect: Rect, title: &str, count: &str, open: bool) -> bool {
-    let rect = rect.translate(vec2(0.0, 1.0));
-    heading(ui, rect, title);
-    let (icon, hint) = if open {
+    section_heading(ui, rect, title, count, &[toggle_sign(open)]) == Some(0)
+}
+
+/// The sign that opens and closes a section, with its hint.
+pub fn toggle_sign(open: bool) -> (Icon, &'static str) {
+    if open {
         (Icon::Minus, "Collapse")
     } else {
         (Icon::Plus, "Expand")
-    };
-    // The minus, the wider sign, ends where the panel's content ends.
-    let center = pos2(rect.right() - 7.0, rect.center().y);
-    // Counted from the button, so the headings' lengths do not move the numbers.
+    }
+}
+
+/// A section's heading with its count and its signs, the first at the right edge. Tells which
+/// one was clicked.
+pub fn section_heading(
+    ui: &mut Ui,
+    rect: Rect,
+    title: &str,
+    count: &str,
+    signs: &[(Icon, &str)],
+) -> Option<usize> {
+    let rect = rect.translate(vec2(0.0, 1.0));
+    heading(ui, rect, title);
+    // The minus, the widest sign, ends where the panel's content ends.
+    let mut center = pos2(rect.right() - 7.0, rect.center().y);
+    let mut clicked = None;
+    ui.push_id(title, |ui| {
+        for (index, (icon, hint)) in signs.iter().enumerate() {
+            if bare_icon_button(ui, *icon, center, true, hint).clicked() {
+                clicked = Some(index);
+                ui.ctx().request_repaint();
+            }
+            center.x -= BOX;
+        }
+    });
+    // Counted from the signs, so the headings' lengths do not move the numbers.
     ui.painter().text(
-        pos2(center.x - BOX / 2.0 - 8.0, center.y),
+        pos2(center.x + BOX / 2.0 - 8.0, center.y),
         egui::Align2::RIGHT_CENTER,
         count,
         font(19.0),
         colors().muted,
     );
-    let toggle = ui.push_id(title, |ui| {
-        bare_icon_button(ui, icon, center, true, hint).clicked()
-    });
-    if toggle.inner {
-        ui.ctx().request_repaint();
-    }
-    toggle.inner
+    clicked
 }
 
 /// One choice in an open list.

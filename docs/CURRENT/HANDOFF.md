@@ -24,7 +24,8 @@ without a new library.
 
 - The terminal section now runs PowerShell in a Windows pseudo console, so
   colours, single keys, full-screen programs, the mouse and Ctrl+C work, and
-  Claude Code and Codex run in it. A button shows it over the whole window.
+  Claude Code and Codex run in it. The four corners in its heading show it over
+  the whole window.
 - The owners are `pty`, `terminal` with its parser, screen, lines and log, and
   `desktop::terminal_view` (see the [architecture](../architecture.md#terminals)).
   The old terminal behind pipes and `processes::Session` are gone.
@@ -172,6 +173,17 @@ Not verified:
   one colour, and links cannot be clicked. A terminal always runs Windows' own
   PowerShell 5.1.
 - On SETTINGS > PROJECT a long row at a large text size cuts off the file count.
+
+## Next
+
+1. **The memory leak.** With Intel's graphics driver the window's memory grows by
+   about 210 bytes with every redraw, 7.5 MB in ten minutes of constant redrawing.
+   `egui-wgpu` makes two new buffers for each redraw, and the driver keeps 87 bytes
+   for each, even after it was given back. Using the same buffers again stops it. The
+   newest `egui-wgpu` still makes new ones. Planned: drawing code of our own, tried
+   on Windows first, instead of an edited copy of the library.
+2. **The terminal's input field**, designed in the
+   [architecture](../architecture.md#next-the-input-field). It comes after the leak.
 
 ## Postponed by the user's agreement
 
