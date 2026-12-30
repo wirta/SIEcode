@@ -268,7 +268,6 @@ impl Workspace {
                     "diff",
                     egui::ScrollArea::both().auto_shrink([false, false]),
                     diff(&change.diff),
-                    false,
                 );
             },
         );
@@ -578,17 +577,14 @@ fn diff(text: &str) -> LayoutJob {
 }
 
 /// Selectable code-like text on the dark background, scrolled within `area`.
-fn block(ui: &mut Ui, salt: &str, area: egui::ScrollArea, job: LayoutJob, wrap: bool) {
+fn block(ui: &mut Ui, salt: &str, area: egui::ScrollArea, job: LayoutJob) {
     egui::Frame::new()
         .fill(theme::colors().diff)
         .stroke(Stroke::new(theme::LINE, theme::colors().slate))
         .inner_margin(10)
         .show(ui, |ui| {
             theme::scroll(ui, salt, area, |ui| {
-                let label = egui::Label::new(job)
-                    .selectable(true)
-                    .sense(theme::drag_select(ui));
-                ui.add(if wrap { label.wrap() } else { label.extend() });
+                ui.add(theme::selectable(ui, job).extend());
                 ui.add_space(8.0);
             });
         });

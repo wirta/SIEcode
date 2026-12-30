@@ -797,12 +797,7 @@ impl Settings {
         });
         ui.add_space(8.0);
         let archive = pixel(&self.archive, 16.0).color(theme::colors().detail);
-        ui.add(
-            egui::Label::new(archive)
-                .selectable(true)
-                .sense(theme::drag_select(ui))
-                .wrap(),
-        );
+        ui.add(theme::selectable(ui, archive).wrap());
         action
     }
 

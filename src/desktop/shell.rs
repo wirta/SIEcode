@@ -446,7 +446,7 @@ impl Workspace {
                         .auto_shrink([false, true]),
                     |ui| {
                         let details = pixel(&approval.details, 19.0);
-                        ui.add(egui::Label::new(details).selectable(true).sense(theme::drag_select(ui)).wrap());
+                        ui.add(theme::selectable(ui, details).wrap());
                     },
                 );
                 ui.horizontal_wrapped(|ui| {

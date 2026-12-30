@@ -314,12 +314,7 @@ fn show(ui: &mut Ui, message: &mut Message) -> Option<PathBuf> {
                     ui.set_min_width(ui.available_width());
                     let mut job = LayoutJob::default();
                     job.append(text, 0.0, format(23.0, 29.9, theme::colors().body));
-                    ui.add(
-                        egui::Label::new(job)
-                            .wrap()
-                            .selectable(true)
-                            .sense(theme::drag_select(ui)),
-                    );
+                    ui.add(theme::selectable(ui, job).wrap());
                     if !pictures.is_empty() {
                         ui.add_space(theme::GAP);
                         ui.horizontal_wrapped(|ui| {
@@ -366,12 +361,7 @@ fn show(ui: &mut Ui, message: &mut Message) -> Option<PathBuf> {
             head(ui, "SIECODE", "/ ERROR", theme::colors().error);
             let mut job = LayoutJob::default();
             job.append(text, 0.0, format(23.0, 29.9, theme::colors().body));
-            ui.add(
-                egui::Label::new(job)
-                    .wrap()
-                    .selectable(true)
-                    .sense(theme::drag_select(ui)),
-            );
+            ui.add(theme::selectable(ui, job).wrap());
             ui.add_space(29.0);
         }
     }
@@ -427,21 +417,11 @@ fn step(ui: &mut Ui, name: &str, reference: &str, time: &str, shown: &Shown, ope
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             block(ui, 12, |ui| {
-                ui.add(
-                    egui::Label::new(pixel(shown.arguments, 18.0))
-                        .selectable(true)
-                        .sense(theme::drag_select(ui))
-                        .wrap(),
-                );
+                ui.add(theme::selectable(ui, pixel(shown.arguments, 18.0)).wrap());
                 if !shown.result.is_empty() {
                     ui.add_space(10.0);
                     ui.label(pixel("RESULT", 16.0).color(theme::colors().dim));
-                    ui.add(
-                        egui::Label::new(pixel(shown.result, 18.0))
-                            .selectable(true)
-                            .sense(theme::drag_select(ui))
-                            .wrap(),
-                    );
+                    ui.add(theme::selectable(ui, pixel(shown.result, 18.0)).wrap());
                 }
             });
         });
@@ -865,11 +845,7 @@ fn inline(ui: &mut Ui, mut input: &str, indent: f32, color: Color32) {
     }
     job.wrap.max_width = ui.available_width();
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
-    let response = ui.add(
-        egui::Label::new(galley.clone())
-            .selectable(true)
-            .sense(theme::drag_select(ui)),
-    );
+    let response = ui.add(theme::selectable(ui, galley.clone()));
     let at = response.rect.left_top();
     let pointer = response.hover_pos();
     if let Some(target) = pointer.and_then(|pointer| hovered_link(&galley, at, pointer, &links)) {
@@ -898,12 +874,7 @@ fn code_block(ui: &mut Ui, index: usize, code: &str) {
                 .min_scrolled_height(416.0)
                 .auto_shrink([false, true]),
             |ui| {
-                ui.add(
-                    egui::Label::new(highlight(code))
-                        .selectable(true)
-                        .sense(theme::drag_select(ui))
-                        .extend(),
-                );
+                ui.add(theme::selectable(ui, highlight(code)).extend());
                 ui.add_space(8.0);
             },
         );

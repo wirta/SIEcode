@@ -434,6 +434,13 @@ pub fn drag_select(ui: &Ui) -> Sense {
     }
 }
 
+/// A text that can be selected with the mouse. The caller tells whether its lines wrap.
+pub fn selectable(ui: &Ui, text: impl Into<egui::WidgetText>) -> egui::Label {
+    egui::Label::new(text)
+        .selectable(true)
+        .sense(drag_select(ui))
+}
+
 /// Show a scroll area whose bar appears while the content moves and then fades out. The
 /// bar also appears under the pointer, so it can be dragged.
 pub fn scroll<R>(
