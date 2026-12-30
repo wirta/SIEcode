@@ -336,7 +336,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Action::Mcp => {
-            mcp::serve(&project, std::io::stdin().lock(), std::io::stdout().lock())?;
+            mcp::serve(&project, std::io::stdin().lock(), std::io::stdout())?;
             Ok(ExitCode::SUCCESS)
         }
         Action::SourceSearch => {

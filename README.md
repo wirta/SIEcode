@@ -233,7 +233,7 @@ SIECode offers all of this as a single read-only tool over the
 [Model Context Protocol](https://modelcontextprotocol.io) (`siecode mcp`). It starts Claude Code
 and Codex with the tool attached and adds a short instruction to use it. Its own local agent
 runs models through llama-server or another OpenAI-compatible server and uses the same map and
-history.
+history. A second tool lets the agents work in the terminals you see in the window, after asking you.
 
 ### Native and light
 
@@ -431,9 +431,11 @@ type goes to it. Click elsewhere to leave the terminal. Drag to select, then Ctr
 copies; Ctrl+V or a right click with nothing selected pastes. Ctrl+C with nothing selected
 interrupts the running command, and the stop button ends the shell with everything it started and
 opens a new one in the same folder. The four corners in its heading show the same terminal over the
-whole window, where you type in it directly. **SETTINGS → TERMINALS** adds more. The terminals
-belong to the project and stay when you switch conversations, and the agents can read what they
-show, so you can ask about an error you see there. Closing SIECode while an agent works or something
+whole window, where you type in it directly. **SETTINGS → TERMINALS** adds more, renames them and
+changes their order. The terminals belong to the project and stay when you switch conversations.
+The agents can read what they show, so you can ask about an error you see there. They can also run
+commands in them, answer a program and open new terminals, for example to start a development
+server. You are asked first, and see everything they do. Closing SIECode while an agent works or something
 runs asks first. F11 toggles full screen. While an agent works, the mascot at the end of the
 conversation acts out what it does: it munches files it reads, digs when it searches, fidgets
 through test runs and ponders while it thinks. It dozes while only background commands run, and
@@ -482,7 +484,10 @@ When an agent asks for permission, you can allow the request once, **always** in
 (for example every `cargo test …` command, or all file edits), or **allow all in conversation**.
 Saved rules apply to the local agent, Codex and Claude Code alike, and are listed under
 **SETTINGS > PERMISSIONS**, where you can remove them. A command that chains, pipes or redirects
-is never covered by a saved rule. SIECode's own map never asks, because it only reads.
+is never covered by a saved rule. SIECode's own map never asks, because it only reads. In your
+terminals the same rules apply to an agent's commands, and text that it types to a running program is
+asked about every time. It may stop what an agent started there, but not your own program without
+asking.
 
 Every edit an agent makes is backed up and waits in **CHANGES** for you to approve or revert it.
 For long sessions, **SETTINGS > PERMISSIONS > Auto approve changes** approves them as each turn

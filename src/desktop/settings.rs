@@ -60,6 +60,8 @@ impl Client {
 pub(super) struct Settings {
     page: Page,
     pub model: ModelSettings,
+    /// A terminal's name, and the one being typed for it.
+    terminal_name: Option<(String, String)>,
     /// The external server's address and key while they are typed. They count from saving, so
     /// a half-typed address is never contacted.
     server: Option<String>,
@@ -133,6 +135,10 @@ pub(super) enum Action {
     /// Give the project another terminal, or take one away.
     AddTerminal,
     RemoveTerminal(String),
+    /// Give a terminal another name: the old one and what the user typed.
+    RenameTerminal(String, String),
+    /// Let two terminals change places, counted from the top.
+    SwapTerminals(usize, usize),
 }
 
 /// The files the local model's settings name.
@@ -304,7 +310,7 @@ impl Settings {
                             Page::Codex => self.codex(ui, available),
                             Page::Memory => self.memory(ui, available),
                             Page::Permissions => self.permissions(ui, available),
-                            Page::Terminals => terminals(ui, available),
+                            Page::Terminals => self.terminals(ui, available),
                             Page::Debug => self.debug(ui, available),
                         };
                         ui.add_space(20.0);
@@ -320,6 +326,9 @@ impl Settings {
         });
         if outside || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             *open = false;
+        }
+        if !*open || self.page != Page::Terminals {
+            action = action.or_else(|| self.renamed());
         }
         action
     }
@@ -907,40 +916,80 @@ fn describe_models(models: Vec<local_model::Model>, settings: &ModelSettings) ->
     fitted.unwrap_or_else(|error| format!("{offered} {error}"))
 }
 
-/// The project's terminals. Each is a section of the right panel; the first is always there.
-fn terminals(ui: &mut Ui, available: &Available) -> Option<Action> {
-    title(ui, "TERMINALS");
-    notice(
-        ui,
-        "Each terminal is a section of the right panel with its own PowerShell in the project folder. Type commands in the field below it. The four corners in its heading show it as a full terminal over the whole window. Agents can read what the terminals show, so you can ask them about an error you see there.",
-    );
-    notice(
-        ui,
-        "Drag to select. Ctrl+C or a right click copies what is selected, and Ctrl+V or a right click pastes. With nothing selected Ctrl+C interrupts the running command. The stop button ends everything that runs in the terminal and starts its shell again in the same folder.",
-    );
-    if !available.project {
-        notice(ui, "Open a project to give it terminals.");
-        return None;
-    }
-    let mut action = None;
-    ui.add_space(6.0);
-    for name in &available.terminals {
-        ui.horizontal(|ui| {
-            let removable = name != crate::terminal::FIRST;
-            if button("Remove").enabled(removable).clicked(ui) {
-                action = Some(Action::RemoveTerminal(name.clone()));
+impl Settings {
+    /// The project's terminals. Each is a section of the right panel, in this order.
+    fn terminals(&mut self, ui: &mut Ui, available: &Available) -> Option<Action> {
+        title(ui, "TERMINALS");
+        notice(
+            ui,
+            "Each terminal is a section of the right panel with its own PowerShell in the project folder. Type commands in the field below it. The four corners in its heading show it as a full terminal over the whole window.",
+        );
+        notice(
+            ui,
+            "Agents can read what the terminals show, so you can ask them about an error you see there. They can also run commands in them and open new ones. You are asked first, as for their other commands, and see everything they do.",
+        );
+        notice(
+            ui,
+            "Drag to select. Ctrl+C or a right click copies what is selected, and Ctrl+V or a right click pastes. With nothing selected Ctrl+C interrupts the running command. The stop button ends everything that runs in the terminal and starts its shell again in the same folder.",
+        );
+        if !available.project {
+            notice(ui, "Open a project to give it terminals.");
+            return None;
+        }
+        let mut action = None;
+        ui.add_space(6.0);
+        let count = available.terminals.len();
+        let mut typing = false;
+        for (index, name) in available.terminals.iter().enumerate() {
+            let row = vec2(ui.available_width(), theme::BUTTON_HEIGHT);
+            ui.push_id(index, |ui| {
+                ui.allocate_ui_with_layout(row, theme::row_right(), |ui| {
+                    if button("Remove").enabled(count > 1).clicked(ui) {
+                        self.terminal_name = None;
+                        action = Some(Action::RemoveTerminal(name.clone()));
+                    }
+                    let mut arrow = |icon, enabled, hint| {
+                        theme::icon_button(ui, icon, theme::BUTTON_HEIGHT, enabled, hint).clicked()
+                    };
+                    if arrow(theme::Icon::Down, index + 1 < count, "Move down") {
+                        action = Some(Action::SwapTerminals(index, index + 1));
+                    }
+                    if arrow(theme::Icon::Up, index > 0, "Move up") {
+                        action = Some(Action::SwapTerminals(index, index - 1));
+                    }
+                    let typed = self.terminal_name.as_ref().filter(|(old, _)| old == name);
+                    let mut text = typed.map_or(name, |(_, new)| new).clone();
+                    let response = input(ui, &mut text, "Name", false);
+                    typing |= typed.is_some() && response.has_focus();
+                    if response.changed() {
+                        self.terminal_name = Some((name.clone(), text));
+                        typing = true;
+                    }
+                });
+            });
+        }
+        ui.add_space(6.0);
+        if button("Add terminal")
+            .fill(theme::colors().primary)
+            .clicked(ui)
+        {
+            action = Some(Action::AddTerminal);
+        }
+        if !typing {
+            // A click that left the field for a button goes first.
+            match action {
+                Some(_) => ui.ctx().request_repaint(),
+                None => action = self.renamed(),
             }
-            ui.add(egui::Label::new(pixel(name, 19.0)).truncate());
-        });
+        }
+        action
     }
-    ui.add_space(6.0);
-    if button("Add terminal")
-        .fill(theme::colors().primary)
-        .clicked(ui)
-    {
-        action = Some(Action::AddTerminal);
+
+    /// The new name typed for a terminal, once the user has left its field.
+    fn renamed(&mut self) -> Option<Action> {
+        let (old, new) = self.terminal_name.take()?;
+        (new.trim() != old).then_some(Action::RenameTerminal(old, new))
     }
-    action
 }
 
 /// The themes, each with its own colours beside its name. Choosing one applies it at once.

@@ -4,7 +4,7 @@
 //! What a terminal shows: a grid of characters that the program's output changes, and the lines
 //! that have scrolled off it. It behaves as xterm does, as far as the programs people run need.
 //! Sequences it does not know are left out, never shown.
-use super::line::{Cell, Color, Line, Style, rewrap, width};
+use super::line::{Cell, Color, Line, Marks, Style, rewrap, width};
 use super::parser::{Number, Parser, Piece, Sequence};
 use crate::pty::Size;
 use base64::Engine as _;
@@ -58,8 +58,7 @@ struct Row {
     cells: Vec<Cell>,
     /// The text goes on in the next row.
     wrapped: bool,
-    /// The command that ended just before this row failed with this code.
-    failed: Option<i32>,
+    marks: Marks,
 }
 
 impl Row {
@@ -67,7 +66,7 @@ impl Row {
         Self {
             cells: vec![blank; columns],
             wrapped: false,
-            failed: None,
+            marks: Marks::default(),
         }
     }
 
@@ -77,12 +76,12 @@ impl Row {
         Self {
             cells,
             wrapped: line.wrapped,
-            failed: line.failed,
+            marks: line.marks,
         }
     }
 
     fn line(&self) -> Line {
-        Line::new(self.cells.iter().copied(), self.wrapped, self.failed)
+        Line::new(self.cells.iter().copied(), self.wrapped, self.marks)
     }
 
     fn is_blank(&self) -> bool {
@@ -219,6 +218,12 @@ pub struct Screen {
     prompt: Option<Prompt>,
     /// The command the shell runs now, as it told.
     pub command: Option<String>,
+    /// How many commands the shell has started.
+    pub commands: usize,
+    /// The last command has written something. The line where that starts is marked.
+    answered: bool,
+    /// The exit code of the last command that ended.
+    pub code: Option<i32>,
     /// The folder the shell is in, as it told.
     pub folder: Option<String>,
 }
@@ -244,6 +249,9 @@ impl Screen {
             last: ' ',
             prompt: None,
             command: None,
+            commands: 0,
+            answered: false,
+            code: None,
             folder: None,
         }
     }
@@ -267,6 +275,7 @@ impl Screen {
             history,
             left,
             gone: self.gone,
+            commands: self.commands,
             folder: self.folder.take(),
             ..Self::new(self.size)
         };
@@ -358,6 +367,22 @@ impl Screen {
         (Cow::Borrowed(&row.cells), row.wrapped)
     }
 
+    /// How many cells of a line there are to see, and whether it goes on.
+    pub fn length(&self, index: usize) -> (usize, bool) {
+        let past = self.past();
+        if index < past {
+            let line = &self.history[index];
+            return (line.length(), line.wrapped);
+        }
+        let row = &self.grid.rows[index - past];
+        let last = if row.wrapped {
+            Some(row.cells.len() - 1)
+        } else {
+            row.cells.iter().rposition(|cell| !cell.is_empty())
+        };
+        (last.map_or(0, |last| last + 1), row.wrapped)
+    }
+
     /// Where the cursor is, as a line and a column, unless the program hides it.
     pub fn cursor(&self) -> Option<(usize, usize)> {
         let cursor = self.grid.cursor;
@@ -394,18 +419,67 @@ impl Screen {
         })
     }
 
-    /// How many lines there are to look at when what is typed is shown elsewhere, without the
-    /// empty ones before the prompt. After the screen was cleared the rows below the prompt
-    /// count too, so it still looks cleared.
-    pub fn lines_without(&self, typed: &Typed) -> usize {
-        if self.unused() > self.spare {
-            return self.lines();
+    /// The text of the line being typed.
+    pub fn typed_text(&self, typed: &Typed) -> String {
+        let cells = typed
+            .rows
+            .clone()
+            .flat_map(|row| self.line(row).0.into_owned());
+        let characters = cells.skip(typed.start).map(|cell| cell.character);
+        let text: String = characters.filter(|it| *it != Cell::NONE).collect();
+        text.trim_end().to_owned()
+    }
+
+    /// What the last command has written, or what it shows when it fills the screen.
+    pub fn output(&self) -> String {
+        let written = self.past() + self.grid.written();
+        let end = self.prompt.and_then(|prompt| prompt.line);
+        let end = end.map_or(written, |line| line.saturating_sub(self.gone).min(written));
+        let line = |index: usize| {
+            let row = |past: usize| self.grid.rows[past].line();
+            let past = self.past();
+            index
+                .checked_sub(past)
+                .map_or_else(|| self.history[index].clone(), row)
+        };
+        let start = if self.full_screen() {
+            0
+        } else if self.answered {
+            // The start of long output may have gone from the history.
+            let marked = |index: &usize| line(*index).marks.output;
+            (0..end).rev().find(marked).unwrap_or(0)
+        } else {
+            end
+        };
+        let mut text = String::new();
+        (start..end).for_each(|index| line(index).write(&mut text));
+        text
+    }
+
+    /// How many lines there are to look at, down to the last with something in it, and how many
+    /// rows are filled at least from the top of the screen itself. What is typed can be left
+    /// out when it is shown elsewhere. The empty lines before the prompt go then too, unless
+    /// the screen was cleared and has to look so.
+    pub fn shown(&self, without: Option<&Typed>) -> (usize, usize) {
+        let rows = self.lines() - self.past();
+        match without {
+            None => (self.past() + self.grid.used().min(rows), rows),
+            Some(typed) if self.unused() > self.spare => (typed.prompt, rows),
+            Some(typed) => {
+                let last = (0..typed.prompt)
+                    .rev()
+                    .find(|line| self.length(*line).0 > 0);
+                (last.map_or(0, |last| last + 1), 0)
+            }
         }
-        let written = |line: &usize| !self.line(*line).0.iter().all(Cell::is_empty);
-        (0..typed.prompt)
-            .rev()
-            .find(written)
-            .map_or(0, |last| last + 1)
+    }
+
+    /// Whether the program that runs draws the screen itself, by the keys and the screen it asked
+    /// for. Only such a program needs to know the size at which it is looked at.
+    pub fn is_drawn(&self) -> bool {
+        let modes = self.modes;
+        let asked = modes.application_keys || modes.marked_paste || modes.mouse != Mouse::None;
+        self.full_screen() || self.command.is_some() && asked
     }
 
     /// Change the size. The lines are wrapped again as Windows' console does, since it goes on
@@ -510,7 +584,7 @@ impl Screen {
             self.leave(line);
         }
         self.grid.rows.iter_mut().for_each(|row| {
-            row.failed = None;
+            row.marks = Marks::default();
             row.wrapped = false;
             row.cells.fill(Cell::BLANK);
         });
@@ -562,6 +636,9 @@ impl Screen {
         let line = self.gone + self.history.len() + self.grid.cursor.row;
         if let Some(prompt) = &mut self.prompt {
             prompt.line.get_or_insert(line);
+        } else if !self.answered && self.command.is_some() {
+            self.answered = true;
+            self.row().marks.output = true;
         }
         if self.inserts {
             self.insert(width);
@@ -816,7 +893,7 @@ impl Screen {
         let row = &mut self.grid.rows[row];
         row.fill(from, to, blank);
         if from == 0 && to == columns {
-            row.failed = None;
+            row.marks = Marks::default();
         }
     }
 
@@ -939,10 +1016,13 @@ impl Screen {
             let line = base64::engine::general_purpose::STANDARD.decode(line);
             let line = line.unwrap_or_default();
             self.command = Some(String::from_utf8_lossy(&line).trim().to_owned());
+            self.commands += 1;
+            self.answered = false;
             self.prompt = None;
         } else if let Some(code) = text.strip_prefix("133;D;") {
             if self.command.take().is_some() {
-                self.row().failed = code.parse().ok().filter(|code| *code != 0);
+                self.code = code.parse().ok();
+                self.row().marks.failed = self.code.filter(|code| *code != 0);
             }
             self.prompt = Some(Prompt {
                 line: None,
@@ -1000,7 +1080,7 @@ mod tests {
         (0..screen.lines())
             .map(|index| {
                 let (cells, _) = screen.line(index);
-                let line = Line::new(cells.iter().copied(), false, None);
+                let line = Line::new(cells.iter().copied(), false, Marks::default());
                 let mut text = String::new();
                 line.write(&mut text);
                 text.trim_end().to_owned()
@@ -1097,7 +1177,7 @@ mod tests {
         let before = shown(&screen);
         screen.read(b"\x1b[?1049h\x1b[?1002;1006;2004;1h\x1b[2J\x1b[H1\r\n2\r\n3\r\n4");
         assert_eq!(shown(&screen), ["2", "3", "4"]);
-        assert!(screen.full_screen() && screen.modes.marked_paste);
+        assert!(screen.full_screen() && screen.is_drawn() && screen.modes.marked_paste);
         assert_eq!(screen.modes.mouse, Mouse::Drags);
         // Its rows are no history, and both screens are there to read.
         assert_eq!(screen.take_left(), "a\n");
@@ -1157,12 +1237,36 @@ mod tests {
     }
 
     #[test]
+    fn the_last_commands_output_is_read_alone_also_in_a_new_width() {
+        let command = "\x1b]133;C;eA==\x07";
+        let mut screen = screen(10, 4, "old\r\nPS> \x1b]133;B\x07a b");
+        let typed = screen.typed().unwrap();
+        assert_eq!(screen.typed_text(&typed), "a b");
+        // Until it writes something there is no output, also not that of the one before.
+        screen.read(format!("\r\n{command}").as_bytes());
+        assert_eq!((screen.output().as_str(), screen.commands), ("", 1));
+        screen.read(b"one\r\n\r\nabcdefghijkl");
+        assert_eq!(screen.output(), "one\n\nabcdefghijkl\n");
+        screen.read(b"\r\n\x1b]133;D;4\x07PS> \x1b]133;B\x07next");
+        for columns in [6, 30, 10] {
+            assert_eq!(screen.output(), "one\n\nabcdefghijkl\n", "{columns}");
+            screen.resize(size(columns, 4));
+        }
+        assert_eq!(screen.code, Some(4));
+        screen.read(format!("\r\n{command}\x1b]133;D;0\x07PS> ").as_bytes());
+        assert_eq!((screen.output().as_str(), screen.code), ("", Some(0)));
+        // A program that fills the screen is read as it stands there.
+        screen.read(format!("\r\n{command}\x1b[?1049h\x1b[Htop").as_bytes());
+        assert_eq!(screen.output(), "top\n");
+    }
+
+    #[test]
     fn the_typed_line_is_found_also_wrapped_and_after_a_new_size() {
         let check = |screen: &Screen, prompt, rows: Range<usize>, start| {
             let typed = screen.typed().unwrap();
             assert_eq!((typed.prompt, typed.start), (prompt, start));
             assert_eq!(typed.rows, rows);
-            screen.lines_without(&typed)
+            screen.shown(Some(&typed))
         };
         // The console may tell of a prompt before it moves the cursor there.
         let mark = "\x1b]133;D;0\x07PS> \x1b]133;B\x07";
@@ -1170,7 +1274,7 @@ mod tests {
         assert!(screen.typed().is_none());
         screen.read(b"\x1b]133;B\x07ab");
         // Below the prompt there are empty rows still, as after the screen was cleared.
-        assert_eq!(check(&screen, 1, 1..2, 4), 4);
+        assert_eq!(check(&screen, 1, 1..2, 4), (1, 4));
         // A full row ends with the cursor on it, or on the next one.
         screen.read(b"cdef");
         check(&screen, 1, 1..2, 4);
@@ -1180,10 +1284,10 @@ mod tests {
         check(&screen, 1, 1..3, 4);
         // A command of several lines shows the one with the cursor.
         screen.read(b"\r\n>> xy");
-        assert_eq!(check(&screen, 1, 3..4, 0), 1);
+        assert_eq!(check(&screen, 1, 3..4, 0), (1, 0));
         // At the bottom what was typed pushes the output up, and its lines keep their place.
         screen.read(format!("\r\nb\r\n\r\n{mark}abcdefghijk").as_bytes());
-        assert_eq!(check(&screen, 6, 6..8, 4), 5);
+        assert_eq!(check(&screen, 6, 6..8, 4), (5, 0));
         for columns in [6, 30, 10] {
             screen.resize(size(columns, 4));
             let typed = screen.typed().unwrap();
@@ -1266,8 +1370,10 @@ mod tests {
             if let Some(typed) = screen.typed() {
                 assert!(typed.prompt <= typed.rows.start && typed.start <= columns);
                 assert!(typed.rows.end <= screen.lines());
-                assert!(screen.lines_without(&typed) <= screen.lines());
+                assert!(screen.shown(Some(&typed)).0 <= screen.lines());
             }
+            let (lines, filled) = screen.shown(None);
+            assert!(lines <= screen.lines() && screen.top() + filled == screen.lines());
         }
     }
 }

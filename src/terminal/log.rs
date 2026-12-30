@@ -27,6 +27,16 @@ impl Log {
         }
     }
 
+    /// Go on in another file, with what this one has. A file already there belonged to a terminal
+    /// that is gone.
+    pub fn rename(&mut self, path: PathBuf) -> Result<()> {
+        if self.path.exists() {
+            std::fs::rename(&self.path, &path)?;
+        }
+        self.path = path;
+        Ok(())
+    }
+
     /// Add what has left the screen since the last call, and what the screen shows now.
     pub fn save(&mut self, left: &str, screen: &str) -> Result<()> {
         if let Some(folder) = self.path.parent() {

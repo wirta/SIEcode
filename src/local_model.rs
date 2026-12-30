@@ -61,6 +61,9 @@ pub struct Run<'a> {
     pub processes: &'a crate::processes::Processes,
     pub report: &'a dyn Fn(Progress<'_>),
     pub approval: &'a dyn Fn(Request<'_>) -> Permission,
+    /// The window's terminals. None where there is no window.
+    #[cfg(windows)]
+    pub terminals: Option<&'a dyn crate::terminal::agents::Window>,
 }
 
 impl Run<'_> {
@@ -914,6 +917,7 @@ mod tests {
                     #[cfg(windows)]
                     processes: &Default::default(),
                     report: &|_| {},
+                    terminals: None,
                     approval: &|_| Permission::Deny,
                 },
             )
@@ -1019,6 +1023,7 @@ mod tests {
             steering: &Mutex::default(),
             processes: &Default::default(),
             report: &|_| {},
+            terminals: None,
             approval: &|_| Permission::Deny,
         };
         crate::credentials::write(&endpoint.base, "saved-key").unwrap();
@@ -1176,6 +1181,7 @@ data: {event}
                     #[cfg(windows)]
                     processes: &Default::default(),
                     report: &|_| {},
+                    terminals: None,
                     approval: &|_| Permission::Deny,
                 },
             );

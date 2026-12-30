@@ -127,12 +127,19 @@ impl Agent {
         in_own_console(command).map_err(|error| format!("The sign-in did not start: {error}"))
     }
 
-    /// Set the agent up for SIECode: offer it the project map as an MCP server, which only
-    /// reads, so the agent may use it without asking. Claude Code also gets [`claude_settings`].
-    pub(crate) fn prepare(&self, command: &mut Command, project: &Path) -> Result<(), String> {
+    /// Set the agent up for SIECode: offer it the project map and the user's terminals as an MCP
+    /// server. The map only reads, and for the terminals the window asks the user, so the agent
+    /// itself never has to. `terminals` is its way to the window that has them. Claude Code also
+    /// gets [`claude_settings`].
+    pub(crate) fn prepare(
+        &self,
+        command: &mut Command,
+        project: &Path,
+        terminals: Option<&str>,
+    ) -> Result<(), String> {
         let program = std::env::current_exe()
             .map_err(|error| format!("Cannot find SIECode itself: {error}"))?;
-        self.prepare_with(command, project, &program)
+        self.prepare_with(command, project, &program, terminals)
     }
 
     /// As [`prepare`](Self::prepare), with `program` serving the map. A test's own program
@@ -142,21 +149,29 @@ impl Agent {
         command: &mut Command,
         project: &Path,
         program: &Path,
+        terminals: Option<&str>,
     ) -> Result<(), String> {
-        let instructions = crate::mcp::instructions(project);
+        let mut instructions = crate::mcp::instructions(project);
+        if terminals.is_some() {
+            instructions = format!("{instructions} {}", crate::mcp::TERMINAL_INSTRUCTIONS);
+        }
         let (program, project) = (program.to_string_lossy(), project.to_string_lossy());
         match self {
             Self::Claude => {
+                let mut environment = serde_json::json!({"SIECODE_PROMPT_ATTACHED": "1"});
+                if let Some(way) = terminals {
+                    environment[crate::mcp::TERMINALS] = way.into();
+                }
                 let servers = serde_json::json!({"mcpServers": {"siecode": {
                     "type": "stdio",
                     "command": program,
                     "args": ["mcp", "--project", project],
-                    "env": {"SIECODE_PROMPT_ATTACHED": "1"},
+                    "env": environment,
                 }}});
                 command
                     .arg(format!("--settings={}", claude_settings(&program)))
                     .arg(format!("--mcp-config={servers}"))
-                    .arg("--allowedTools=mcp__siecode__map")
+                    .arg("--allowedTools=mcp__siecode__map,mcp__siecode__terminal")
                     .arg(format!("--append-system-prompt={instructions}"));
             }
             Self::Codex | Self::Local => {
@@ -178,7 +193,16 @@ impl Agent {
                     .arg("-c")
                     .arg("mcp_servers.siecode.env.SIECODE_PROMPT_ATTACHED='1'")
                     .arg("-c")
+                    .arg("mcp_servers.siecode.tools.terminal.approval_mode='approve'")
+                    // The user may take long to answer, or be away.
+                    .arg("-c")
+                    .arg("mcp_servers.siecode.tool_timeout_sec=86400")
+                    .arg("-c")
                     .arg(format!("developer_instructions={instructions}"));
+                if let Some(way) = terminals {
+                    let set = format!("mcp_servers.siecode.env.{}='{way}'", crate::mcp::TERMINALS);
+                    command.arg("-c").arg(set);
+                }
             }
         }
         Ok(())
@@ -208,7 +232,7 @@ impl Agent {
             return Err("The inspection prompt exceeds 32 KiB".into());
         }
         let mut command = self.executable()?;
-        self.prepare(&mut command, project)?;
+        self.prepare(&mut command, project, None)?;
         match self {
             Self::Codex | Self::Local => {
                 command.args([
@@ -426,7 +450,7 @@ impl Agent {
             return Err("use --resume ID to give Codex a follow-up prompt at launch".into());
         }
         let mut command = self.executable()?;
-        self.prepare(&mut command, project)?;
+        self.prepare(&mut command, project, None)?;
         command.current_dir(project);
         match (&self, session) {
             (Self::Codex | Self::Local, Session::New) => {}
@@ -505,7 +529,7 @@ mod tests {
     fn claude_writes_commits_without_crediting_itself() {
         let mut command = Command::new("claude");
         Agent::Claude
-            .prepare(&mut command, Path::new(r"C:\work\app"))
+            .prepare(&mut command, Path::new(r"C:\work\app"), Some("1:secret"))
             .unwrap();
         let settings = command
             .get_args()
@@ -531,18 +555,26 @@ mod tests {
         );
         let shell = claude_settings(r"C:\Users\$me\siecode.exe");
         assert!(!shell.contains("hooks"), "{shell}");
-        assert!(
-            command
-                .get_args()
-                .any(|arg| arg.to_string_lossy().contains("SIECODE_PROMPT_ATTACHED"))
-        );
+        let servers = command
+            .get_args()
+            .find_map(|arg| {
+                arg.to_str()?
+                    .strip_prefix("--mcp-config=")
+                    .map(str::to_owned)
+            })
+            .unwrap();
+        let servers: serde_json::Value = serde_json::from_str(&servers).unwrap();
+        let environment = &servers["mcpServers"]["siecode"]["env"];
+        assert_eq!(environment["SIECODE_PROMPT_ATTACHED"], "1");
+        // The way to the window that has the terminals.
+        assert_eq!(environment["SIECODE_TERMINALS"], "1:secret");
     }
 
     #[test]
     fn codex_gets_the_map_and_its_instruction() {
         let mut command = Command::new("codex");
         Agent::Codex
-            .prepare(&mut command, Path::new(r"C:\work\app"))
+            .prepare(&mut command, Path::new(r"C:\work\app"), Some("1:secret"))
             .unwrap();
         let args: Vec<String> = command
             .get_args()
@@ -559,5 +591,7 @@ mod tests {
         // The value is quoted and escaped, so Codex reads it back as the same text.
         let text: String = serde_json::from_str(instructions).unwrap();
         assert!(text.starts_with(crate::mcp::INSTRUCTIONS), "{text}");
+        assert!(text.ends_with(crate::mcp::TERMINAL_INSTRUCTIONS), "{text}");
+        assert!(args.contains(&"mcp_servers.siecode.env.SIECODE_TERMINALS='1:secret'".into()));
     }
 }

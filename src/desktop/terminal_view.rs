@@ -7,6 +7,7 @@
 mod field;
 mod glyphs;
 mod keys;
+mod rows;
 
 use super::theme;
 use crate::pty::Size;
@@ -22,6 +23,7 @@ use egui::{
 };
 pub use field::Field;
 use keys::Click;
+use rows::Rows;
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 
@@ -175,13 +177,15 @@ pub fn show(
     let state = terminal.state();
     let screen = &state.screen;
     let at_prompt = field.as_ref().and_then(|_| screen.typed());
-    let (lines, seen) = at_prompt.as_ref().map_or_else(
-        || (screen.lines(), screen.lines()),
-        |typed| (screen.lines_without(typed), typed.prompt),
-    );
+    let (lines, filled) = screen.shown(at_prompt.as_ref());
+    let rows = Rows::new(screen, lines, size.columns.into());
+    let count = match filled {
+        0 => rows.count(),
+        filled => rows.count().max(rows.before(screen.top()) + filled),
+    };
     let mut area = theme::area(ui, rect, "text", theme::column());
     let mut cursor = theme::stick_to_end(&mut area, "text", |ui| {
-        let extent = vec2(ui.available_width(), lines as f32 * brush.cell.y);
+        let extent = vec2(ui.available_width(), count as f32 * brush.cell.y);
         let (content, _) = ui.allocate_exact_size(extent, Sense::hover());
         let origin = content.min.round_to_pixels(ui.pixels_per_point());
         if !typed.is_empty() {
@@ -193,8 +197,7 @@ pub fn show(
             origin,
             cell: brush.cell,
             screen,
-            lines: 0..seen,
-            in_a_row: None,
+            rows: &rows,
         };
         let pointed = if follows {
             view.selection = None;
@@ -203,12 +206,27 @@ pub fn show(
             pos.map(|pos| mouse.cell(pos))
         } else {
             mouse.select(ui, &response, view);
+            // Past an edge the text scrolls to follow.
+            let dragged = response.dragged_by(PointerButton::Primary);
+            if let Some(pos) = response.interact_pointer_pos().filter(|_| dragged) {
+                ui.scroll_to_rect(Rect::from_center_size(pos, brush.cell), None);
+            }
             None
         };
         told.extend(wheel_keys(wheel, pointed, &modes));
-        brush.lines(ui, origin, screen, seen, view);
-        let at = screen.cursor().filter(|_| at_prompt.is_none())?;
-        Some(brush.screen_cursor(ui, origin, screen, at, has_keyboard))
+        brush.lines(ui, origin, screen, &rows, view);
+        let (line, column) = screen.cursor().filter(|_| at_prompt.is_none())?;
+        let (row, across) = rows.place(line, column);
+        let at = origin + vec2(across as f32, row as f32) * brush.cell;
+        let under = screen.line(line).0.get(column).copied();
+        brush.cursor(
+            ui,
+            at,
+            under.unwrap_or(Cell::BLANK),
+            screen.shape,
+            has_keyboard,
+        );
+        Some(Rect::from_min_size(at, brush.cell))
     });
     let mut moves = Vec::new();
     let mut pasted = response.secondary_clicked() && !follows;
@@ -375,27 +393,15 @@ struct MousePlaces<'a> {
     origin: Pos2,
     cell: Vec2,
     screen: &'a Screen,
-    /// The lines that can be pointed at.
-    lines: Range<usize>,
-    /// In the field the lines stand one after another. This many columns of the first are left
-    /// out, up to the origin.
-    in_a_row: Option<usize>,
+    rows: &'a Rows,
 }
 
 impl MousePlaces<'_> {
     /// The line, and the column as a fraction, held to the text.
     fn at(&self, pos: Pos2) -> (usize, f32) {
         let at = ((pos - self.origin) / self.cell).max(Vec2::ZERO);
-        let last = self.lines.end.saturating_sub(1);
-        let columns = self.screen.columns() as f32;
-        if let Some(start) = self.in_a_row {
-            let column = at.x + start as f32;
-            let row = (column / columns).floor();
-            let line = (self.lines.start + row as usize).min(last);
-            let before = (line - self.lines.start) as f32 * columns;
-            return (line, (column - before).min(columns));
-        }
-        ((at.y as usize).min(last), at.x.min(columns))
+        let (line, column) = self.rows.at(at.y as usize, at.x);
+        (line, column.min(self.screen.columns() as f32))
     }
 
     /// The nearest place between two columns.
@@ -416,20 +422,21 @@ impl MousePlaces<'_> {
 
     /// Select text: by dragging, a word with two clicks, and a line with three.
     fn select(&self, ui: &Ui, response: &Response, view: &mut View) {
+        let lines = self.rows.lines();
         let Some(pos) = response
             .interact_pointer_pos()
-            .filter(|_| !self.lines.is_empty())
+            .filter(|_| !lines.is_empty())
         else {
             return;
         };
         if response.triple_clicked() {
             let line = self.at(pos).0;
             let mut last = line;
-            while self.screen.line(last).1 && last + 1 < self.lines.end {
+            while self.screen.length(last).1 && last + 1 < lines.end {
                 last += 1;
             }
             let mut first = line;
-            while first > self.lines.start && self.screen.line(first - 1).1 {
+            while first > lines.start && self.screen.length(first - 1).1 {
                 first -= 1;
             }
             let gone = self.screen.gone();
@@ -457,12 +464,6 @@ impl MousePlaces<'_> {
             let to = self.between(pos);
             if let Some(selection) = &mut view.selection {
                 selection.to = to;
-            }
-            // Past an edge the text scrolls to follow.
-            if self.in_a_row.is_none() {
-                let line = self.origin.y + (to.0 - self.screen.gone()) as f32 * self.cell.y;
-                let line = Rect::from_min_size(pos2(self.origin.x, line), self.cell);
-                ui.scroll_to_rect(line, None);
             }
         } else if response.clicked() {
             view.selection = None;
@@ -577,31 +578,21 @@ impl Brush {
             || ui.fonts(|fonts| fonts.glyph_width(&self.font, character)) == self.regular
     }
 
-    /// Those of the first lines that can be seen.
-    fn lines(&self, ui: &Ui, origin: Pos2, screen: &Screen, lines: usize, view: &View) {
+    /// Those of the lines that can be seen.
+    fn lines(&self, ui: &Ui, origin: Pos2, screen: &Screen, rows: &Rows, view: &View) {
         let clip = ui.clip_rect();
         let first = ((clip.top() - origin.y) / self.cell.y).max(0.0) as usize;
         let last = ((clip.bottom() - origin.y) / self.cell.y).ceil().max(0.0) as usize;
-        for line in first..last.min(lines) {
-            let at = origin + vec2(0.0, line as f32 * self.cell.y);
-            self.line(ui, at, &screen.line(line).0, view.selected(screen, line));
+        for line in rows.within(first..last) {
+            let cells = screen.line(line).0;
+            let selected = view.selected(screen, line);
+            for (row, column, part) in rows.parts(line, cells.len()) {
+                let at = origin + vec2(column as f32, row as f32) * self.cell;
+                let within = |place: usize| place.saturating_sub(part.start);
+                let selected = within(selected.start)..within(selected.end);
+                self.line(ui, at, &cells[part], selected);
+            }
         }
-    }
-
-    /// The cursor among the lines. Returns its place.
-    fn screen_cursor(
-        &self,
-        ui: &Ui,
-        origin: Pos2,
-        screen: &Screen,
-        (line, column): (usize, usize),
-        has_keyboard: bool,
-    ) -> Rect {
-        let at = origin + vec2(column as f32, line as f32) * self.cell;
-        let cell = screen.line(line).0.get(column).copied();
-        let cell = cell.unwrap_or(Cell::BLANK);
-        self.cursor(ui, at, cell, screen.shape, has_keyboard);
-        Rect::from_min_size(at, self.cell)
     }
 
     fn line(&self, ui: &Ui, at: Pos2, cells: &[Cell], selected: Range<usize>) {
@@ -844,19 +835,16 @@ mod tests {
     #[test]
     fn the_mouse_has_a_place_without_any_lines() {
         let screen = Screen::new(SMALLEST);
-        let mut places = MousePlaces {
-            origin: Pos2::ZERO,
-            cell: vec2(8.0, 18.0),
-            screen: &screen,
-            lines: 0..0,
-            in_a_row: None,
+        let cell = |lines| {
+            let places = MousePlaces {
+                origin: Pos2::ZERO,
+                cell: vec2(8.0, 18.0),
+                screen: &screen,
+                rows: &Rows::new(&screen, lines, screen.columns()),
+            };
+            places.cell(pos2(20.0, 50.0))
         };
-        assert_eq!(places.cell(pos2(20.0, 50.0)), (2, 0));
-        places.lines = 0..2;
-        assert_eq!(places.cell(pos2(20.0, 50.0)), (2, 1));
-        // In the field the second line stands after the first, of which 15 columns are left out.
-        places.in_a_row = Some(15);
-        assert_eq!(places.between(pos2(20.0, 0.0)), (0, 18));
-        assert_eq!(places.between(pos2(60.0, 0.0)), (1, 3));
+        assert_eq!(cell(0), (2, 0));
+        assert_eq!(cell(2), (2, 1));
     }
 }

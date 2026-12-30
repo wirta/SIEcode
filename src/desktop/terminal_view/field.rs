@@ -4,6 +4,7 @@
 //! The field below a terminal in the panel. It shows the line that is typed at the shell's prompt,
 //! in one row that moves sideways when the line is long. The shell still edits the line itself, so
 //! completing and earlier commands work as in the terminal, and the keyboard has one way to go.
+use super::rows::Rows;
 use super::{Brush, MousePlaces, View, keys};
 use crate::desktop::theme;
 use crate::terminal::Cell;
@@ -37,16 +38,11 @@ impl Field {
         let brush = Brush::new(&ui, theme::FIELD_TEXT, LINE);
 
         // Places in the row, counted in characters from where the typed text starts.
-        let columns = screen.columns();
-        let (rows, start) = typed.map_or((0..0, 0), |typed| (typed.rows.clone(), typed.start));
-        let along = |line: usize, column: usize| {
-            ((line - rows.start) * columns + column).saturating_sub(start)
-        };
-        let length = rows.clone().next_back().map_or(0, |last| {
-            let (cells, _) = screen.line(last);
-            let written = cells.iter().rposition(|cell| !cell.is_empty());
-            along(last, written.map_or(0, |last| last + 1))
-        });
+        let (lines, start) = typed.map_or((0..0, 0), |typed| (typed.rows.clone(), typed.start));
+        let rows = Rows::in_one(screen, lines.clone(), start);
+        let along = |line, column| rows.place(line, column).1;
+        let last = lines.clone().next_back();
+        let length = last.map_or(0, |last| along(last, screen.length(last).0));
         let cursor = screen.cursor().filter(|_| typed.is_some());
         let at = cursor.map(|(line, column)| along(line, column));
         // The row moves as little as is needed for the cursor to be seen.
@@ -65,9 +61,9 @@ impl Field {
                 origin,
                 cell: brush.cell,
                 screen,
-                lines: rows.clone(),
-                in_a_row: Some(start),
+                rows: &rows,
             };
+            brush.lines(&ui, origin, screen, &rows, view);
             mouse.select(&ui, response, view);
             // A click moves the cursor there, by the keys that the shell knows.
             if let Some(pos) = response
@@ -82,16 +78,12 @@ impl Field {
                 } else {
                     Key::ArrowRight
                 };
-                let cells = rows.clone().flat_map(|row| screen.line(row).0.into_owned());
+                let cells = lines.flat_map(|line| screen.line(line).0.into_owned());
                 let passed = cells.skip(start + to.min(from)).take(to.abs_diff(from));
                 let steps = passed.filter(|cell| cell.character != Cell::NONE).count();
                 let key = keys::key(key, Modifiers::NONE, &screen.modes, false);
                 typing.extend(key.unwrap_or_default().repeat(steps));
             }
-        }
-        for (index, line) in rows.clone().enumerate() {
-            let at = place((index * columns) as f32 - start as f32);
-            brush.line(&ui, at, &screen.line(line).0, view.selected(screen, line));
         }
         let mut under = cursor.and_then(|(line, column)| screen.line(line).0.get(column).copied());
         if length == 0 && at.unwrap_or(0) == 0 {

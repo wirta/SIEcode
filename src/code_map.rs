@@ -198,8 +198,7 @@ functions by name, path or docs. history searches all agents' sessions including
 message NUMBER [OFFSET] reads one. notes takes keywords or #IDs. CHECK means cited lines changed. \
 learn takes target=topic and to=claim with file:line and Measured:, Tested: or Inferred:. \
 After correcting a claim, forget takes its number and reason. feedback only when instructions or \
-the user ask for it. \
-Use terminal for user commands, output and failures (optional terminal name).";
+the user ask for it.";
 
 /// What explain, impact and path can read in this project, for the agents' instructions: how
 /// many of its own text files are code the map understands, and the most common other kinds.
@@ -275,8 +274,8 @@ fn named(files: &[impl AsRef<str>]) -> String {
 }
 
 /// What the fields of a question hold, as agents are told them.
-pub const TARGET: &str = "What to ask about: a name, file, folder or words, a message's or fact's \
-    number, or a terminal's name. For learn and feedback supply the topic here and the text in to.";
+pub const TARGET: &str = "What to ask about: a name, file, folder or words, or a message's or fact's \
+    number. For learn and feedback supply the topic here and the text in to.";
 
 pub const TO: &str = "For learn, supply a claim with file:line. Label it Measured:, Tested: or Inferred:. Include the baseline and a Recheck: command when useful. Required for feedback: the \
     report. For path: the name to reach. For forget: why. Other operations leave it out.";
@@ -293,7 +292,6 @@ pub const OPERATIONS: &[&str] = &[
     "learn",
     "forget",
     "feedback",
-    "terminal",
     "notes",
     "duplicates",
 ];
@@ -356,9 +354,6 @@ pub fn query(
             return knowledge::forget(&db, target, to);
         }
         "feedback" => return crate::memory::record_feedback(project, source, target, to),
-        // What the user ran in SIECode's terminals, which no agent sees otherwise.
-        #[cfg(windows)]
-        "terminal" => return crate::terminal::read(project, target),
         _ => {}
     }
     let index = project_search::sync(project, cancel)?;

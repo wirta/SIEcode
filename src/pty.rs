@@ -123,6 +123,11 @@ impl Pty {
         let _ = self.input.send(bytes.into());
     }
 
+    /// The way to the program's input, for another thread.
+    pub fn input(&self) -> mpsc::Sender<Vec<u8>> {
+        self.input.clone()
+    }
+
     pub fn resize(&self, size: Size) -> Result<()> {
         check(unsafe { ResizePseudoConsole(self.console.0, size.coord()) })
     }

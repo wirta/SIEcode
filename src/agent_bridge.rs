@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::permissions::{Kind, Request};
+use crate::terminal::{agents::Window, link::Link};
 use crate::{
     Agent,
     agent::Inspection,
     agent_process::{Job, hidden},
     file_review,
+    local_agent::{pretty, reference},
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -29,6 +31,8 @@ pub struct Turn<'a> {
     /// Output of a running command: the id of its call, empty when unknown, and the text.
     pub output: &'a dyn Fn(&str, &str),
     pub approval: &'a dyn Fn(Request<'_>) -> bool,
+    /// The window's terminals, for the agent's requests. None where there is no window.
+    pub terminals: Option<&'a dyn Window>,
     /// A finished text the agent wrote before it went on working.
     pub message: &'a dyn Fn(&str),
     /// The context in use, the model's context window and how often it was compacted.
@@ -172,6 +176,7 @@ pub struct Codex {
     compactions: usize,
     /// Whether Codex hears what its edits leave behind. A benchmark's control runs without.
     check_edits: bool,
+    link: Option<Link>,
 }
 
 impl Codex {
@@ -183,13 +188,13 @@ impl Codex {
     ) -> Result<Self, String> {
         let agent = Agent::Codex;
         let mut command = agent.executable()?;
-        agent.prepare(&mut command, project)?;
+        let link = open_link();
+        agent.prepare(&mut command, project, way(&link))?;
         command.args(["app-server", "--listen", "stdio://"]);
-        Self::over(
-            Wire::start(command, project, trace, notify)?,
-            project,
-            session,
-        )
+        let wire = Wire::start(command, project, trace, notify)?;
+        let mut codex = Self::over(wire, project, session)?;
+        codex.link = link;
+        Ok(codex)
     }
 
     /// Introduce SIECode and open the thread, new when `session` is empty.
@@ -205,6 +210,7 @@ impl Codex {
             before_edit: Default::default(),
             compactions: 0,
             check_edits: true,
+            link: None,
         };
         let client =
             json!({"name":"siecode","title":"SIECode","version":env!("CARGO_PKG_VERSION")});
@@ -356,6 +362,9 @@ impl Codex {
                 }
                 return Err("Agent request cancelled.".into());
             }
+            if admit_to_terminals(self.link.as_ref(), "Codex", turn) {
+                heard = Instant::now();
+            }
             let Some(message) = self.next_event()? else {
                 if heard.elapsed() > self.wire.silence {
                     return Err("The agent stopped responding.".into());
@@ -428,10 +437,14 @@ impl Codex {
                     let completed = method == "item/completed";
                     if let Some(name) = codex_step(kind, item) {
                         if completed {
-                            (turn.result)(id, &crate::local_agent::pretty(item));
+                            (turn.result)(id, &pretty(item));
                         } else {
-                            let input = crate::local_agent::pretty(item);
-                            (turn.call)(id, &name, &reference(item), &input);
+                            let asked = match kind {
+                                "mcpToolCall" => &item["arguments"],
+                                _ => item,
+                            };
+                            let input = pretty(item);
+                            (turn.call)(id, &name, &reference(asked), &input);
                         }
                     }
                     match kind {
@@ -674,6 +687,7 @@ pub struct Claude {
     model: String,
     /// The effort last set in this process; empty until one is.
     effort: String,
+    link: Option<Link>,
 }
 
 impl Claude {
@@ -687,7 +701,8 @@ impl Claude {
     ) -> Result<Self, String> {
         let agent = Agent::Claude;
         let mut command = agent.executable()?;
-        agent.prepare(&mut command, project)?;
+        let link = open_link();
+        agent.prepare(&mut command, project, way(&link))?;
         command.args([
             "--print",
             "--verbose",
@@ -710,11 +725,10 @@ impl Claude {
         if !session.is_empty() {
             command.arg("--resume").arg(session);
         }
-        Self::over(
-            Wire::start(command, project, trace, notify)?,
-            project,
-            session,
-        )
+        let wire = Wire::start(command, project, trace, notify)?;
+        let mut claude = Self::over(wire, project, session)?;
+        claude.link = link;
+        Ok(claude)
     }
 
     fn over(mut wire: Wire, project: &Path, session: &str) -> Result<Self, String> {
@@ -752,6 +766,7 @@ impl Claude {
             models,
             model: String::new(),
             effort: String::new(),
+            link: None,
         })
     }
 
@@ -877,6 +892,9 @@ impl Claude {
                 self.interrupt();
                 return Err("Agent request cancelled.".into());
             }
+            if admit_to_terminals(self.link.as_ref(), "Claude Code", turn) {
+                heard = Instant::now();
+            }
             let message = match self.early.take() {
                 Some(message) => message?,
                 None => match self.wire.next(Duration::from_millis(100))? {
@@ -930,8 +948,8 @@ impl Claude {
                                 let name = block["name"].as_str().unwrap_or("tool");
                                 let id = block["id"].as_str().unwrap_or_default();
                                 let input = &block["input"];
-                                let pretty = crate::local_agent::pretty(input);
-                                (turn.call)(id, name, &reference(input), &pretty);
+                                let shown = pretty(input);
+                                (turn.call)(id, name, &reference(input), &shown);
                             }
                             _ => {}
                         }
@@ -1043,7 +1061,7 @@ impl Claude {
             }
             Some("task_notification") => {
                 let status = message["status"].as_str().unwrap_or("ended");
-                let detail = crate::local_agent::pretty(message);
+                let detail = pretty(message);
                 (turn.activity)(&format!("Background task {status}"), &detail);
             }
             Some("compact_boundary") => self.compactions += 1,
@@ -1076,8 +1094,8 @@ impl Claude {
         } else {
             command.to_owned()
         };
-        // SIECode's own map reads the project and writes only SIECode's memory of it, so it
-        // never needs asking.
+        // SIECode's own map reads the project and writes only SIECode's memory of it, and for the
+        // terminals the user is asked once the request reaches the window.
         let own = tool.starts_with("mcp__siecode__");
         // SIECode does not show Claude Code's own questions yet, so the user cannot have
         // declined one.
@@ -1115,6 +1133,39 @@ impl Claude {
                 "subtype":"success","request_id":request_id,"response":result
             }}))
     }
+}
+
+/// A way for the agent's tool server to the window. Without one the agent works as before, and
+/// is told why it cannot use the terminals.
+fn open_link() -> Option<Link> {
+    Link::open().ok()
+}
+
+fn way(link: &Option<Link>) -> Option<&str> {
+    link.as_ref().map(|link| link.way.as_str())
+}
+
+/// Put what the agent wants to do in the terminals to the user, and lend it the terminal. The
+/// work there goes on beside the turn. True when there was something to answer.
+fn admit_to_terminals(link: Option<&Link>, agent: &str, turn: &Turn<'_>) -> bool {
+    let Some(asked) = link.and_then(Link::next) else {
+        return false;
+    };
+    let allow = |request: Request<'_>| {
+        let title = format!("{agent} · {}", request.title);
+        let request = Request {
+            title: &title,
+            ..request
+        };
+        let allowed = (turn.approval)(request) && !turn.cancelled.load(Ordering::Acquire);
+        allowed.then_some(()).ok_or(DECLINED.to_owned())
+    };
+    let access = match turn.terminals {
+        Some(window) => asked.request.admit(&allow, window),
+        None => Err("There is no window with terminals.".into()),
+    };
+    asked.answer(access);
+    true
 }
 
 /// The message that compacts the conversation's context now, for every agent.
@@ -1297,34 +1348,6 @@ fn claude_content(text: &str, images: &[std::path::PathBuf]) -> Result<Value, St
     Ok(json!(content))
 }
 
-/// What a call works on, for its line: a path, a command or a search.
-fn reference(input: &Value) -> String {
-    for key in [
-        "file_path",
-        "notebook_path",
-        "path",
-        "pattern",
-        "query",
-        "url",
-    ] {
-        if let Some(text) = input[key].as_str() {
-            return text.to_owned();
-        }
-    }
-    match &input["command"] {
-        Value::String(command) => return command.clone(),
-        Value::Array(parts) => {
-            let parts = parts.iter().filter_map(Value::as_str);
-            return parts.collect::<Vec<_>>().join(" ");
-        }
-        _ => {}
-    }
-    // A Codex file change lists its files.
-    let paths = input["changes"].as_array().into_iter().flatten();
-    let paths = paths.filter_map(|change| change["path"].as_str());
-    paths.collect::<Vec<_>>().join(", ")
-}
-
 /// A tool result's text: a string, or the text parts of a list of blocks.
 fn tool_text(content: &Value) -> String {
     match content {
@@ -1333,12 +1356,12 @@ fn tool_text(content: &Value) -> String {
             .iter()
             .map(|block| match block["text"].as_str() {
                 Some(text) => text.to_owned(),
-                None => crate::local_agent::pretty(block),
+                None => pretty(block),
             })
             .collect::<Vec<_>>()
             .join("\n"),
         Value::Null => String::new(),
-        other => crate::local_agent::pretty(other),
+        other => pretty(other),
     }
 }
 
@@ -1580,6 +1603,7 @@ mod tests {
             call: &|_, _, _, _| {},
             result: &|_, _| {},
             output: &|_, _| {},
+            terminals: None,
             approval: &|request| {
                 matches!(request.kind, Kind::Command("git status"))
                     && request.details.contains("git status")
@@ -1679,6 +1703,7 @@ mod tests {
             call: &|_, _, _, _| {},
             result: &|_, _| {},
             output: &|_, _| {},
+            terminals: None,
             approval: &|request| matches!(request.kind, Kind::Edit),
             message: &|_| {},
             context: &|_, _, _| {},
@@ -1734,6 +1759,7 @@ mod tests {
                 call: &|_, _, _, _| {},
                 result: &|_, _| {},
                 output: &|_, text| output.borrow_mut().push_str(text),
+                terminals: None,
                 approval: &|_| false,
                 message: &|_| {},
                 context: &|_, _, _| {},
@@ -1780,6 +1806,7 @@ mod tests {
             call: &|_, _, _, _| {},
             result: &|_, _| {},
             output: &|_, _| {},
+            terminals: None,
             approval: &|_| false,
             message: &|_| {},
             context: &|_, _, _| {},
@@ -1829,6 +1856,7 @@ mod tests {
                     call: &|_, _, _, _| {},
                     result: &|_, _| {},
                     output: &|_, _| {},
+                    terminals: None,
                     approval: &|_| false,
                     message: &|_| {},
                     context: &|_, _, _| {},
@@ -1874,6 +1902,7 @@ mod tests {
                     call: &|_, _, _, _| {},
                     result: &|_, _| {},
                     output: &|_, _| {},
+                    terminals: None,
                     approval: &|_| {
                         asked.set(true);
                         true
@@ -1933,6 +1962,7 @@ mod tests {
                 call: &|_, _, _, _| {},
                 result: &|_, _| {},
                 output: &|_, _| {},
+                terminals: None,
                 approval: &|_| false,
                 message: &|_| {},
                 context: &|_, _, _| {},
@@ -2022,6 +2052,7 @@ mod tests {
                     },
                     result: &|id, text| results.borrow_mut().push((id.to_owned(), text.to_owned())),
                     output: &|_, _| {},
+                    terminals: None,
                     approval: &|_| false,
                     message: &|_| {},
                     context: &|_, _, _| {},
@@ -2057,6 +2088,7 @@ mod tests {
             call: &|_, _, _, _| {},
             result: &|_, _| {},
             output: &|_, _| {},
+            terminals: None,
             approval: &|_| false,
             message: &|_| {},
             context: &|_, _, count| compactions.set(count),
@@ -2122,6 +2154,7 @@ mod tests {
             call: &|_, _, _, _| {},
             result: &|_, _| {},
             output: &|_, _| {},
+            terminals: None,
             approval: &|_| false,
             message: &|_| {},
             context: &|_, _, _| {},
@@ -2158,6 +2191,7 @@ mod tests {
             call: &|_, name, reference, _| log("call", &format!("{name} {reference}")),
             result: &|_, text| log("result", text),
             output: &|_, _| {},
+            terminals: None,
             approval: &|_| true,
             message: &|text| log("message", text),
             context: &|used, window, _| log("context", &format!("{used}/{window}")),
@@ -2207,6 +2241,7 @@ mod tests {
             call: &|_, name, reference, _| log("call", &format!("{name} {reference}")),
             result: &|_, _| {},
             output: &|_, _| {},
+            terminals: None,
             approval: &|_| true,
             message: &|text| log("message", text),
             context: &|used, window, _| log("context", &format!("{used}/{window}")),
@@ -2273,6 +2308,7 @@ mod tests {
             call: &|_, name, reference, _| log("call", &format!("{name} {reference}")),
             result: &|_, _| {},
             output: &|_, _| {},
+            terminals: None,
             approval: &|_| true,
             message: &|text| log("message", text),
             context: &|_, _, _| {},
@@ -2312,7 +2348,7 @@ mod tests {
         let mut command = Agent::Codex.executable().unwrap();
         let map = std::path::PathBuf::from(setting("SIECODE_BENCH_MAP"));
         Agent::Codex
-            .prepare_with(&mut command, &project, &map)
+            .prepare_with(&mut command, &project, &map, None)
             .unwrap();
         command.args([
             "-c",
@@ -2346,6 +2382,7 @@ mod tests {
             call: &|_, name, reference, _| calls.borrow_mut().push(json!([name, reference])),
             result: &|_, _| {},
             output: &|_, _| {},
+            terminals: None,
             // Edits and builds go ahead. The game and its checks need a session that the
             // project says only CI has.
             approval: &|request| match request.kind {
@@ -2434,6 +2471,7 @@ mod tests {
             call: &|_, _, _, _| {},
             result: &|_, _| {},
             output: &|_, _| {},
+            terminals: None,
             approval: &|_| false,
             message: &|text| messages.borrow_mut().push(text.to_owned()),
             context: &|used, window, _| context.set((used, window)),

@@ -59,7 +59,7 @@ pub struct Activity {
 /// One of the project's terminals as the panel shows it.
 pub struct Pane {
     pub terminal: Terminal,
-    open: bool,
+    pub open: bool,
     view: terminal_view::View,
 }
 

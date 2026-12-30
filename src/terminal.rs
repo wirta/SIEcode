@@ -5,8 +5,10 @@
 //! (`pty`), so everything that works in a terminal works here. `screen` holds what it shows.
 //! The shell's prompt tells SIECode, unseen, where each command starts and ends, its exit code
 //! and the folder. What a terminal shows is also kept as text in the project (`log`), so
-//! agents can read it through the map.
+//! agents can read it. With the user's permission they also work in a terminal (`agents`).
+pub mod agents;
 mod line;
+pub mod link;
 mod log;
 mod parser;
 pub mod screen;
@@ -23,11 +25,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often a changing screen is saved for the agents.
 const SAVE_EVERY: Duration = Duration::from_millis(500);
-/// What the map gives an agent of one terminal.
+/// The console's columns when it is looked at in a narrower place. The view wraps the lines, so
+/// what a program laid out for this width follows the view's, and agents read whole lines.
+const COLUMNS: u16 = 120;
+/// What an agent gets to read of one terminal at a time.
 const READ: usize = 12_000;
 /// Where the terminals are kept in the project.
 const FOLDER: &str = ".siecode/terminals";
@@ -62,13 +67,18 @@ pub struct State {
     start: u64,
     /// The shell runs.
     alive: bool,
+    /// When the shell last wrote something.
+    heard: Instant,
+    /// The command that an agent started last, and the one it pressed Ctrl+C for, by number.
+    agents: Option<usize>,
+    interrupted: Option<usize>,
 }
 
 impl Terminal {
     /// `wake` is called when the terminal has something new to draw.
     pub fn new(project: &Path, name: &str, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let size = Size {
-            columns: 80,
+            columns: COLUMNS,
             rows: 24,
         };
         Self {
@@ -81,6 +91,9 @@ impl Terminal {
                     size,
                     start: 0,
                     alive: false,
+                    heard: Instant::now(),
+                    agents: None,
+                    interrupted: None,
                 }),
                 log: Mutex::new(Log::new(log_file(project, name))),
                 watched: AtomicBool::new(false),
@@ -113,9 +126,14 @@ impl Terminal {
         self.shared.watched.store(watched, Ordering::Relaxed);
     }
 
-    /// Show the terminal at a size. The first time starts the shell.
-    pub fn show(&mut self, size: Size) {
+    /// Show the terminal in a view of a size. The first time starts the shell.
+    pub fn show(&mut self, view: Size) {
         let mut state = self.shared.state();
+        let least = if state.screen.is_drawn() { 0 } else { COLUMNS };
+        let size = Size {
+            columns: view.columns.max(least),
+            ..view
+        };
         let changed = state.size != size;
         if changed {
             self.moved |= state.size.columns != size.columns;
@@ -137,13 +155,61 @@ impl Terminal {
         let (alive, at_prompt) = (state.alive, state.screen.command.is_none());
         drop(state);
         if alive {
-            if at_prompt && std::mem::take(&mut self.moved) {
-                self.tell(DRAW_PROMPT);
+            if at_prompt {
+                self.mend_prompt();
             }
             self.tell(typed);
         } else if typed.contains(&b'\r') {
             self.start();
         }
+    }
+
+    /// Have the shell draw its prompt again before something is typed, if the width changed.
+    fn mend_prompt(&mut self) {
+        if std::mem::take(&mut self.moved) {
+            self.tell(DRAW_PROMPT);
+        }
+    }
+
+    /// The terminal as an agent finds it.
+    pub fn found(&self) -> agents::Found {
+        let state = self.state();
+        let number = Some(state.screen.commands);
+        let running = |command: &String| {
+            let own = state.agents == number;
+            (command.clone(), own, state.interrupted == number)
+        };
+        agents::Found {
+            name: self.name.clone(),
+            new: false,
+            running: state.screen.command.as_ref().map(running),
+        }
+    }
+
+    /// Let an agent's thread work in the terminal, whose shell starts if it does not run.
+    pub fn lend(&mut self) -> Result<agents::Access, String> {
+        if !self.state().alive {
+            self.start();
+        } else if self.command().is_none() {
+            self.mend_prompt();
+        }
+        let input = self.pty.as_ref().map(Pty::input);
+        Ok(agents::Access {
+            name: self.name.clone(),
+            shared: Arc::clone(&self.shared),
+            input: input.ok_or("The shell did not start.")?,
+            start: self.state().start,
+        })
+    }
+
+    /// Give the terminal another name. What it showed stays with it.
+    pub fn rename(&mut self, name: &str) -> Result<(), String> {
+        let mut log = self.shared.log.lock().expect("terminal log lock");
+        log.rename(log_file(&self.project, name))
+            .map_err(|error| format!("{} keeps its name: {error}", self.name))?;
+        drop(log);
+        self.name = name.to_owned();
+        Ok(())
     }
 
     /// Give the program what is not typed, such as where the mouse is.
@@ -203,6 +269,7 @@ impl Terminal {
                 screen.read(output);
                 let answer = screen.take_answer();
                 let told = screen.command.is_some() != before;
+                state.heard = Instant::now();
                 drop(state);
                 // A full channel means that the change is going to be saved anyway.
                 let _ = changed.try_send(());
@@ -279,25 +346,55 @@ const DRAW_PROMPT: &[u8] = b"\x1b[135;0;0;1;0;1_\x1b[135;0;0;0;0;1_";
 /// Makes PowerShell tell SIECode what it does. The file tells more.
 const HOOK: &str = include_str!("terminal/hook.ps1");
 
-fn log_file(project: &Path, name: &str) -> PathBuf {
-    let file: String = name
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect();
-    project.join(FOLDER).join(format!("{file}.log"))
+fn file_name(name: &str) -> String {
+    let plain = |c: char| if c.is_alphanumeric() { c } else { '-' };
+    name.to_lowercase().chars().map(plain).collect()
 }
 
-/// The terminals of a project, by name: the first, then those the user added.
+fn log_file(project: &Path, name: &str) -> PathBuf {
+    project
+        .join(FOLDER)
+        .join(format!("{}.log", file_name(name)))
+}
+
+/// The terminals of a project, by name and in the user's order.
 pub fn names(project: &Path) -> Vec<String> {
     let path = project.join(FOLDER).join("terminals.json");
-    let mut names: Vec<String> = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    names.retain(|name| name != FIRST);
-    names.insert(0, FIRST.to_owned());
+    let kept = std::fs::read_to_string(path).ok();
+    let names: Option<Vec<String>> = kept.and_then(|text| serde_json::from_str(&text).ok());
     names
+        .filter(|names| !names.is_empty())
+        .unwrap_or_else(|| vec![FIRST.to_owned()])
+}
+
+/// Which of the terminals an agent means. Without a name it is the first.
+pub fn place(names: &[String], name: &str) -> Option<usize> {
+    match name.trim() {
+        "" => (!names.is_empty()).then_some(0),
+        name => names
+            .iter()
+            .position(|known| file_name(known) == file_name(name)),
+    }
+}
+
+/// The name for a terminal beside the others as it is kept, in the capitals of the panel's other
+/// headings. An agent finds a terminal and its log by the name, so no two may be alike.
+pub fn checked_name(name: &str, others: &[String]) -> Result<String, String> {
+    const LONGEST: usize = 24;
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = name.to_uppercase();
+    if !name.chars().any(char::is_alphanumeric) || name.chars().any(char::is_control) {
+        return Err("A terminal's name needs a letter or a number.".into());
+    }
+    if name.chars().count() > LONGEST {
+        return Err(format!(
+            "A terminal's name has at most {LONGEST} characters."
+        ));
+    }
+    match place(others, &name) {
+        Some(other) => Err(format!("The name is too much like {}.", others[other])),
+        None => Ok(name),
+    }
 }
 
 /// Keep the project's terminals.
@@ -309,31 +406,38 @@ pub fn save_names(project: &Path, names: &[String]) -> Result<(), String> {
 
 /// The name for another terminal: the first number not in use.
 pub fn next_name(names: &[String]) -> String {
-    (2..)
-        .map(|number| format!("{FIRST} {number}"))
-        .find(|name| !names.contains(name))
+    std::iter::once(FIRST.to_owned())
+        .chain((2..).map(|number| format!("{FIRST} {number}")))
+        .find(|name| checked_name(name, names).is_ok())
         .expect("a free number")
+}
+
+/// The end of a long text, from the start of a line, and whether that is all of it.
+fn latest(text: &str) -> (&str, bool) {
+    match text.ceil_char_boundary(text.len().saturating_sub(READ)) {
+        0 => (text, true),
+        start => {
+            let line = text[start..].find('\n').map_or(start, |at| start + at + 1);
+            (&text[line..], false)
+        }
+    }
 }
 
 /// What the user's terminals show, for an agent: each terminal's latest output, or the one
 /// named. Commands stand after the shell's prompt, and a failed one ends with its exit code.
 pub fn read(project: &Path, name: &str) -> Result<String, String> {
     let names = names(project);
-    let wanted: Vec<&String> = match name.trim() {
-        "" => names.iter().collect(),
-        name => names
-            .iter()
-            .filter(|known| known.eq_ignore_ascii_case(name))
-            .collect(),
+    let wanted = if name.trim().is_empty() {
+        0..names.len()
+    } else {
+        let place = place(&names, name).ok_or_else(|| {
+            let names = names.join(", ");
+            format!("No terminal is named {name}. The terminals are {names}.")
+        })?;
+        place..place + 1
     };
-    if wanted.is_empty() {
-        return Err(format!(
-            "No terminal is named {name}. The terminals are {}.",
-            names.join(", ")
-        ));
-    }
     let mut answer = String::new();
-    for name in wanted {
+    for name in &names[wanted] {
         let text = std::fs::read(log_file(project, name)).unwrap_or_default();
         let text = String::from_utf8_lossy(&text);
         let text = text.trim_end();
@@ -342,15 +446,9 @@ pub fn read(project: &Path, name: &str) -> Result<String, String> {
             answer.push_str(": nothing run yet.\n\n");
             continue;
         }
-        let shown = match text.ceil_char_boundary(text.len().saturating_sub(READ)) {
-            0 => text,
-            start => {
-                let line = text[start..].find('\n').map_or(start, |at| start + at + 1);
-                answer.push_str(" (its latest output)");
-                &text[line..]
-            }
-        };
-        let _ = write!(answer, ":\n{shown}\n\n");
+        let (shown, whole) = latest(text);
+        let which = if whole { "" } else { " (its latest output)" };
+        let _ = write!(answer, "{which}:\n{shown}\n\n");
     }
     Ok(answer.trim_end().to_owned())
 }
@@ -358,10 +456,9 @@ pub fn read(project: &Path, name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     const SIZE: Size = Size {
-        columns: 100,
+        columns: 130,
         rows: 12,
     };
 
@@ -422,7 +519,10 @@ mod tests {
     #[test]
     fn a_new_width_keeps_the_prompt_and_an_old_failure_is_not_told_again() {
         let folder = tempfile::tempdir().unwrap();
-        let root = folder.path().join("a folder with a name of many letters");
+        // The prompt takes two rows in most of the widths.
+        let root = folder
+            .path()
+            .join("a folder ".repeat(9) + "with a name of many letters");
         std::fs::create_dir(&root).unwrap();
         let mut terminal = open(&root);
         terminal.send(b"cmd /c exit 7\r");
@@ -433,7 +533,7 @@ mod tests {
         until(&terminal, |text| text.ends_with("'kept'\n"));
         // PowerShell draws its line again at the next key, over its prompt at the wrong place
         // if it is not told.
-        for columns in [36, 90, 50, 30, 95] {
+        for columns in [121, 200, 150, 120, 175] {
             terminal.show(Size { columns, ..SIZE });
             std::thread::sleep(Duration::from_millis(500));
             terminal.send(b"x");
@@ -461,7 +561,7 @@ mod tests {
         terminal.send(b"'kept'");
         until(&terminal, |text| text.ends_with("> 'kept'\n"));
         terminal.show(Size {
-            columns: 95,
+            columns: 125,
             ..SIZE
         });
         std::thread::sleep(Duration::from_millis(500));
@@ -514,7 +614,7 @@ mod tests {
         until(&terminal, |text| text.contains("\n30\nPS "));
         terminal.send(format!("Get-Content {long}\x1b[D\x1b[D").as_bytes());
         typed(&terminal, &format!("Get-Content {long}"));
-        for columns in [40, 95] {
+        for columns in [120, 175] {
             terminal.show(Size { columns, ..SIZE });
             std::thread::sleep(Duration::from_millis(500));
             typed(&terminal, &format!("Get-Content {long}"));
@@ -538,8 +638,8 @@ mod tests {
         let screen = &state.screen;
         let places = screen
             .typed()
-            .map(|typed| (typed.prompt, screen.lines_without(&typed)));
-        let wanted = (screen.top(), screen.lines());
+            .map(|typed| (typed.prompt, screen.shown(Some(&typed))));
+        let wanted = (screen.top(), (screen.top(), usize::from(SIZE.rows)));
         drop(state);
         assert_eq!(places, Some(wanted));
         terminal.send(b"\x03");
@@ -553,6 +653,37 @@ mod tests {
         assert!(terminal.state().screen.typed().is_none());
         terminal.send(b"\r'kept'");
         typed(&terminal, "'kept'");
+    }
+
+    #[test]
+    fn a_narrow_view_gets_whole_lines_and_a_program_that_draws_gets_its_size() {
+        let root = tempfile::tempdir().unwrap();
+        let name = "a file with a name of quite many letters.txt";
+        std::fs::write(root.path().join(name), "").unwrap();
+        let mut terminal = open(root.path());
+        let narrow = Size {
+            columns: 44,
+            ..SIZE
+        };
+        terminal.show(narrow);
+        // PowerShell leaves out what its table has no room for.
+        terminal.send(b"ls\r");
+        until(&terminal, |text| text.contains(&format!(" {name}\n")));
+        let ask = "[Console]::Write([char]27 + '[?2004h'); [Console]::ReadKey(1); \
+                   'wide ' + [Console]::WindowWidth; [Console]::Write([char]27 + '[?2004l')\r";
+        terminal.send(ask.as_bytes());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !terminal.state().screen.is_drawn() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        terminal.show(narrow);
+        std::thread::sleep(Duration::from_millis(300));
+        terminal.send(b"q");
+        until(&terminal, |text| text.contains("\nwide 44\n"));
+        until(&terminal, |text| text.trim_end().ends_with('>'));
+        terminal.show(narrow);
+        assert_eq!(terminal.state().size.columns, COLUMNS);
     }
 
     #[test]
@@ -598,5 +729,41 @@ mod tests {
         save_names(root.path(), &kept).unwrap();
         assert_eq!(names(root.path()), [FIRST, "TERMINAL 2"]);
         assert_eq!(next_name(&names(root.path())), "TERMINAL 3");
+        // In any order and with any names, also without the first one's.
+        let kept = ["WEB SERVER".to_owned(), "TERMINAL 2".to_owned()];
+        save_names(root.path(), &kept).unwrap();
+        assert_eq!(names(root.path()), kept);
+        assert_eq!(next_name(&kept), FIRST);
+        assert_eq!(place(&kept, ""), Some(0));
+        assert_eq!(place(&kept, " web-server"), Some(0));
+        assert_eq!(place(&kept, "terminal 2"), Some(1));
+        assert_eq!(place(&kept, "other"), None);
+        // An agent has to be able to tell them apart.
+        assert_eq!(checked_name("  my  api ", &kept).unwrap(), "MY API");
+        for name in ["", " - ", "web_server", &"x".repeat(25)] {
+            assert!(checked_name(name, &kept).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_renamed_terminal_keeps_what_it_showed() {
+        let root = tempfile::tempdir().unwrap();
+        let mut terminal = open(root.path());
+        terminal.send(b"'before'\r");
+        until(&terminal, |text| text.contains("\nbefore\n"));
+        std::thread::sleep(SAVE_EVERY * 2);
+        // The log of a terminal that was removed earlier makes way.
+        std::fs::write(log_file(root.path(), "API"), "old").unwrap();
+        terminal.rename("API").unwrap();
+        assert_eq!(terminal.name, "API");
+        terminal.send(b"'after'\r");
+        until(&terminal, |text| text.contains("\nafter\n"));
+        drop(terminal);
+        assert!(!log_file(root.path(), FIRST).exists());
+        save_names(root.path(), &["API".to_owned()]).unwrap();
+        let read = read(root.path(), "").unwrap();
+        assert!(read.starts_with("API:\nPS "), "{read}");
+        assert_eq!(read.matches("\nbefore\n").count(), 1, "{read}");
+        assert_eq!(read.matches("\nafter\n").count(), 1, "{read}");
     }
 }

@@ -669,6 +669,8 @@ pub enum Icon {
     Play,
     Stop,
     Send,
+    Up,
+    Down,
     Swap,
     Plus,
     Minus,
@@ -754,10 +756,15 @@ fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, color: Color32, text: 
             painter.add(egui::Shape::convex_polygon(corners, color, Stroke::NONE));
         }
         Icon::Stop => block(11.0, 11.0),
-        Icon::Send => {
+        Icon::Send | Icon::Up | Icon::Down => {
+            let tip = if matches!(icon, Icon::Down) {
+                6.0
+            } else {
+                -6.0
+            };
             line(at(0.0, -6.0), at(0.0, 6.0));
-            line(at(-6.0, 0.0), at(0.0, -6.0));
-            line(at(6.0, 0.0), at(0.0, -6.0));
+            line(at(-6.0, 0.0), at(0.0, tip));
+            line(at(6.0, 0.0), at(0.0, tip));
         }
         Icon::Swap => {
             line(at(0.0, -6.0), at(0.0, 6.0));

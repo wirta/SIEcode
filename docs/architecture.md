@@ -14,7 +14,7 @@
 | Replacing a file as a whole, so that no reader sees half of it | [src/safe_save.rs](../src/safe_save.rs) |
 | SHA-256, the fingerprint of files, cited passages and function bodies | [src/sha256.rs](../src/sha256.rs) |
 | The libraries SIECode may use, their licenses and known problems | [docs/libraries.md](libraries.md), [tests/third_party.py](../tests/third_party.py) |
-| Drawing the window: conversation, message field, changes and events, frame, settings, saving a conversation for analysis ([debug](../src/desktop/debug.rs)), what the agent does now and what the conversation has done ([overview](../src/desktop/overview.rs)), a terminal ([terminal_view](../src/desktop/terminal_view.rs), [field](../src/desktop/terminal_view/field.rs), [glyphs](../src/desktop/terminal_view/glyphs.rs), [keys](../src/desktop/terminal_view/keys.rs)), the window's own title bar, the mascot and its animations, and the shared colours, buttons and scroll bars | [chat](../src/desktop/chat.rs), [composer](../src/desktop/composer.rs), [inspector](../src/desktop/inspector.rs), [mascot](../src/desktop/mascot.rs), [shell](../src/desktop/shell.rs), [settings](../src/desktop/settings.rs) with its [project](../src/desktop/settings/project.rs) page, [titlebar](../src/desktop/titlebar.rs), [theme](../src/desktop/theme.rs) |
+| Drawing the window: conversation, message field, changes and events, frame, settings, saving a conversation for analysis ([debug](../src/desktop/debug.rs)), what the agent does now and what the conversation has done ([overview](../src/desktop/overview.rs)), a terminal ([terminal_view](../src/desktop/terminal_view.rs), [rows](../src/desktop/terminal_view/rows.rs) (which rows its lines take), [field](../src/desktop/terminal_view/field.rs), [glyphs](../src/desktop/terminal_view/glyphs.rs), [keys](../src/desktop/terminal_view/keys.rs)), the window's own title bar, the mascot and its animations, and the shared colours, buttons and scroll bars | [chat](../src/desktop/chat.rs), [composer](../src/desktop/composer.rs), [inspector](../src/desktop/inspector.rs), [mascot](../src/desktop/mascot.rs), [shell](../src/desktop/shell.rs), [settings](../src/desktop/settings.rs) with its [project](../src/desktop/settings/project.rs) page, [titlebar](../src/desktop/titlebar.rs), [theme](../src/desktop/theme.rs) |
 | The local agent's tools and model loop | [src/local_agent.rs](../src/local_agent.rs) |
 | What the agents may do without asking: request kinds, the rules saved for a project, and the user's answers | [src/permissions.rs](../src/permissions.rs) |
 | The local agent's persistent working memory, archive and context compaction | [src/journal.rs](../src/journal.rs) |
@@ -34,13 +34,14 @@
 | What an agent's turn did and wasted, as SIECode measures it for debug learning | [src/friction.rs](../src/friction.rs) |
 | The memory map: the map and the learned facts drawn as a network for the user (the graph itself comes from `code_map::graph`) | [src/desktop/memory_map.rs](../src/desktop/memory_map.rs) |
 | Claude Code's and Codex's five-hour and weekly usage limits | [src/usage_limits.rs](../src/usage_limits.rs) |
-| Offering the map to other agents as an MCP server | [src/mcp.rs](../src/mcp.rs) |
+| Offering the map and the terminals to other agents as an MCP server | [src/mcp.rs](../src/mcp.rs) |
 | Agents' earlier conversations: searching and exactly reading Claude Code's and Codex's session files and the local agent's archive | [src/agent_history.rs](../src/agent_history.rs) |
 | Parsing source code into definitions and references | [src/code_parser.rs](../src/code_parser.rs), [tokens](../src/code_parser/tokens.rs), [rust](../src/code_parser/rust.rs), [typed](../src/code_parser/typed.rs) (C#), [script](../src/code_parser/script.rs) (JS and TS), [python](../src/code_parser/python.rs), [php](../src/code_parser/php.rs) |
 | Confining paths to the project, keeping secrets out, telling text from other files, immediate edits with backups, approval and revert | [src/file_review.rs](../src/file_review.rs) |
 | Running a command, without a console window of its own (`hidden`), collecting output, time limits and containing child processes | [src/agent_process.rs](../src/agent_process.rs) |
 | A conversation's long-running processes, such as a development server | [src/processes.rs](../src/processes.rs) |
-| The user's terminals: the shell of each, its commands and their end, and what agents read of them | [src/terminal.rs](../src/terminal.rs), [parser](../src/terminal/parser.rs) (escape sequences), [screen](../src/terminal/screen.rs) (what the program drew), [line](../src/terminal/line.rs) (a line's text and style), [log](../src/terminal/log.rs) (the text agents read), [hook.ps1](../src/terminal/hook.ps1) (what PowerShell tells SIECode) |
+| The user's terminals: their names and order, the shell of each, its commands and their end, and what agents read of them | [src/terminal.rs](../src/terminal.rs), [parser](../src/terminal/parser.rs) (escape sequences), [screen](../src/terminal/screen.rs) (what the program drew), [line](../src/terminal/line.rs) (a line's text and style), [log](../src/terminal/log.rs) (the text agents read), [hook.ps1](../src/terminal/hook.ps1) (what PowerShell tells SIECode) |
+| What agents do in the user's terminals: the `terminal` tool, what the user is asked, and carrying it out | [src/terminal/agents.rs](../src/terminal/agents.rs), [link](../src/terminal/link.rs) (from the agent's tool server to the window) |
 | Running a program in a pseudo console | [src/pty.rs](../src/pty.rs) |
 | What several owners need to call Windows: text, paths, error codes, COM objects and a file mapped into memory | [src/win32.rs](../src/win32.rs) |
 | The Codex and Claude Code protocols in the window | [src/agent_bridge.rs](../src/agent_bridge.rs) |
@@ -201,21 +202,51 @@ egui and winit also work on macOS and Linux. There `direct3d` needs a counterpar
 
 ## Terminals
 
-The right panel ends with the project's terminals: **TERMINAL**, and those added in SETTINGS › TERMINALS (`terminal::names`, kept in `.siecode/terminals/terminals.json`). They belong to the project, not to a conversation, and their sections open and close like the others; with every section closed they sit at the bottom. A section is for quick commands, typed in [the field](#the-field-in-the-panel) at its end. The four corners in its heading show the same terminal over the whole window, where it is like any other. The terminal is SIECode's own, without a terminal library. Its parts, from the program to the window:
+The right panel ends with the project's terminals: **TERMINAL**, and those added in SETTINGS › TERMINALS, where they also get other names and another order (`terminal::names`, kept in `.siecode/terminals/terminals.json`). A name is also the name of the log, so `terminal::checked_name` refuses two that are alike. They belong to the project, not to a conversation, and their sections open and close like the others; with every section closed they sit at the bottom. A section is for quick commands, typed in [the field](#the-field-in-the-panel) at its end. The four corners in its heading show the same terminal over the whole window, where it is like any other. The terminal is SIECode's own, without a terminal library. Its parts, from the program to the window:
 
 1. **Pseudo console.** `pty::Pty` starts PowerShell in the project folder, attached to a Windows pseudo console and inside a job object, so everything it started ends with it. Two threads carry the bytes. The shell starts when its section is first opened.
 2. **Parser.** `terminal::parser` cuts the output into characters, control characters and escape sequences. What it does not know is skipped, never shown.
-3. **Screen.** `terminal::screen` is the grid of cells the program draws on, with colours and text styles, scroll regions, the alternate screen and the modes a program sets. Lines that leave the top are kept as history, 5,000 of them, packed as text with runs of style (`terminal::line`). A new width breaks the lines again. Then Windows' console repaints the screen itself.
+3. **Screen.** `terminal::screen` is the grid of cells the program draws on, with colours and text styles, scroll regions, the alternate screen and the modes a program sets. Lines that leave the top are kept as history, 5,000 of them, packed as text with runs of style (`terminal::line`). A new width breaks the lines again. Then Windows' console repaints the screen itself. See [the width](#the-width).
 4. **View.** `desktop::terminal_view` draws the screen with the window's font and the theme's colours. Frames, blocks and braille are drawn as shapes (`glyphs`), so that they meet between lines. Characters that the window's font lacks come from the fonts of Windows, which are mapped from the disk and not loaded. It also owns selecting, copying, pasting and scrolling.
 5. **Keys.** `terminal_view::keys` turns keys, pastes and the mouse into what the program expects. With the focus every key goes to the program, Esc and Tab too. A click elsewhere gives the focus back. Ctrl+C copies when something is selected and otherwise reaches the program.
 6. **Commands and their end.** The user's own prompt and profile are used. `terminal/hook.ps1` makes PowerShell write unseen marks (OSC 133 and 9;9) that tell which command starts, that it ended, its exit code and the folder. The panel shows them, and closing the window asks while a command runs. PowerShell remembers where its prompt stood and would draw over it after a new width, so the next key is preceded by F24, which the hook answers by drawing the prompt again.
-7. **Agents.** `terminal::log` keeps what the terminal showed as plain text in `.siecode/terminals/<name>.log`, at most 512 KB. The map's `terminal` operation gives an agent its latest output without asking, since it only reads. An agent runs commands of its own through its own tools, which ask for permission.
+7. **Agents.** `terminal::log` keeps what the terminal showed as plain text in `.siecode/terminals/<name>.log`, at most 512 KB. Agents read it, and with the user's permission they [work in the terminal](#agents-in-the-terminals).
 
 Stop ends the shell and everything it started, and starts it again in the same folder. After `exit`, Enter starts it again. A terminal that nobody looks at takes in its output without making the window draw.
 
 The parser, the screen, the log and the view call nothing of Windows. macOS and Linux need `pty` on `openpty`, a hook for their shells (`PROMPT_COMMAND` or `precmd`) and another source for missing characters.
 
 Closing the window while an agent works, a terminal or an agent's program runs or the model server is starting asks first (`Workspace::jobs`).
+
+### The width
+
+PowerShell lays out its tables and errors for the console's width at the moment they are written. In a narrow panel `ls` even left out the names of the files, and no later width brings back what was never written. So the console has at least 120 columns (`terminal::COLUMNS`), however narrow the view is, and the view wraps the lines to its own width (`terminal_view::rows`). A new width of the panel only draws the same lines again.
+
+A program that draws the screen itself needs the size at which it is seen. It gets the exact one while it uses the alternate screen, or has asked for application keys, marked pastes or the mouse (`Screen::is_drawn`). Focus messages are no sign of one, as Windows' console always asks for them.
+
+Known: what PowerShell laid out for 120 columns stays that wide in a wider view. A character of double width at the end of a row is drawn small.
+
+### Agents in the terminals
+
+The user decided on 30 December 2026 that agents may run commands in the terminals, so that they can set up servers and other things that keep running where the user sees them. Claude Code, Codex and the local agent get one tool, `terminal`, with `run`, `read`, `type` and `stop` (`terminal::agents`).
+
+**The window owns the terminals and asks the user.** The tool server of Claude Code and Codex is another process (`siecode mcp`). It reaches the window over a connection on this computer only, with a secret that the window made for that agent (`terminal::link`, in the environment as `SIECODE_TERMINALS`). Without it, as in a client that the user started elsewhere, the tool only reads. The agents themselves are told not to ask about this tool, or the user would be asked twice.
+
+| Operation | Asked of the user |
+| --- | --- |
+| `read` | Nothing. It reads the log. |
+| `run` | As for any other command: once, always by a rule, or everything in the conversation |
+| `type` | Every time, since a rule cannot know what the text means to the program. Only "allow all in conversation" covers it. |
+| `stop` | Nothing for a command that an agent started. For the user's own it is asked. |
+
+`Request::admit` decides this for every agent, and `Access::carry_out` does the work on the agent's thread:
+
+- `run` takes one line, as the user's prompt is one. It types the line, and presses Enter only when the prompt shows exactly what was allowed. So a line that the user has begun is never run or lost: the agent is told to use another terminal.
+- The answer is what the command wrote (`Screen::output`) and its exit code. After `wait` seconds the agent is told that the command still runs.
+- A program that ended or changed while the user decided gets nothing, since the text would reach the shell.
+- `stop` presses Ctrl+C. Called again for the same command it ends the shell with everything it started.
+- A new name opens a new terminal, up to eight. The section opens by itself, so that nothing happens unseen.
+- When the user stops the agent, what it started goes on, as it does for the user's own commands.
 
 ### The field in the panel
 
@@ -226,7 +257,7 @@ The user decided on 30 December 2026 that the panel is for quick commands, with 
 - `hook.ps1` writes the mark OSC 133;B where the typed text starts: at the end of the prompt, and again when PowerShell starts to read, as something may have added to the prompt.
 - `Screen::typed` finds the line with the cursor from there, through all the rows it was wrapped to. It keeps its place when the size changes. **The prompt's own start comes from its first character, not from the mark before it:** after a new width Windows' console passes the mark on before it has moved the cursor there.
 - `terminal_view::field` draws those rows one after another as one row, which moves sideways to keep the cursor in view. A click moves the cursor by sending arrow keys, and dragging selects. While nothing is typed it shows the folder.
-- The output ends before the prompt, without the empty lines there. After `cls` it stays empty (`Screen::lines_without`).
+- The output ends before the prompt, without the empty lines there. After `cls` it stays empty (`Screen::shown`).
 - While a command runs, its program has the keyboard and its cursor is in the output. The field stays where it is, names the command and is not bright. The prompt and the command are then in the output, as in any terminal.
 - A command of several lines shows the line with the cursor. The others can be seen over the whole window.
 - A shell that does not write the mark looks as it does over the whole window, with an empty field below.

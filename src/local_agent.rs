@@ -6,6 +6,8 @@ use crate::journal::{Budget, Journal, approx_tokens, slice};
 use crate::local_model::{self, Progress, Reply, Run};
 use crate::model_settings::ModelSettings;
 use crate::permissions::{Kind, Permission, Request};
+#[cfg(windows)]
+use crate::terminal::agents;
 use crate::{
     agent_history, agent_process, code_map, edit_check, file_review, memory, source_tools,
 };
@@ -103,6 +105,17 @@ const SPECS: &[Spec] = &[
             ("text", "string"),
             ("path", "string"),
             ("offset", "integer"),
+        ],
+    ),
+    #[cfg(windows)]
+    (
+        "terminal",
+        agents::DESCRIPTION,
+        &[("operation", "string")],
+        &[
+            ("terminal", "string"),
+            ("command", "string"),
+            ("wait", "integer"),
         ],
     ),
     (
@@ -268,6 +281,8 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
                 }
                 _ => {}
             },
+            #[cfg(windows)]
+            terminals: None,
             // The command line has no approval dialog: only what a rule saved for the project
             // allows runs, and every other request is declined.
             approval: &|request| {
@@ -644,14 +659,14 @@ pub fn transcript(project: &Path, task: &str, before: Option<i64>) -> Result<Tra
                             transcript.entries.push(Entry::Text(text));
                         }
                         for call in message["tool_calls"].as_array().into_iter().flatten() {
-                            let arguments = arguments(call).unwrap_or_default();
+                            let input = Value::Object(arguments(call).unwrap_or_default());
                             transcript.entries.push(Entry::Step {
                                 name: call["function"]["name"]
                                     .as_str()
                                     .unwrap_or("tool")
                                     .to_owned(),
-                                reference: reference(&arguments).to_owned(),
-                                arguments: pretty(&Value::Object(arguments)),
+                                reference: reference(&input),
+                                arguments: pretty(&input),
                             });
                         }
                     }
@@ -669,20 +684,38 @@ pub fn pretty(value: &Value) -> String {
     slice(&text, 0, 16_000).0.to_owned()
 }
 
-/// The argument that best identifies a call to a person.
-fn reference(arguments: &Map<String, Value>) -> &str {
-    [
+/// What a call of any agent works on, for its line: a path, a command or a search, or else what
+/// it asks for and where.
+pub fn reference(input: &Value) -> String {
+    let named = [
+        "file_path",
+        "notebook_path",
         "path",
+        "pattern",
         "query",
+        "url",
         "command",
         "script",
-        "target",
-        "operation",
-        "text",
-    ]
-    .iter()
-    .find_map(|key| arguments.get(*key)?.as_str())
-    .unwrap_or_default()
+    ];
+    if let Some(text) = named.iter().find_map(|key| input[*key].as_str()) {
+        return text.to_owned();
+    }
+    let joined = |texts: &mut dyn Iterator<Item = &Value>, between: &str| {
+        let texts: Vec<_> = texts.filter_map(Value::as_str).collect();
+        texts.join(between)
+    };
+    // Codex gives a command as its words, and a change of files as a list.
+    if let Some(words) = input["command"].as_array() {
+        return joined(&mut words.iter(), " ");
+    }
+    if let Some(changes) = input["changes"].as_array() {
+        return joined(&mut changes.iter().map(|change| &change["path"]), ", ");
+    }
+    let asked = ["operation", "target", "terminal"].map(|key| &input[key]);
+    match joined(&mut asked.into_iter(), " ") {
+        asked if asked.is_empty() => input["text"].as_str().unwrap_or_default().to_owned(),
+        asked => asked,
+    }
 }
 
 fn assistant_message(reply: &Reply) -> Value {
@@ -709,16 +742,17 @@ fn execute_call(
 ) -> Result<(String, Outcome), String> {
     let name = call["function"]["name"].as_str().unwrap_or("unknown");
     let arguments = arguments(call);
-    let reference = arguments.as_ref().map_or("", reference);
+    let input = arguments
+        .as_ref()
+        .map_or(Value::Null, |arguments| Value::Object(arguments.clone()));
+    let reference = reference(&input);
     let result = if run.interrupted() {
         Err("Tool not executed: the user interrupted or supplied a new instruction".into())
     } else {
         (run.report)(Progress::Action {
             name,
-            reference,
-            arguments: &arguments
-                .as_ref()
-                .map_or(Value::Null, |arguments| Value::Object(arguments.clone())),
+            reference: &reference,
+            arguments: &input,
         });
         arguments
             .as_ref()
@@ -744,7 +778,7 @@ fn execute_call(
         (run.report)(Progress::Edited);
         outcome = Outcome::Changed;
     }
-    let id = journal.record(step, name, reference, &result)?;
+    let id = journal.record(step, name, &reference, &result)?;
     let limit = if name == "read" {
         (budget.tokens * 2).clamp(2_000, 48_000)
     } else {
@@ -986,6 +1020,23 @@ fn execute(
             )?;
             let notice = edit_check::after_command(project, NAME, &command, began.elapsed());
             Ok(with_notice(result, notice))
+        }
+        #[cfg(windows)]
+        "terminal" if text("operation") == Some("read") => {
+            crate::terminal::read(project, required("terminal")).map(|lines| json!({"lines":lines}))
+        }
+        #[cfg(windows)]
+        "terminal" => {
+            if !run.settings.commands {
+                return Err("Terminal disabled in settings".into());
+            }
+            let window = run.terminals.ok_or("There is no window with terminals")?;
+            let request = agents::Request::new(&Value::Object(arguments.clone()))?;
+            let allow =
+                |request: Request<'_>| approve(run, request.title, request.details, request.kind);
+            let access = request.admit(&allow, window)?;
+            let lines = access.carry_out(&request, run.cancelled)?;
+            Ok(json!({"lines":lines}))
         }
         #[cfg(windows)]
         "process" => manage_process(project, journal.task(), arguments, run),
@@ -1280,10 +1331,18 @@ fn tool_specs() -> Value {
                 properties["target"]["description"] = json!(code_map::TARGET);
                 properties["to"]["description"] = json!(code_map::TO);
             }
+            #[cfg(windows)]
+            if *name == "terminal" {
+                properties["terminal"]["description"] = json!(agents::NAME);
+                properties["command"]["description"] = json!(agents::COMMAND);
+                properties["wait"]["description"] = json!(agents::WAIT);
+            }
             // Each tool has its own operations; a model told the wrong ones guesses.
             if let Some(operation) = properties.get_mut("operation") {
                 operation["enum"] = match *name {
                     "map" => json!(code_map::OPERATIONS),
+                    #[cfg(windows)]
+                    "terminal" => json!(agents::OPERATIONS),
                     _ => json!([
                         "start", "list", "status", "output", "input", "stop", "restart", "log"
                     ]),
@@ -1488,6 +1547,7 @@ mod tests {
                 #[cfg(windows)]
                 processes: &Default::default(),
                 report: &|_| {},
+                terminals: None,
                 approval: &|request| {
                     approvals.borrow_mut().push(request.details.to_owned());
                     let rule = crate::permissions::rule(&request.kind);
@@ -1760,6 +1820,7 @@ mod tests {
                         cancelled.store(true, Ordering::Release);
                     }
                 },
+                terminals: None,
                 approval: &|_| Permission::Once,
             },
         );
@@ -1821,6 +1882,7 @@ mod tests {
                         steering.lock().unwrap().push("Only explain it".into());
                     }
                 },
+                terminals: None,
                 approval: &|_| Permission::Deny,
             },
         );
@@ -1832,6 +1894,31 @@ mod tests {
         assert!(file.contains("return 1"));
         let saved = memory::context(&project, "local:test", 64_000).unwrap();
         assert_eq!(saved.messages[2]["content"], "Only explain it");
+    }
+
+    #[test]
+    fn a_call_says_what_it_works_on() {
+        for (input, shown) in [
+            (json!({"file_path":"a.rs", "old_string":"x"}), "a.rs"),
+            (json!({"command":["git", "status"]}), "git status"),
+            (
+                json!({"changes":[{"path":"a.rs"}, {"path":"b.rs"}]}),
+                "a.rs, b.rs",
+            ),
+            (
+                json!({"operation":"run", "terminal":"WEB", "command":"npm start"}),
+                "npm start",
+            ),
+            (json!({"operation":"stop", "terminal":"WEB"}), "stop WEB"),
+            (
+                json!({"operation":"explain", "target":"Rows"}),
+                "explain Rows",
+            ),
+            (json!({"text":"a note"}), "a note"),
+            (Value::Null, ""),
+        ] {
+            assert_eq!(reference(&input), shown);
+        }
     }
 
     #[cfg(windows)]

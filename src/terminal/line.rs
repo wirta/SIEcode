@@ -124,6 +124,15 @@ pub fn width(character: char) -> usize {
     }
 }
 
+/// What the shell told about the place where a line starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Marks {
+    /// The command that ended just before this line failed with this code.
+    pub failed: Option<i32>,
+    /// A command's output starts here.
+    pub output: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     text: Box<str>,
@@ -131,12 +140,11 @@ pub struct Line {
     styles: Box<[(usize, Style)]>,
     /// The next line continues this one.
     pub wrapped: bool,
-    /// The command that ended just before this line failed with this code.
-    pub failed: Option<i32>,
+    pub marks: Marks,
 }
 
 impl Line {
-    pub fn new(cells: impl Iterator<Item = Cell>, wrapped: bool, failed: Option<i32>) -> Self {
+    pub fn new(cells: impl Iterator<Item = Cell>, wrapped: bool, marks: Marks) -> Self {
         let mut text = String::new();
         let mut styles: Vec<(usize, Style)> = Vec::new();
         // Empty cells are kept only once something follows them.
@@ -160,7 +168,7 @@ impl Line {
             text: text.into(),
             styles: styles.into(),
             wrapped,
-            failed,
+            marks,
         }
     }
 
@@ -174,6 +182,14 @@ impl Line {
             .chars()
             .zip(styles)
             .map(|(character, style)| Cell { character, style })
+    }
+
+    /// How many cells the line takes on the screen.
+    pub fn length(&self) -> usize {
+        if self.text.is_ascii() {
+            return self.text.len();
+        }
+        self.text.chars().map(width).sum()
     }
 
     /// The line as it stands on the screen, up to its last character.
@@ -193,7 +209,7 @@ impl Line {
 
     /// Add the line to a text for reading. A failed command's exit code stands after its output.
     pub fn write(&self, text: &mut String) {
-        if let Some(code) = self.failed {
+        if let Some(code) = self.marks.failed {
             let _ = writeln!(text, "Exit code {code}.");
         }
         text.push_str(&self.text);
@@ -229,14 +245,14 @@ pub fn rewrap(
             add(number, &next);
             wrapped = next.wrapped;
         }
-        let mut failed = first.failed;
+        let mut marks = first.marks;
         let mut start = 0;
         let mut used = 0;
         for (index, cell) in whole.iter().enumerate() {
             let width = width(cell.character);
             if used + width > columns {
                 let row = whole[start..index].iter().copied();
-                laid.push(Line::new(row, true, failed.take()));
+                laid.push(Line::new(row, true, std::mem::take(&mut marks)));
                 (start, used) = (index, 0);
             }
             for (place, _) in wanted.iter().filter(|(_, before)| *before == index) {
@@ -250,7 +266,7 @@ pub fn rewrap(
             }
         }
         let row = whole[start..].iter().copied();
-        laid.push(Line::new(row, wrapped, failed));
+        laid.push(Line::new(row, wrapped, marks));
     }
     laid
 }
@@ -264,7 +280,7 @@ mod tests {
             character,
             ..Cell::BLANK
         });
-        Line::new(cells, wrapped, None)
+        Line::new(cells, wrapped, Marks::default())
     }
 
     fn texts(lines: &[Line]) -> Vec<(&str, bool)> {
@@ -285,7 +301,14 @@ mod tests {
         assert_eq!(cells[3].character, Cell::NONE);
         cells[4].style = red;
         let trailing = [Cell::BLANK; 9];
-        let kept = Line::new(cells.iter().copied().chain(trailing), false, Some(2));
+        let kept = Line::new(
+            cells.iter().copied().chain(trailing),
+            false,
+            Marks {
+                failed: Some(2),
+                output: false,
+            },
+        );
         assert_eq!(kept.cells(), cells);
         assert_eq!(kept.styles.len(), 2);
         let mut text = String::new();
@@ -300,7 +323,7 @@ mod tests {
             ..Cell::BLANK
         };
         assert_eq!(
-            Line::new([coloured; 3].into_iter(), false, None)
+            Line::new([coloured; 3].into_iter(), false, Marks::default())
                 .cells()
                 .len(),
             3

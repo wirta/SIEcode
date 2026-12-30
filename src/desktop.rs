@@ -22,6 +22,7 @@ use crate::local_agent::{Entry, Transcript};
 use crate::local_model::{Model, Problem, Progress};
 use crate::model_settings::Endpoint;
 use crate::permissions::{self, Permission, Request};
+use crate::terminal::agents::{Access, Found};
 use crate::{
     Agent, Session, agent_bridge, file_review, local_agent, local_model, memory, project_directory,
 };
@@ -135,6 +136,10 @@ enum Event {
     Compacted(usize),
     Generated(usize, f64),
     Approval(Approval),
+    /// An agent looks for a terminal by its name, or for a new one.
+    FindTerminal(String, mpsc::SyncSender<Result<Found, String>>),
+    /// An agent takes a terminal in use, after ending what runs there if that is wanted.
+    LendTerminal(String, bool, mpsc::SyncSender<Result<Access, String>>),
     /// The pending approval expired or was overtaken by a new instruction.
     Withdrawn,
     Changes(Vec<Change>),
@@ -1144,6 +1149,7 @@ impl Workspace {
                     processes: &processes,
                     report: &|progress| report(project, emit, progress),
                     approval: &|request| ask(project, &everything, control, emit, &request),
+                    terminals: Some(&Terminals(emit)),
                 },
             )
             .map(Output::Answer)
@@ -1251,6 +1257,7 @@ impl Workspace {
                 result: &|id, text| emit(Event::Result(id.into(), text.into())),
                 output: &|id, text| emit(Event::Output(id.into(), text.into())),
                 approval: &|request| ask(project, &everything, control, emit, &request).allows(),
+                terminals: Some(&Terminals(emit)),
                 message: &|text| {
                     let mut said = said.borrow_mut();
                     said.push_str(text);
@@ -1520,6 +1527,12 @@ impl Workspace {
         while let Some(work) = &self.chat.work {
             match work.receiver.try_recv() {
                 Ok(Event::Done(result)) => self.finish(ctx, result),
+                Ok(Event::FindTerminal(name, reply)) => {
+                    let _ = reply.send(self.find_terminal(&name));
+                }
+                Ok(Event::LendTerminal(name, stop, reply)) => {
+                    let _ = reply.send(self.lend_terminal(ctx, &name, stop));
+                }
                 Ok(event) => self.receive(event),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.finish(ctx, Err("The background task ended unexpectedly.".into()));
@@ -1651,7 +1664,9 @@ impl Workspace {
                 self.remember_session(id);
                 self.chat.resume_at = reset.filter(|_| self.continuation_enabled());
             }
-            Event::Done(_) => unreachable!("handled by poll"),
+            Event::Done(_) | Event::FindTerminal(..) | Event::LendTerminal(..) => {
+                unreachable!("handled by poll")
+            }
         }
     }
 
@@ -1991,8 +2006,24 @@ impl Workspace {
                 }
             }
             Some(Action::ExportDebug) => self.export_debug(ctx),
-            Some(Action::AddTerminal) => self.add_terminal(ctx),
-            Some(Action::RemoveTerminal(name)) => self.remove_terminal(&name),
+            Some(Action::AddTerminal) => {
+                let name = crate::terminal::next_name(&self.terminal_names());
+                self.add_terminal(ctx, name);
+            }
+            Some(Action::RemoveTerminal(name)) => {
+                // Its running command ends with it.
+                self.terminals.retain(|pane| pane.terminal.name != name);
+                self.save_terminals();
+            }
+            Some(Action::RenameTerminal(old, new)) => {
+                if let Err(error) = self.rename_terminal(&old, &new) {
+                    self.toast(error);
+                }
+            }
+            Some(Action::SwapTerminals(one, other)) => {
+                self.terminals.swap(one, other);
+                self.save_terminals();
+            }
             Some(Action::MemoryMap) => {
                 self.preferences.map_loading = true;
                 self.start(
@@ -2113,28 +2144,57 @@ impl Workspace {
     }
 
     /// Give the project another terminal section, and keep it for the next time.
-    fn add_terminal(&mut self, ctx: &egui::Context) {
-        let Some(project) = self.project.clone() else {
-            return;
-        };
-        let mut names = self.terminal_names();
-        let name = crate::terminal::next_name(&names);
-        names.push(name.clone());
-        match crate::terminal::save_names(&project, &names) {
-            Ok(()) => {
-                self.terminals.push(new_pane(ctx, &project, &name));
-            }
-            Err(error) => self.fail(error),
+    fn add_terminal(&mut self, ctx: &egui::Context, name: String) {
+        if let Some(project) = &self.project {
+            self.terminals.push(new_pane(ctx, project, &name));
+            self.save_terminals();
         }
     }
 
-    /// Take a terminal away; its running command ends with it.
-    fn remove_terminal(&mut self, name: &str) {
-        let Some(project) = self.project.clone() else {
-            return;
-        };
-        self.terminals.retain(|pane| pane.terminal.name != name);
-        if let Err(error) = crate::terminal::save_names(&project, &self.terminal_names()) {
+    fn rename_terminal(&mut self, old: &str, new: &str) -> Result<(), String> {
+        let mut names = self.terminal_names();
+        let place = names.iter().position(|name| name == old);
+        let place = place.ok_or("The terminal is gone.")?;
+        names.remove(place);
+        let name = crate::terminal::checked_name(new, &names)?;
+        self.terminals[place].terminal.rename(&name)?;
+        self.save_terminals();
+        Ok(())
+    }
+
+    fn find_terminal(&self, name: &str) -> Result<Found, String> {
+        let names = self.terminal_names();
+        match crate::terminal::place(&names, name) {
+            Some(place) => Ok(self.terminals[place].terminal.found()),
+            None => Found::new(name, &names),
+        }
+    }
+
+    /// Open the terminal that an agent found, once the user has allowed it to work there.
+    fn lend_terminal(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        stop: bool,
+    ) -> Result<Access, String> {
+        if self.find_terminal(name)?.new {
+            self.add_terminal(ctx, name.to_owned());
+        }
+        let mut panes = self.terminals.iter_mut();
+        let pane = panes.find(|pane| pane.terminal.name == name);
+        let pane = pane.ok_or("No project is open.")?;
+        pane.open = true;
+        if stop {
+            pane.terminal.stop();
+        }
+        pane.terminal.lend()
+    }
+
+    /// Keep the terminals' names and their order.
+    fn save_terminals(&mut self) {
+        if let Some(project) = &self.project
+            && let Err(error) = crate::terminal::save_names(project, &self.terminal_names())
+        {
             self.fail(error);
         }
     }
@@ -2285,6 +2345,28 @@ fn panel_edge(ui: &mut egui::Ui, screen: Rect, x: f32, id: &str) -> Option<Optio
         .then(|| response.interact_pointer_pos())?;
     ui.ctx().request_repaint();
     moved.map(|at| Some(at.x))
+}
+
+/// The window's terminals for an agent's thread, which asks the window by events.
+struct Terminals<'a>(&'a dyn Fn(Event));
+
+impl Terminals<'_> {
+    fn ask<T>(&self, event: impl FnOnce(mpsc::SyncSender<T>) -> Event) -> Result<T, String> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        (self.0)(event(reply));
+        let answer = answer.recv();
+        answer.map_err(|_| "The conversation was closed.".to_owned())
+    }
+}
+
+impl crate::terminal::agents::Window for Terminals<'_> {
+    fn find(&self, name: &str) -> Result<Found, String> {
+        self.ask(|reply| Event::FindTerminal(name.into(), reply))?
+    }
+
+    fn lend(&self, name: &str, stop: bool) -> Result<Access, String> {
+        self.ask(|reply| Event::LendTerminal(name.into(), stop, reply))?
+    }
 }
 
 /// Decide one request of an agent: allowed in this conversation, covered by a rule saved for
