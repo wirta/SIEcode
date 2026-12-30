@@ -856,7 +856,7 @@ mod tests {
         terminal.rename("API").unwrap();
         assert_eq!(terminal.name, "API");
         terminal.send(b"'after'\r");
-        until(&terminal, |text| text.contains("\nafter\n"));
+        until(&terminal, |text| text.contains("\nafter\nPS "));
         drop(terminal);
         assert!(!log_file(root.path(), FIRST).exists());
         save_names(root.path(), &["API".to_owned()]).unwrap();
