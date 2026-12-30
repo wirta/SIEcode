@@ -32,6 +32,10 @@ without a new library.
 - Characters that the window's font lacks now come from the fonts of Windows, in
   the whole window.
 - Agents read the terminals through the map as before.
+- The panel has its input field back, at the bottom. It shows PowerShell's own line, so Tab
+  and earlier commands work in it (see the
+  [architecture](../architecture.md#the-field-in-the-panel)). Over the whole window the
+  terminal is like any other.
 
 And also not released yet: **the window draws itself**, which ends the memory leak.
 
@@ -154,6 +158,12 @@ the wheel and clicks in a program that follows the mouse, changes of width,
 stopping, closing with and without a running command, and all three themes. Its
 speed and cost are in [performance](../performance.md#the-terminal-30-december-2026).
 
+The field in the panel was checked in the running window: typing, Tab completion, earlier
+commands, a long command, moving the cursor and selecting with the mouse, a running
+program, Ctrl+C, an unfinished command, `cls`, `exit`, a half-typed command in both views,
+two window sizes and two themes. A test does most of this with the real PowerShell. It
+costs no processor time that could be measured.
+
 The new drawing was compared with the old in the running window: no colour differs
 by more than one step of 255. Two tests read back what the card drew, one of them
 after the card was lost. Checked in the running window: full screen, maximizing, several sizes,
@@ -161,7 +171,7 @@ after the card was lost. Checked in the running window: full screen, maximizing,
 closing, the file dialog, a pasted image, settings, the large terminal and drawing
 on the processor. Its memory, speed and start time are in
 [performance](../performance.md#the-windows-own-drawing-30-december-2026). With this
-code formatting and Clippy are clean and 255 Rust tests passed, with eight ignored.
+code formatting and Clippy are clean and 258 Rust tests passed, with eight ignored.
 osv.dev could not be reached, so `tests/third_party.py` has to run again before a
 release. No library was added or changed version.
 
@@ -196,6 +206,8 @@ Not verified:
 - The edit check still gives some false names, mostly for a function whose
   common name another language passes to something like `call`.
 - A command that runs in the background is not checked.
+- What a program adds to the end of PowerShell's prompt can stand in the terminal's field
+  until the next command (see the [architecture](../architecture.md#the-field-in-the-panel)).
 - In the terminal, accents written apart from their letter are left out, emoji have
   one colour, and links cannot be clicked. A terminal always runs Windows' own
   PowerShell 5.1.
@@ -203,8 +215,8 @@ Not verified:
 
 ## Next
 
-1. **The terminal's input field**, designed in the
-   [architecture](../architecture.md#next-the-input-field).
+1. **Agents in the terminals.** They can only read them. The user asked whether that is
+   intended, and has not decided yet whether agents may run commands there with permission.
 2. **macOS and Linux.** The [window](../architecture.md#the-window) needs a painter
    for each, and the terminal its pseudo console and a hook for the shell.
 

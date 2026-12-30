@@ -14,7 +14,7 @@
 | Replacing a file as a whole, so that no reader sees half of it | [src/safe_save.rs](../src/safe_save.rs) |
 | SHA-256, the fingerprint of files, cited passages and function bodies | [src/sha256.rs](../src/sha256.rs) |
 | The libraries SIECode may use, their licenses and known problems | [docs/libraries.md](libraries.md), [tests/third_party.py](../tests/third_party.py) |
-| Drawing the window: conversation, message field, changes and events, frame, settings, saving a conversation for analysis ([debug](../src/desktop/debug.rs)), what the agent does now and what the conversation has done ([overview](../src/desktop/overview.rs)), a terminal ([terminal_view](../src/desktop/terminal_view.rs), [glyphs](../src/desktop/terminal_view/glyphs.rs), [keys](../src/desktop/terminal_view/keys.rs)), the window's own title bar, the mascot and its animations, and the shared colours, buttons and scroll bars | [chat](../src/desktop/chat.rs), [composer](../src/desktop/composer.rs), [inspector](../src/desktop/inspector.rs), [mascot](../src/desktop/mascot.rs), [shell](../src/desktop/shell.rs), [settings](../src/desktop/settings.rs) with its [project](../src/desktop/settings/project.rs) page, [titlebar](../src/desktop/titlebar.rs), [theme](../src/desktop/theme.rs) |
+| Drawing the window: conversation, message field, changes and events, frame, settings, saving a conversation for analysis ([debug](../src/desktop/debug.rs)), what the agent does now and what the conversation has done ([overview](../src/desktop/overview.rs)), a terminal ([terminal_view](../src/desktop/terminal_view.rs), [field](../src/desktop/terminal_view/field.rs), [glyphs](../src/desktop/terminal_view/glyphs.rs), [keys](../src/desktop/terminal_view/keys.rs)), the window's own title bar, the mascot and its animations, and the shared colours, buttons and scroll bars | [chat](../src/desktop/chat.rs), [composer](../src/desktop/composer.rs), [inspector](../src/desktop/inspector.rs), [mascot](../src/desktop/mascot.rs), [shell](../src/desktop/shell.rs), [settings](../src/desktop/settings.rs) with its [project](../src/desktop/settings/project.rs) page, [titlebar](../src/desktop/titlebar.rs), [theme](../src/desktop/theme.rs) |
 | The local agent's tools and model loop | [src/local_agent.rs](../src/local_agent.rs) |
 | What the agents may do without asking: request kinds, the rules saved for a project, and the user's answers | [src/permissions.rs](../src/permissions.rs) |
 | The local agent's persistent working memory, archive and context compaction | [src/journal.rs](../src/journal.rs) |
@@ -201,7 +201,7 @@ egui and winit also work on macOS and Linux. There `direct3d` needs a counterpar
 
 ## Terminals
 
-The right panel ends with the project's terminals: **TERMINAL**, and those added in SETTINGS › TERMINALS (`terminal::names`, kept in `.siecode/terminals/terminals.json`). They belong to the project, not to a conversation, and their sections open and close like the others; with every section closed they sit at the bottom. The four corners in its heading show the same terminal over the whole window. The terminal is SIECode's own, without a terminal library. Its parts, from the program to the window:
+The right panel ends with the project's terminals: **TERMINAL**, and those added in SETTINGS › TERMINALS (`terminal::names`, kept in `.siecode/terminals/terminals.json`). They belong to the project, not to a conversation, and their sections open and close like the others; with every section closed they sit at the bottom. A section is for quick commands, typed in [the field](#the-field-in-the-panel) at its end. The four corners in its heading show the same terminal over the whole window, where it is like any other. The terminal is SIECode's own, without a terminal library. Its parts, from the program to the window:
 
 1. **Pseudo console.** `pty::Pty` starts PowerShell in the project folder, attached to a Windows pseudo console and inside a job object, so everything it started ends with it. Two threads carry the bytes. The shell starts when its section is first opened.
 2. **Parser.** `terminal::parser` cuts the output into characters, control characters and escape sequences. What it does not know is skipped, never shown.
@@ -217,39 +217,20 @@ The parser, the screen, the log and the view call nothing of Windows. macOS and 
 
 Closing the window while an agent works, a terminal or an agent's program runs or the model server is starting asks first (`Workspace::jobs`).
 
-### Next: the input field
+### The field in the panel
 
-Not built yet. The user asked for it on 30 December 2026. The field at the bottom of a terminal, which 0.15.3 still has, comes back: the user types commands there and not at the end of the output.
+The user decided on 30 December 2026 that the panel is for quick commands, with the line typed at the bottom, and that the terminal over the whole window is a terminal like any other. So `terminal_view::show` takes a `Field` from the panel only.
 
-**The field shows PowerShell's own input line. It is not a second text editor.** Every key goes to PowerShell as it does now, and SIECode only draws the line that is being typed in another place. So Tab completion, earlier commands and the colours of a command stay PowerShell's, and there is one path for the keyboard.
+**The field shows PowerShell's own input line. It is not a second text editor.** Every key goes to PowerShell, and SIECode only draws the line in another place. So Tab completion, earlier commands and the colours of a command are PowerShell's, there is one path for the keyboard, and a half-typed command is there in both views.
 
-What the user sees:
+- `hook.ps1` writes the mark OSC 133;B where the typed text starts: at the end of the prompt, and again when PowerShell starts to read, as something may have added to the prompt.
+- `Screen::typed` finds the line with the cursor from there, through all the rows it was wrapped to. It keeps its place when the size changes. **The prompt's own start comes from its first character, not from the mark before it:** after a new width Windows' console passes the mark on before it has moved the cursor there.
+- `terminal_view::field` draws those rows one after another as one row, which moves sideways to keep the cursor in view. A click moves the cursor by sending arrow keys, and dragging selects. While nothing is typed it shows the folder.
+- The output ends before the prompt, without the empty lines there. After `cls` it stays empty (`Screen::lines_without`).
+- While a command runs, its program has the keyboard and its cursor is in the output. The field stays where it is, names the command and is not bright. The prompt and the command are then in the output, as in any terminal.
+- A command of several lines shows the line with the cursor. The others can be seen over the whole window.
+- A shell that does not write the mark looks as it does over the whole window, with an empty field below.
 
-| State | The field | The output |
-| --- | --- | --- |
-| The shell waits for a command | Holds the typed line and the cursor. | Ends with the last command's output, without a prompt or a cursor. |
-| A program runs | Stays in the same place at the same size, dimmed, with the program's name and the stop button. | The program has the keyboard, and its cursor is here. |
-
-- The field never moves or goes away between the two states, so short commands do not make the panel jump. Dimmed was proposed; the other choice was to give its space to the output while a program runs. Ask the user before building it.
-- A command that does not fit on one row, or has several lines, makes the field grow upward by whole rows. The gaps around it stay the same.
-- After Enter the command and its prompt appear in the output, as in any terminal.
-- The panel and the terminal over the whole window work alike, since both use `terminal_view`.
-
-What changes, by owner:
-
-1. `terminal/hook.ps1` ends the prompt with the mark OSC 133;B, which tells where the typed text starts. Shells on macOS and Linux can write the same mark.
-2. `terminal::screen` keeps that place, counted from the first line there ever was, and forgets it when a command starts.
-3. `terminal_view` draws the rows from that place on in the field and leaves them and the prompt out of the output. The same `Brush` draws both.
-4. `inspector::terminal_section` gives the field its place, where the running command and the stop button are now.
-
-Take care of these:
-
-- The shell's width in columns has to fit inside the field, with its border and padding, or a long command is cut.
-- Selecting and copying with the mouse should work in the field as in the output.
-- PowerShell writes its lists of completions under the typed line, so they come into the field too. Decide how many rows it may take.
-- Without the mark, as in a shell inside the shell, the terminal looks as it does today.
-- The log for the agents does not change.
-
-Tried on 30 December 2026 in a copy of the code, with PowerShell 5.1: the mark came at the exact column, also after a new width. Tab completion, a command wrapped over two rows and a command of several lines could all be read from that place on. Nothing was drawn in a window yet.
+Known: when something adds to the *end* of the prompt after SIECode's hook, that addition stands in the field after Ctrl+L or a new width, until the next command. Python's and Conda's environments add to the start.
 
 Update the ownership table above with the right paths as responsibilities move to Rust. Keep the dependencies between presentation, storage and agents one-directional. Make the error and interruption path of a ported feature visible to its caller.

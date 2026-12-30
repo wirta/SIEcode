@@ -425,25 +425,26 @@ command's output goes into its step in the conversation, live while it runs for 
 agent. **SETTINGS > CODEX > Show command output in the OUTPUT section** shows the open
 conversation's command output there too. **TERMINAL** at the bottom of the right panel is a real
 terminal with PowerShell in the project folder, so programs that use colours, single keys or the
-whole screen work in it, Claude Code and Codex among them. Click it to type, and click elsewhere to
-leave it. Drag to select, then Ctrl+C or a right click copies; Ctrl+V or a right click with nothing
-selected pastes. Ctrl+C with nothing selected interrupts the running command, and the stop button
-ends the shell with everything it started and opens a new one in the same folder. The four corners
-in its heading show the same terminal over the whole window. **SETTINGS → TERMINALS** adds more. The
-terminals belong to the project and stay when you switch conversations, and the agents can read what
-they show, so you can ask about an error you see there. Closing SIECode while an agent works or
-something runs asks first. F11 toggles full screen. While an agent works, the mascot at the end of the
+whole screen work in it, Claude Code and Codex among them. Type a quick command in the field below
+it: Tab completes, and the arrow keys bring back earlier commands. While a program runs, what you
+type goes to it. Click elsewhere to leave the terminal. Drag to select, then Ctrl+C or a right click
+copies; Ctrl+V or a right click with nothing selected pastes. Ctrl+C with nothing selected
+interrupts the running command, and the stop button ends the shell with everything it started and
+opens a new one in the same folder. The four corners in its heading show the same terminal over the
+whole window, where you type in it directly. **SETTINGS → TERMINALS** adds more. The terminals
+belong to the project and stay when you switch conversations, and the agents can read what they
+show, so you can ask about an error you see there. Closing SIECode while an agent works or something
+runs asks first. F11 toggles full screen. While an agent works, the mascot at the end of the
 conversation acts out what it does: it munches files it reads, digs when it searches, fidgets
 through test runs and ponders while it thinks. It dozes while only background commands run, and
 shows for how long and what the agent did last. Every tool call appears in the conversation, and
-opening it shows what it sent and got back. You can select and copy any text, also on a touch
-screen with a mouse. Attach images with IMAGE, or paste one into the prompt with Ctrl+V: a copied
-picture or image files copied in Explorer. They go to any of the agents and appear in your message;
-click one to see it over the whole window. Web addresses, file links and paths in an answer can be
-clicked: a web page opens in your browser, a document or folder with its own program, and any
-other file is shown in Explorer rather than run. Images an answer links to on this computer appear
-under its line.
-You can send new instructions while the agent works, and continue a task that was stopped.
+opening it shows what it sent and got back. You can select and copy any text, also on a touch screen
+with a mouse. Attach images with IMAGE, or paste one into the prompt with Ctrl+V: a copied picture
+or image files copied in Explorer. They go to any of the agents and appear in your message; click
+one to see it over the whole window. Web addresses, file links and paths in an answer can be
+clicked: a web page opens in your browser, a document or folder with its own program, and any other
+file is shown in Explorer rather than run. Images an answer links to on this computer appear under
+its line. You can send new instructions while the agent works, and continue a task that was stopped.
 
 Codex and Claude Code keep running between your messages, so commands they started in the
 background, such as long test runs, finish. For Claude Code the status line counts them, and when

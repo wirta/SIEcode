@@ -203,26 +203,30 @@ impl Line {
     }
 }
 
-/// Lay lines out for another width. `at` is a place in them, as a line and how many characters
-/// stand before it there. Returns the new lines, and the line and column of that place.
+/// Lay lines out for another width. The places in them are given as a line and how many
+/// characters stand before it there, and become the line and column they have afterwards.
 pub fn rewrap(
     lines: impl IntoIterator<Item = Line>,
     columns: usize,
-    at: Option<(usize, usize)>,
-) -> (Vec<Line>, (usize, usize)) {
+    places: &mut [(usize, usize)],
+) -> Vec<Line> {
     let mut laid = Vec::new();
-    let mut place = (0, 0);
+    let given = places.to_vec();
     let mut lines = lines.into_iter().enumerate();
     while let Some((number, first)) = lines.next() {
-        // The whole line, from the rows it was wrapped to.
-        let mut whole: Vec<Cell> = first.characters().collect();
-        let mut wanted = at.filter(|at| at.0 == number).map(|at| at.1);
+        // The whole line, from the rows it was wrapped to, and how many characters stand before
+        // each place in it.
+        let mut whole: Vec<Cell> = Vec::new();
+        let mut wanted: Vec<(usize, usize)> = Vec::new();
+        let mut add = |number: usize, line: &Line| {
+            let here = given.iter().enumerate().filter(|(_, at)| at.0 == number);
+            wanted.extend(here.map(|(place, at)| (place, whole.len() + at.1)));
+            whole.extend(line.characters());
+        };
+        add(number, &first);
         let mut wrapped = first.wrapped;
         while wrapped && let Some((number, next)) = lines.next() {
-            if let Some(at) = at.filter(|at| at.0 == number) {
-                wanted = Some(whole.len() + at.1);
-            }
-            whole.extend(next.characters());
+            add(number, &next);
             wrapped = next.wrapped;
         }
         let mut failed = first.failed;
@@ -235,18 +239,20 @@ pub fn rewrap(
                 laid.push(Line::new(row, true, failed.take()));
                 (start, used) = (index, 0);
             }
-            if wanted == Some(index) {
-                place = (laid.len(), used);
+            for (place, _) in wanted.iter().filter(|(_, before)| *before == index) {
+                places[*place] = (laid.len(), used);
             }
             used += width;
         }
-        if let Some(beyond) = wanted.and_then(|wanted| wanted.checked_sub(whole.len())) {
-            place = (laid.len(), used + beyond);
+        for (place, before) in &wanted {
+            if let Some(beyond) = before.checked_sub(whole.len()) {
+                places[*place] = (laid.len(), used + beyond);
+            }
         }
         let row = whole[start..].iter().copied();
         laid.push(Line::new(row, wrapped, failed));
     }
-    (laid, place)
+    laid
 }
 
 #[cfg(test)]
@@ -304,19 +310,19 @@ mod tests {
     #[test]
     fn lines_wrap_again_and_a_place_in_them_is_found() {
         let lines = [line("abcdef", true), line("gh", false), line("x", false)];
-        let (narrow, place) = rewrap(lines.clone(), 3, Some((1, 1)));
+        // The last is after the text, as a cursor waiting for input is.
+        let mut places = [(1, 1), (0, 0), (2, 2)];
+        let narrow = rewrap(lines, 3, &mut places);
         assert_eq!(
             texts(&narrow),
             [("abc", true), ("def", true), ("gh", false), ("x", false)]
         );
-        assert_eq!(place, (2, 1));
-        let (wide, place) = rewrap(narrow, 20, Some((2, 1)));
+        assert_eq!(places, [(2, 1), (0, 0), (3, 2)]);
+        let wide = rewrap(narrow, 20, &mut places);
         assert_eq!(texts(&wide), [("abcdefgh", false), ("x", false)]);
-        assert_eq!(place, (0, 7));
-        // After the text, as a cursor waiting for input is.
-        assert_eq!(rewrap(lines, 6, Some((2, 4))).1, (2, 4));
+        assert_eq!(places, [(0, 7), (0, 0), (1, 2)]);
         // A wide character does not split, and a last line that goes on still does.
-        let (cut, _) = rewrap([line("ab日c", true)], 3, None);
+        let cut = rewrap([line("ab日c", true)], 3, &mut []);
         assert_eq!(texts(&cut), [("ab", true), ("日c", true)]);
     }
 }

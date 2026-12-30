@@ -255,6 +255,9 @@ pub fn logo(ui: &Ui, place: Rect, kept: &mut Option<egui::TextureHandle>) {
 /// The room that a scroll bar takes beside the content.
 pub const SCROLL_WIDTH: i8 = 6;
 
+/// The text of a field for one line, and the space between its frame and the text.
+pub const FIELD_TEXT: f32 = 19.0;
+pub const FIELD_MARGIN: i8 = 7;
 pub const LINE: f32 = 2.0;
 pub const GAP: f32 = 12.0;
 pub const SECTION: f32 = 24.0;
@@ -412,6 +415,13 @@ pub fn area(ui: &mut Ui, rect: Rect, salt: &str, layout: egui::Layout) -> Ui {
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     child
+}
+
+/// The frame of a field for one line, bright under the mouse and while it has the keyboard.
+pub fn field_frame(rect: Rect, bright: bool) -> egui::Shape {
+    let edge = if bright { colors().text } else { colors().edge };
+    let stroke = Stroke::new(LINE, edge);
+    egui::epaint::RectShape::new(rect, 0.0, colors().card, stroke, StrokeKind::Inside).into()
 }
 
 /// How selectable text senses the pointer. egui stops drag-selecting text once it has seen a

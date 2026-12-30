@@ -346,7 +346,10 @@ impl Workspace {
                 stop = stop_button(ui, theme::BOX);
                 theme::view_title(ui, &title);
             },
-            |ui| terminal_view::show(ui, ui.available_rect_before_wrap(), terminal, view),
+            |ui| {
+                let rect = ui.available_rect_before_wrap();
+                terminal_view::show(ui, rect, None, terminal, view);
+            },
         );
         if stop {
             terminal.stop();
@@ -523,7 +526,8 @@ fn next_head(ui: &Ui, inner: Rect, split: f32) -> Rect {
     )
 }
 
-/// A terminal in its section, and below it what runs there, with a button that stops it.
+/// A terminal in its section, and below it the field for the next command. While one runs, the
+/// field names it. The button beside it stops what runs.
 fn terminal_section(ui: &mut Ui, rect: Rect, pane: &mut Pane) {
     const ROW: f32 = theme::BUTTON_HEIGHT;
     let row = Rect::from_min_max(
@@ -531,24 +535,16 @@ fn terminal_section(ui: &mut Ui, rect: Rect, pane: &mut Pane) {
         pos2(rect.right(), rect.bottom() - theme::GAP),
     );
     let body = Rect::from_min_max(rect.min, pos2(rect.right(), row.top() - theme::GAP));
-    terminal_view::show(ui, body, &mut pane.terminal, &mut pane.view);
+    let field = terminal_view::Field {
+        rect: row.with_max_x(row.right() - ROW - theme::GAP),
+        hint: at_work(&pane.terminal),
+    };
+    terminal_view::show(ui, body, Some(field), &mut pane.terminal, &mut pane.view);
     let mut row = theme::area(ui, row, "row", theme::row_right());
-    row.spacing_mut().item_spacing.x = theme::GAP;
     if stop_button(&mut row, ROW) {
         pane.terminal.stop();
         pane.view.take_keyboard = true;
     }
-    let color = theme::colors().notice;
-    let text = at_work(&pane.terminal);
-    let left = row.max_rect().left_center();
-    let width = row.available_width();
-    let galley = if pane.terminal.command().is_some() {
-        theme::single_line(row.painter(), &text, 16.0, color, width)
-    } else {
-        theme::path_tail(row.painter(), &text, 16.0, color, width)
-    };
-    let top = left.y - galley.size().y / 2.0;
-    row.painter().galley(pos2(left.x, top), galley, color);
 }
 
 fn stop_button(ui: &mut Ui, size: f32) -> bool {

@@ -912,7 +912,7 @@ fn terminals(ui: &mut Ui, available: &Available) -> Option<Action> {
     title(ui, "TERMINALS");
     notice(
         ui,
-        "Each terminal is a section of the right panel with its own PowerShell in the project folder. Click it to type. The four corners in its heading show it over the whole window. Agents can read what the terminals show, so you can ask them about an error you see there.",
+        "Each terminal is a section of the right panel with its own PowerShell in the project folder. Type commands in the field below it. The four corners in its heading show it as a full terminal over the whole window. Agents can read what the terminals show, so you can ask them about an error you see there.",
     );
     notice(
         ui,
@@ -1111,23 +1111,24 @@ pub(super) fn search_field(ui: &mut Ui, value: &mut String, hint: &str) -> egui:
 }
 
 fn input(ui: &mut Ui, value: &mut String, hint: &str, hidden: bool) -> egui::Response {
-    ui.scope(|ui| {
-        // TextEdit draws its frame with the general edge colours.
-        ui.visuals_mut().extreme_bg_color = theme::colors().card;
-        ui.visuals_mut().selection.stroke = Stroke::new(theme::LINE, theme::colors().text);
-        ui.add(
-            egui::TextEdit::singleline(value)
-                .password(hidden)
-                .font(theme::font(19.0))
-                .margin(egui::Margin::symmetric(7, 7))
-                .desired_width(f32::INFINITY)
-                // As high as a button, so the two line up in a row.
-                .min_size(egui::vec2(0.0, theme::BUTTON_HEIGHT))
-                .vertical_align(egui::Align::Center)
-                .hint_text(pixel(hint, 19.0).color(theme::colors().hint)),
-        )
-    })
-    .inner
+    let behind = ui.painter().add(egui::Shape::Noop);
+    let margin = egui::Margin::same(theme::FIELD_MARGIN);
+    let response = ui.add(
+        egui::TextEdit::singleline(value)
+            .password(hidden)
+            .font(theme::font(theme::FIELD_TEXT))
+            .frame(false)
+            .margin(margin)
+            .desired_width(f32::INFINITY)
+            // As high as a button, so the two line up in a row.
+            .min_size(egui::vec2(0.0, theme::BUTTON_HEIGHT))
+            .vertical_align(egui::Align::Center)
+            .hint_text(pixel(hint, theme::FIELD_TEXT).color(theme::colors().hint)),
+    );
+    let bright = response.has_focus() || response.hovered();
+    let frame = theme::field_frame(response.rect + margin, bright);
+    ui.painter().set(behind, frame);
+    response
 }
 
 fn text(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {

@@ -263,7 +263,6 @@ impl State {
     /// The shell does not run any more, or did not start.
     fn over(&mut self, why: &str) {
         self.alive = false;
-        self.screen.command = None;
         self.screen.note(why);
     }
 }
@@ -475,6 +474,85 @@ mod tests {
         until(&terminal, |text| text.ends_with("\nmine>\n"));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(terminal.command(), None);
+    }
+
+    #[test]
+    fn the_shell_tells_where_the_typed_text_starts() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("one.txt"), "").unwrap();
+        let mut terminal = open(root.path());
+        // The typed text without the prompt, which stands before it on lines of its own.
+        let typed = |terminal: &Terminal, wanted: &str| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let state = terminal.state();
+                let line = |line: usize| {
+                    let cells = state.screen.line(line).0;
+                    cells.iter().map(|cell| cell.character).collect::<String>()
+                };
+                let (prompt, text) = state.screen.typed().map_or_else(Default::default, |typed| {
+                    let text: String = typed.rows.map(line).collect();
+                    (line(typed.prompt), text.chars().skip(typed.start).collect())
+                });
+                drop(state);
+                let text: String = text;
+                if text.trim_end() == wanted && prompt.starts_with("PS ") {
+                    return;
+                }
+                let now = (prompt, text);
+                assert!(Instant::now() < deadline, "{now:?} is not {wanted:?}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        typed(&terminal, "");
+        // Completed by the shell, and long enough for several rows.
+        terminal.send(b"Get-Conte\t");
+        typed(&terminal, "Get-Content");
+        let long = "x".repeat(150);
+        // With output above it, and the cursor in the middle of what is typed.
+        terminal.send(b"\x031..30\r");
+        until(&terminal, |text| text.contains("\n30\nPS "));
+        terminal.send(format!("Get-Content {long}\x1b[D\x1b[D").as_bytes());
+        typed(&terminal, &format!("Get-Content {long}"));
+        for columns in [40, 95] {
+            terminal.show(Size { columns, ..SIZE });
+            std::thread::sleep(Duration::from_millis(500));
+            typed(&terminal, &format!("Get-Content {long}"));
+            terminal.send(b"y\x7f");
+            typed(&terminal, &format!("Get-Content {long}"));
+        }
+        // The next line of a command that is not finished, and then no command at all.
+        terminal.send(b"\x03");
+        typed(&terminal, "");
+        terminal.send(b"if (1) {\r");
+        typed(&terminal, ">>");
+        terminal.send(b"\x03");
+        typed(&terminal, "");
+        // The screen is cleared at the prompt, and what was typed stays.
+        terminal.send(b"one");
+        typed(&terminal, "one");
+        terminal.send(b"\x0c");
+        until(&terminal, |text| text.lines().count() == 1);
+        typed(&terminal, "one");
+        let state = terminal.state();
+        let screen = &state.screen;
+        let places = screen
+            .typed()
+            .map(|typed| (typed.prompt, screen.lines_without(&typed)));
+        let wanted = (screen.top(), screen.lines());
+        drop(state);
+        assert_eq!(places, Some(wanted));
+        terminal.send(b"\x03");
+        typed(&terminal, "");
+        // Something may be added to the prompt after it has told its end.
+        terminal.send(b"$old = $function:prompt; function prompt { (& $old) + 'more> ' }\r");
+        until(&terminal, |text| text.trim_end().ends_with("more>"));
+        terminal.send(b"Read-Host\r");
+        until(&terminal, |text| text.trim_end().ends_with("Read-Host"));
+        assert!(terminal.command().is_some());
+        assert!(terminal.state().screen.typed().is_none());
+        terminal.send(b"\r'kept'");
+        typed(&terminal, "'kept'");
     }
 
     #[test]

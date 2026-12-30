@@ -1,7 +1,7 @@
 # Run by PowerShell when it starts in a SIECode terminal, after the user's own profile. It makes
-# the shell tell each command as it starts, and its exit code and the folder as it ends, in the
-# sequences that terminals use for this (OSC 133 and 9;9). It is given on the command line in
-# double quotes, so there are none in it.
+# the shell tell where the typed text starts, each command as it starts, and its exit code and the
+# folder as it ends, in the sequences that terminals use for this (OSC 133 and 9;9). It is given
+# on the command line in double quotes, so there are none in it.
 
 # Programs write UTF-8 to a console more often than Windows' old code pages.
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
@@ -13,6 +13,9 @@ $global:SIECodeRead = $function:PSConsoleHostReadLine
 function global:SIECodeEnd($code) {
     '{0}]133;D;{1}{2}{0}]9;9;{3}{2}' -f [char]27, $code, [char]7, $PWD.ProviderPath
 }
+
+# What stands between a prompt and the text typed after it.
+$global:SIECodeStart = '{0}]133;B{1}' -f [char]27, [char]7
 
 function global:prompt {
     # The code of a program that failed earlier stays in PowerShell, so it counts only when no
@@ -34,6 +37,7 @@ function global:prompt {
     $sequences = '\x1b(\[[0-9;?]*[A-Za-z]|\][^\x07\x1b]*(\x07|\x1b\\))'
     $global:SIECodeText = $text -replace $sequences
     $global:SIECodeTold = $true
+    if ($global:SIECodeRead) { $text += $global:SIECodeStart }
     $end + $text
 }
 
@@ -44,6 +48,8 @@ if ($global:SIECodeRead) {
             $global:SIECodeText = ''
             [Console]::Write((SIECodeEnd 0))
         }
+        # Again, as something may have been added to the prompt after it was told above.
+        [Console]::Write($global:SIECodeStart)
         $global:SIECodeTold = $false
         $line = & $global:SIECodeRead
         $global:SIECodeError = $Error[0]
