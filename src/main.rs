@@ -80,7 +80,8 @@ A map question is one quoted argument: 'overview', 'overview FOLDER', 'explain N
 'impact NAME', 'path FROM TO', 'find WORDS', 'duplicates [WORDS]', 'notes [WORDS]',
 'history [WORDS]' or 'message NUMBER'.
 History covers this project's Claude Code and Codex sessions and the local agent's archive.
-mcp offers the map to Claude Code, Codex and other MCP clients on standard input and output.
+mcp offers the map to Claude Code, Codex and other MCP clients on standard input and output, and
+lets them read the project's terminals. Agents that SIECode's window starts can also work in them.
 hook is for Claude Code's hooks. After an edit or a command it tells the agent what still names a
 definition that is gone, after a commit what the commit made harder to maintain, and after a
 compaction where the work stands. SIECode sets it up for the Claude Code it starts.

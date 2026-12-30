@@ -49,6 +49,11 @@ two ways of drawing above.
 A few hours earlier the same program needed about twice the time in the "before" column, so only
 figures measured one after the other can be compared.
 
+Later the same day the view began to wrap the lines to its width, and the panel got its field. In the
+panel, over three seconds: nothing running 0%, the same after 6,000 lines 0.3%, a new line 10 times a
+second 7%, and 60 times a second 13%. These were new lines and not one that changes in its place, so
+they do not compare with the table.
+
 Each change draws the whole window again, which is most of the cost. SIECode's own memory was
 16 MB with the terminal open and 23 MB after 100,000 lines of output. The shell is a process of its
 own and is not counted. The fonts of Windows are mapped, so they added nothing that could be measured.

@@ -7,7 +7,7 @@ explains each rule.
 
 What 0.15.3 brought:
 
-- **Fewer libraries.** The program holds 162 packages of others instead of 199
+- **Fewer libraries.** The program holds 161 packages of others instead of 198
   (`cargo tree -e normal,no-proc-macro`). SIECode now draws its logo and icon
   (`artwork`), computes SHA-256 (`sha256`), replaces files (`safe_save`) and
   opens Windows' file dialog (`desktop::file_dialog`) itself. SQLite went from
@@ -173,8 +173,10 @@ costs no processor time that could be measured.
 The agents' work in the terminals was checked in the running window with a program that
 speaks Claude Code's protocol in its place: allowing, denying, a new terminal, a long command,
 a program that asks, stopping, and a minimized window. A test does the same with the real
-PowerShell and no window. Renaming, moving, adding and removing terminals and a new width of
-the panel were checked in the window too.
+PowerShell and no window. The real Claude Code and Codex were asked once each to start a web
+server, without a word about terminals. Both opened a new terminal for it by themselves, and
+checked it with a command of their own. Renaming, moving, adding and removing terminals and a new
+width of the panel were checked in the window too.
 
 The new drawing was compared with the old in the running window: no colour differs
 by more than one step of 255. Two tests read back what the card drew, one of them
@@ -189,8 +191,8 @@ release. No library was added or changed version.
 
 Not verified:
 
-- Whether the real Claude Code and Codex use the terminals well. Codex takes the settings
-  for the tool, but no message was sent to either.
+- Answering a program and stopping one by the real Claude Code and Codex, and the local agent's
+  use of the terminals with a real model.
 - The new drawing on graphics cards other than Intel UHD 620, on Windows 10, and
   through a real update of the graphics driver.
 - Pasting text into the terminal with the right mouse button, since the window
@@ -220,6 +222,9 @@ Not verified:
 - The edit check still gives some false names, mostly for a function whose
   common name another language passes to something like `call`.
 - A command that runs in the background is not checked.
+- The local agent has two ways to keep a program running: the tool `terminal`, and the older
+  `process`, which runs it unseen and shows its output in OUTPUT (`processes`). Whether
+  `process` goes is the user's decision.
 - What a program adds to the end of PowerShell's prompt can stand in the terminal's field
   until the next command (see the [architecture](../architecture.md#the-field-in-the-panel)).
 - In the terminal, accents written apart from their letter are left out, emoji have

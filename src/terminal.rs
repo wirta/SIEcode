@@ -172,7 +172,7 @@ impl Terminal {
     }
 
     /// The terminal as an agent finds it.
-    pub fn found(&self) -> agents::Found {
+    fn found(&self) -> agents::Found {
         let state = self.state();
         let number = Some(state.screen.commands);
         let running = |command: &String| {
@@ -368,7 +368,7 @@ pub fn names(project: &Path) -> Vec<String> {
 }
 
 /// Which of the terminals an agent means. Without a name it is the first.
-pub fn place(names: &[String], name: &str) -> Option<usize> {
+fn place(names: &[String], name: &str) -> Option<usize> {
     match name.trim() {
         "" => (!names.is_empty()).then_some(0),
         name => names

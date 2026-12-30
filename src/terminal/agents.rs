@@ -4,7 +4,7 @@
 //! What agents do in the user's terminals. The window owns the terminals, so it asks the user
 //! about each request, by the same rules as for other commands. Then the agent's thread types
 //! at the prompt, where the user sees it, and waits for the output.
-use super::{Shared, State, checked_name, latest, link};
+use super::{Shared, State, Terminal, checked_name, latest, link, place};
 use crate::permissions::{self, Kind};
 use serde_json::Value;
 use std::path::Path;
@@ -167,21 +167,27 @@ pub fn call(project: &Path, arguments: &Value, way: &str) -> Result<String, Stri
     }
 }
 
-impl Found {
-    /// A terminal that an agent would open beside the others.
-    pub fn new(name: &str, others: &[String]) -> Result<Self, String> {
-        if others.len() >= MOST {
-            let others = others.join(", ");
-            return Err(format!(
-                "There are {MOST} terminals already: {others}. Use one of them."
-            ));
-        }
-        Ok(Self {
-            name: checked_name(name, others)?,
-            new: true,
-            running: None,
-        })
+/// The terminal that an agent means among those of a window, or the new one it would open.
+pub fn find<'a>(
+    terminals: impl Iterator<Item = &'a Terminal>,
+    name: &str,
+) -> Result<Found, String> {
+    let terminals: Vec<_> = terminals.collect();
+    let names: Vec<_> = terminals.iter().map(|it| it.name.clone()).collect();
+    if let Some(place) = place(&names, name) {
+        return Ok(terminals[place].found());
     }
+    if names.len() >= MOST {
+        let names = names.join(", ");
+        return Err(format!(
+            "There are {MOST} terminals already: {names}. Use one of them."
+        ));
+    }
+    Ok(Found {
+        name: checked_name(name, &names)?,
+        new: true,
+        running: None,
+    })
 }
 
 /// A terminal in the hands of an agent's thread, while the window goes on drawing it. It ends

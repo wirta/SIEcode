@@ -143,8 +143,8 @@ pub fn ask(way: &str, arguments: &Value) -> std::result::Result<String, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::agents::{Found, Window};
-    use super::super::{FIRST, Terminal, place};
+    use super::super::agents::{Found, Window, find};
+    use super::super::{FIRST, Terminal};
     use super::*;
     use crate::permissions::Kind;
     use std::cell::RefCell;
@@ -152,28 +152,18 @@ mod tests {
     /// A window with nothing but its terminals.
     struct Terminals(tempfile::TempDir, RefCell<Vec<Terminal>>);
 
-    impl Terminals {
-        fn names(&self) -> Vec<String> {
-            self.1.borrow().iter().map(|it| it.name.clone()).collect()
-        }
-    }
-
     impl Window for Terminals {
         fn find(&self, name: &str) -> std::result::Result<Found, String> {
-            let names = self.names();
-            match place(&names, name) {
-                Some(place) => Ok(self.1.borrow()[place].found()),
-                None => Found::new(name, &names),
-            }
+            find(self.1.borrow().iter(), name)
         }
 
         fn lend(&self, name: &str, stop: bool) -> std::result::Result<Access, String> {
-            let place = place(&self.names(), name).unwrap_or_else(|| {
-                let mut terminals = self.1.borrow_mut();
+            let new = self.find(name)?.new;
+            let mut terminals = self.1.borrow_mut();
+            if new {
                 terminals.push(Terminal::new(self.0.path(), name, || {}));
-                terminals.len() - 1
-            });
-            let terminal = &mut self.1.borrow_mut()[place];
+            }
+            let terminal = terminals.iter_mut().find(|it| it.name == name).unwrap();
             if stop {
                 terminal.stop();
             }

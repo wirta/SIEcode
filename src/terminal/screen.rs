@@ -333,11 +333,12 @@ impl Screen {
     /// How many lines there are to look at, with those that can be scrolled back to.
     pub fn lines(&self) -> usize {
         let hidden = if self.behind.is_some() { 0 } else { self.spare };
-        self.past() + self.grid.rows.len() - hidden
+        self.top() + self.grid.rows.len() - hidden
     }
 
-    /// The history's lines, which the other screen does not show.
-    fn past(&self) -> usize {
+    /// The first line of the screen itself. The history's lines come before it, unless a program
+    /// shows the other screen.
+    pub fn top(&self) -> usize {
         if self.behind.is_some() {
             0
         } else {
@@ -358,23 +359,23 @@ impl Screen {
 
     /// The line's cells, up to its last character or beyond, and whether it goes on.
     pub fn line(&self, index: usize) -> (Cow<'_, [Cell]>, bool) {
-        let past = self.past();
-        if index < past {
+        let top = self.top();
+        if index < top {
             let line = &self.history[index];
             return (Cow::Owned(line.cells()), line.wrapped);
         }
-        let row = &self.grid.rows[index - past];
+        let row = &self.grid.rows[index - top];
         (Cow::Borrowed(&row.cells), row.wrapped)
     }
 
     /// How many cells of a line there are to see, and whether it goes on.
     pub fn length(&self, index: usize) -> (usize, bool) {
-        let past = self.past();
-        if index < past {
+        let top = self.top();
+        if index < top {
             let line = &self.history[index];
             return (line.length(), line.wrapped);
         }
-        let row = &self.grid.rows[index - past];
+        let row = &self.grid.rows[index - top];
         let last = if row.wrapped {
             Some(row.cells.len() - 1)
         } else {
@@ -386,12 +387,7 @@ impl Screen {
     /// Where the cursor is, as a line and a column, unless the program hides it.
     pub fn cursor(&self) -> Option<(usize, usize)> {
         let cursor = self.grid.cursor;
-        (!self.cursor_hidden).then_some((self.past() + cursor.row, cursor.column))
-    }
-
-    /// The first line of the screen itself.
-    pub fn top(&self) -> usize {
-        self.past()
+        (!self.cursor_hidden).then_some((self.top() + cursor.row, cursor.column))
     }
 
     /// The line being typed at the shell's prompt: the one with the cursor, if there are more.
@@ -400,7 +396,7 @@ impl Screen {
         let prompt = self.prompt.filter(|_| !self.full_screen())?;
         let ((line, column), shown) = (prompt.typed?, prompt.line?);
         let first = line.checked_sub(self.gone)?;
-        let cursor = self.past() + self.grid.cursor.row;
+        let cursor = self.top() + self.grid.cursor.row;
         let goes_on = |line: usize| self.line(line).1;
         // After a full row the cursor waits at the start of the next, which nothing ties to it.
         let waits = cursor > first && self.grid.cursor.column == 0;
@@ -432,14 +428,13 @@ impl Screen {
 
     /// What the last command has written, or what it shows when it fills the screen.
     pub fn output(&self) -> String {
-        let written = self.past() + self.grid.written();
+        let written = self.top() + self.grid.written();
         let end = self.prompt.and_then(|prompt| prompt.line);
         let end = end.map_or(written, |line| line.saturating_sub(self.gone).min(written));
         let line = |index: usize| {
-            let row = |past: usize| self.grid.rows[past].line();
-            let past = self.past();
+            let row = |row: usize| self.grid.rows[row].line();
             index
-                .checked_sub(past)
+                .checked_sub(self.top())
                 .map_or_else(|| self.history[index].clone(), row)
         };
         let start = if self.full_screen() {
@@ -461,9 +456,9 @@ impl Screen {
     /// out when it is shown elsewhere. The empty lines before the prompt go then too, unless
     /// the screen was cleared and has to look so.
     pub fn shown(&self, without: Option<&Typed>) -> (usize, usize) {
-        let rows = self.lines() - self.past();
+        let rows = self.lines() - self.top();
         match without {
-            None => (self.past() + self.grid.used().min(rows), rows),
+            None => (self.top() + self.grid.used().min(rows), rows),
             Some(typed) if self.unused() > self.spare => (typed.prompt, rows),
             Some(typed) => {
                 let last = (0..typed.prompt)

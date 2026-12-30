@@ -22,7 +22,7 @@ use crate::local_agent::{Entry, Transcript};
 use crate::local_model::{Model, Problem, Progress};
 use crate::model_settings::Endpoint;
 use crate::permissions::{self, Permission, Request};
-use crate::terminal::agents::{Access, Found};
+use crate::terminal::agents::{self, Access, Found};
 use crate::{
     Agent, Session, agent_bridge, file_review, local_agent, local_model, memory, project_directory,
 };
@@ -2163,11 +2163,7 @@ impl Workspace {
     }
 
     fn find_terminal(&self, name: &str) -> Result<Found, String> {
-        let names = self.terminal_names();
-        match crate::terminal::place(&names, name) {
-            Some(place) => Ok(self.terminals[place].terminal.found()),
-            None => Found::new(name, &names),
-        }
+        agents::find(self.terminals.iter().map(|pane| &pane.terminal), name)
     }
 
     /// Open the terminal that an agent found, once the user has allowed it to work there.
@@ -2359,7 +2355,7 @@ impl Terminals<'_> {
     }
 }
 
-impl crate::terminal::agents::Window for Terminals<'_> {
+impl agents::Window for Terminals<'_> {
     fn find(&self, name: &str) -> Result<Found, String> {
         self.ask(|reply| Event::FindTerminal(name.into(), reply))?
     }

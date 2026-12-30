@@ -233,7 +233,8 @@ SIECode offers all of this as a single read-only tool over the
 [Model Context Protocol](https://modelcontextprotocol.io) (`siecode mcp`). It starts Claude Code
 and Codex with the tool attached and adds a short instruction to use it. Its own local agent
 runs models through llama-server or another OpenAI-compatible server and uses the same map and
-history. A second tool lets the agents work in the terminals you see in the window, after asking you.
+history. A second tool lets the agents work in the terminals you see in the window, after asking
+you.
 
 ### Native and light
 
@@ -435,8 +436,8 @@ whole window, where you type in it directly. **SETTINGS → TERMINALS** adds mor
 changes their order. The terminals belong to the project and stay when you switch conversations.
 The agents can read what they show, so you can ask about an error you see there. They can also run
 commands in them, answer a program and open new terminals, for example to start a development
-server. You are asked first, and see everything they do. Closing SIECode while an agent works or something
-runs asks first. F11 toggles full screen. While an agent works, the mascot at the end of the
+server. You are asked first, and see everything they do. Closing SIECode while an agent works or
+something runs asks first. F11 toggles full screen. While an agent works, the mascot at the end of the
 conversation acts out what it does: it munches files it reads, digs when it searches, fidgets
 through test runs and ponders while it thinks. It dozes while only background commands run, and
 shows for how long and what the agent did last. Every tool call appears in the conversation, and
