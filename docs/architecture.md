@@ -38,6 +38,7 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | The window's icon and handle | `platform::window` for [Windows](../src/platform/windows/window.rs) and [Linux](../src/platform/unix/window.rs) |
 | Opening pages, files and folders outside SIECode, and what a path in a link means | `platform::opener` for [Windows](../src/platform/windows/opener.rs) and [Linux](../src/platform/unix/opener.rs) |
 | The dialog for choosing files or a folder | `platform::file_dialog` for [Windows](../src/platform/windows/file_dialog.rs) and [Linux](../src/platform/unix/file_dialog.rs) |
+| The PATH of a window started from the menu | `platform::complete_path`, on Linux in [path](../src/platform/unix/path.rs) |
 | The services of a Linux desktop, over D-Bus | [dbus](../src/platform/unix/dbus.rs) |
 | A terminal window for installing an agent, signing in to it or talking to it there | `platform::in_own_console`, on Linux in [console](../src/platform/unix/console.rs) |
 | Saving a session for analysis | [debug](../src/desktop/debug.rs), [zip](../src/desktop/zip.rs) |
@@ -134,6 +135,10 @@ Windows takes the graphics card away when its driver is updated or got stuck. Th
 **On Linux** the window is one of X11's, which Wayland desktops show through XWayland. `libEGL.so.1` is looked for only when a window opens, so the command line needs no graphics. Without a graphics card, or with `LIBGL_ALWAYS_SOFTWARE=1`, Mesa draws on the processor. The painter's tests draw in memory and need no screen.
 
 **The desktop's services** come over D-Bus, which `platform::dbus` speaks itself. The portal shows the dialog for files, over SIECode's window. The window goes on meanwhile, so what was chosen comes back through `Workspace::poll_dialog`, also on Windows, where the dialog keeps the window waiting. The Secret Service keeps the API keys. A key is remembered once it was read, because the server is asked every few seconds and a locked keyring would ask for its password each time. The keyring's questions are waited for, so the window stands still while one is open after **Save settings**. `tests/keyring_smoke.py` plays the keyring.
+
+**The smallest window** is 640 by 500 points, because a window manager snaps a window to half of the screen only if it can be that small, and a desktop panel takes a part of the screen. Below 750 points there is room for one side panel, and `Workspace::fit_panels` picks it. What the user chose for a wide window stays.
+
+**A window started from the menu** has a shorter PATH than a terminal, because the menu does not read the shell's start-up files. `platform::complete_path` asks the user's shell for its PATH before the window opens, for at most three seconds, and adds `~/.local/bin`, where the agents' installers put them.
 
 A terminal window runs a script that removes itself, since each terminal program reads a command line its own way.
 

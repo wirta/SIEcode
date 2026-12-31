@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SIECode
+GenericName=Coding agents
+Comment=Work with coding agents that know your project
+Exec=siecode gui
+Icon=siecode
+Terminal=false
+Categories=Development;
+Keywords=AI;agent;code;Claude;Codex;
+StartupWMClass=siecode

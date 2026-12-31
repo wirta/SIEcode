@@ -64,6 +64,8 @@ Check the use case of the changed feature on Windows. An agent startup test can 
 
 `python tests/package_release.py` builds the downloadable Windows program with the C runtime built in, so it runs without the Visual C++ runtime installed, and packs it into `target/package` with `LICENSE`, the README and `THIRD_PARTY_LICENSES.txt`. Attach the zip to a GitHub release named after the version in `Cargo.toml`.
 
+On Linux the same script packs a `tar.gz` with the menu entry, the icon and `install.sh` from `assets/linux`. **The program needs a glibc at least as new as the one it was built with**, and the script says which. A package built on a new system, such as Arch, does not start on an older one. The workflow [package](../.github/workflows/package.yml), started by hand on GitHub, builds both packages, Linux on Ubuntu 22.04, and keeps them with its run without publishing them.
+
 `tests/third_party.py` writes the last file: the licenses of the font, of Rust's own library and of every library compiled into the program, each once, after the works it covers and their copyright notices. These licenses require their notices to travel with the program. It takes them from Cargo's sources, one license where a library offers a choice, and the standard text with the package's authors where a library names its license but ships no file. Packing stops when a library has no license to pass on or isn't in the [list of libraries](libraries.md).
 
 Run on its own, the script also asks osv.dev for known security problems. Do that before every release.

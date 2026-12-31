@@ -8,6 +8,7 @@ mod dbus;
 pub mod file_dialog;
 mod opener;
 pub mod opengl;
+mod path;
 mod process;
 pub mod pty;
 pub mod window;
@@ -15,6 +16,7 @@ pub mod window;
 pub use console::{in_own_console, run_in_console};
 pub use opener::{has_drive, link_path, on_network, open_file, open_page};
 pub use opengl as card;
+pub use path::complete_path;
 pub use process::{Job, apart, end_descendants, hidden, own_command, quoted, script, shell};
 
 use std::fs::{Metadata, Permissions};

@@ -361,7 +361,7 @@ took 0.2 s.
 | --- | --- | --- |
 | Map, history and MCP server | Tested | Linux: works on the command line and passes the tests. macOS: not built yet. |
 | Local agent (`siecode ask`) | Tested | Linux: works, with a llama-server that SIECode starts or one that already runs. |
-| Desktop app and terminals | Tested | Linux: the window works on X11, with bash in the terminals. Dialogs for files need `xdg-desktop-portal`, and saved API keys a keyring such as GNOME Keyring, KWallet or KeePassXC. There is no package yet. macOS: planned. |
+| Desktop app and terminals | Tested | Linux: the window works on X11, with bash in the terminals. Dialogs for files need `xdg-desktop-portal`, and saved API keys a keyring such as GNOME Keyring, KWallet or KeePassXC. macOS: planned. |
 
 ## Getting started
 
@@ -370,11 +370,16 @@ took 0.2 s.
 `siecode.exe`. It is a single program with nothing to install. The zip also holds the license
 and the licenses of the font and the libraries built into it.
 
+**Linux (64-bit, X11 or XWayland):** no release has a package yet. `python3 tests/package_release.py`
+builds `siecode-VERSION-linux-x64.tar.gz` in `target/package`. Unpack it and run `./install.sh`, which
+puts SIECode in your menu and in `~/.local/bin`. `./install.sh --remove` takes it away again and
+leaves your settings. You can also run `siecode gui` from the unpacked folder without installing.
+
 Git is used to show changes. Install and sign in to Codex or Claude Code with their own
 command-line tools; **SETTINGS → CLAUDE CODE** and **SETTINGS → CODEX** show whether each is
 installed and signed in, and open their official installer or sign-in when it is not. A sign-in can
 expire while the agent still reports itself signed in; when an agent then fails to authenticate,
-choose **Sign in again** there. On Windows SIECode finds their `.exe` on PATH; you can instead set an
+choose **Sign in again** there. SIECode finds them on PATH, on Linux on the one your terminals have; you can instead set an
 absolute path in `SIECODE_CODEX` or `SIECODE_CLAUDE`. In the commands below, `siecode` means the
 downloaded `siecode.exe`, or `target/release/siecode.exe` when you build it yourself.
 

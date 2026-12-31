@@ -79,4 +79,4 @@ zerocopy-derive zerofrom zerofrom-derive zerotrie zerovec zerovec-derive zlib-rs
 
 ## Before a release
 
-`python tests/third_party.py` checks that the first list is what the Windows program really holds, that each library has a license to pass on, and that osv.dev knows no security problem in these versions. Update a library that has one. A report that doesn't concern SIECode goes into the script's `ACCEPTED`, with the reason.
+`python tests/third_party.py` checks that the lists are what the program for this system, Windows or Linux, really holds, that each library has a license to pass on, and that osv.dev knows no security problem in these versions. Update a library that has one. A report that doesn't concern SIECode goes into the script's `ACCEPTED`, with the reason.

@@ -4,8 +4,8 @@
 
     python tests/third_party.py
 
-Checks that the libraries compiled into the Windows program are the ones docs/libraries.md
-lists, that each has a license to pass on, and asks osv.dev whether a security problem is
+Checks that the libraries compiled into the program for this system, Windows or Linux, are the
+ones docs/libraries.md lists, that each has a license to pass on, and asks osv.dev whether a security problem is
 known in any of them. Only the names and versions of the public libraries are sent.
 `package_release.py` refuses to pack a release while the first two fail.
 """
@@ -17,7 +17,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TARGET = "x86_64-pc-windows-msvc"
+WINDOWS = sys.platform == "win32"
+TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
 LIST = ROOT / "docs" / "libraries.md"
 NAMES = ("license", "licence", "copying", "copyright", "notice", "unlicense", "ofl", "ufl")
 # Reports looked into and found not to concern SIECode, with the reason.
@@ -66,7 +67,7 @@ def run(*command):
 
 
 def compiled_packages():
-    """The packages in the Windows program: not build tools, code generators or other platforms."""
+    """The packages in the program: not build tools, code generators or other platforms."""
     tree = run("cargo", "tree", "--locked", "-e", "normal,no-proc-macro", "--target", TARGET,
                "--prefix", "none", "--format", "{p}")
     wanted = {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
@@ -78,12 +79,15 @@ def compiled_packages():
 
 def list_differences(packages):
     """What docs/libraries.md leaves out or has too much of, compared with the program."""
-    listed = LIST.read_text(encoding="utf8").split("```text\n")[1].split("```")[0].split()
+    lists = LIST.read_text(encoding="utf8").split("```text\n")
+    windows, linux = (set(part.split("```")[0].split()) for part in lists[1:3])
+    # The Linux program has most of the first list, and all of the second.
+    allowed, needed = (windows, windows) if WINDOWS else (windows | linux, linux)
     compiled = {package["name"] for package in packages}
-    return ([f"{name} is in the program, but not in the first list of docs/libraries.md"
-             for name in sorted(compiled - set(listed))]
-            + [f"{name} is in the first list of docs/libraries.md, but not in the program"
-               for name in sorted(set(listed) - compiled)])
+    return ([f"{name} is in the program, but docs/libraries.md does not say so"
+             for name in sorted(compiled - allowed)]
+            + [f"{name} is not in the program, but docs/libraries.md says so"
+               for name in sorted(needed - compiled)])
 
 
 def license_files(package):
@@ -209,7 +213,7 @@ def known_problems(packages):
 def main():
     packages = compiled_packages()
     text, missing = notices(packages)
-    print(f"{len(packages)} libraries in the Windows program, {len(text) / 1000:.0f} KB of licenses")
+    print(f"{len(packages)} libraries in the program, {len(text) / 1000:.0f} KB of licenses")
     faults = list_differences(packages) + [f"{name} has no license to pass on" for name in missing]
     faults += known_problems(packages)
     print("\n".join(faults) or "The list is right, and no problem is known in these versions.")

@@ -162,8 +162,8 @@ Earlier results are in performance: the
 ## Next
 
 1. **Linux**, on the branch `linux-support`. The command line, the terminals with bash, the window
-   on X11 and the desktop's services work. Next is the release: a `tar.gz`, then an AppImage and
-   the AUR, with the licences of the libraries. The user decided on 31 December 2026 to use
+   on X11 and the desktop's services work. `tests/package_release.py`
+   packs a `tar.gz`. Next are an AppImage and the AUR. The user decided on 31 December 2026 to use
    `winit`, `egui-winit` and `arboard` as on Windows, and to write all else in SIECode. **The
    branch has not been run on Windows yet**, only checked by the compiler: the clipboard, links,
    the painter's split, the file dialog's answer, the session's zip and the bridge's tests changed

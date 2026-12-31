@@ -5,7 +5,7 @@
 use super::chat;
 use super::mascot::{self, Busy, Mood};
 use super::theme::{self, Icon, button, icon_button, pixel};
-use super::{Permission, Provider, Workspace};
+use super::{Permission, Provider, Side, Workspace};
 use crate::local_model::Problem;
 use crate::memory;
 use egui::{
@@ -181,7 +181,7 @@ impl Workspace {
     }
 
     fn header(&mut self, ui: &mut Ui, rect: Rect) {
-        if !self.sidebar_hidden {
+        if self.shows(Side::Conversations) {
             theme::short_rule(ui, rect.left(), rect.top());
         }
         let inner = Rect::from_min_max(
@@ -199,7 +199,7 @@ impl Workspace {
         )
         .clicked()
         {
-            self.inspector_hidden = !self.inspector_hidden;
+            self.toggle_panel(Side::Inspector);
         }
         right.add_space(theme::SECTION);
         let connected = self.connected();
@@ -255,7 +255,7 @@ impl Workspace {
         )
         .clicked()
         {
-            self.sidebar_hidden = !self.sidebar_hidden;
+            self.toggle_panel(Side::Conversations);
         }
         left.add_space(theme::SECTION);
         if self.project_button(&mut left, limit) {
@@ -316,10 +316,10 @@ impl Workspace {
             return;
         }
         // The scroll bar is as wide as the inspector's divider and continues it downwards.
-        let divider = if self.inspector_hidden {
-            0.0
-        } else {
+        let divider = if self.shows(Side::Inspector) {
             theme::LINE
+        } else {
+            0.0
         };
         let outer = Rect::from_min_max(rect.min, rect.max + vec2(divider, 0.0));
         let mut ui = theme::area(ui, outer, "chat", theme::column());
@@ -989,6 +989,28 @@ mod tests {
         frame(ctx, workspace, rect, vec![button(true)]);
         frame(ctx, workspace, rect, vec![button(false)]);
         frame(ctx, workspace, rect, Vec::new());
+    }
+
+    #[test]
+    fn a_narrow_window_shows_one_side_panel_at_a_time() {
+        let mut workspace = Workspace::default();
+        let mut open = |width: f32, toggled: Option<Side>| {
+            workspace.fit_panels(width);
+            if let Some(side) = toggled {
+                workspace.toggle_panel(side);
+            }
+            let (left, right) = workspace.panel_widths(width);
+            assert!(width - left - right >= 330.0, "{width}: {left} {right}");
+            (left > 0.0, right > 0.0)
+        };
+        assert_eq!(open(1000.0, None), (true, true));
+        assert_eq!(open(640.0, None), (true, false));
+        assert_eq!(open(640.0, Some(Side::Inspector)), (false, true));
+        assert_eq!(open(640.0, Some(Side::Inspector)), (false, false));
+        // What was chosen in the narrow window does not change the wide one.
+        assert_eq!(open(750.0, None), (true, true));
+        assert_eq!(open(750.0, Some(Side::Conversations)), (false, true));
+        assert_eq!(open(640.0, None), (false, true));
     }
 
     /// The row has more choosers for an agent than for the local model, so a choice must not

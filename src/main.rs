@@ -370,6 +370,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
 }
 
 fn open_desktop(project: Option<PathBuf>) -> Result<ExitCode, String> {
+    platform::complete_path();
     desktop::run(project)?;
     Ok(ExitCode::SUCCESS)
 }

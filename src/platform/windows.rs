@@ -72,6 +72,9 @@ pub fn fonts() -> Vec<PathBuf> {
     names.map(|name| folder.join(name)).into()
 }
 
+/// Programs have the same PATH here however they are started.
+pub fn complete_path() {}
+
 /// The file of a program.
 pub fn program_file(name: &str) -> String {
     format!("{name}.exe")

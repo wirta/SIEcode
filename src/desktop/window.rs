@@ -21,7 +21,8 @@ use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 const SIZE: LogicalSize<f64> = LogicalSize::new(1250.0, 800.0);
-const SMALLEST: LogicalSize<f64> = LogicalSize::new(750.0, 530.0);
+/// Small enough for half of a common screen, or else a window manager does not snap it there.
+const SMALLEST: LogicalSize<f64> = LogicalSize::new(640.0, 500.0);
 
 /// Open a window and run until it closes. `start` makes what draws its frames.
 pub fn run<F: FnMut(&egui::Context)>(
@@ -275,6 +276,12 @@ impl<F: FnMut(&egui::Context)> Open<F> {
             .remove(&ViewportId::ROOT)
             .map_or_else(Vec::new, |window| window.commands);
         let stays = commands.contains(&ViewportCommand::CancelClose);
+        let dragged = commands.iter().any(|command| {
+            matches!(
+                command,
+                ViewportCommand::StartDrag | ViewportCommand::BeginResize(_)
+            )
+        });
         let mut asked = HashSet::default();
         egui_winit::process_viewport_commands(
             &self.ctx,
@@ -283,11 +290,30 @@ impl<F: FnMut(&egui::Context)> Open<F> {
             &self.window,
             &mut asked,
         );
+        if dragged {
+            self.let_go();
+        }
         if asked.contains(&egui_winit::ActionRequested::Paste) {
             self.paste();
             self.ctx.request_repaint();
         }
         Ok(!closing || stays)
+    }
+
+    /// Tell the interface that the button is up. The system moves or resizes the window from here
+    /// on and may keep the release to itself, and the interface would then take no other drag.
+    fn let_go(&mut self) {
+        let Some(pos) = self.ctx.input(|input| input.pointer.latest_pos()) else {
+            return;
+        };
+        let up = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.input.egui_input_mut().events.push(up);
+        self.ctx.request_repaint();
     }
 
     /// Give the interface the text on the clipboard. Copied image files have their names there

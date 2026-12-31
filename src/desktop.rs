@@ -340,6 +340,13 @@ const UNNAMED: &str = "new:";
 const OPENING: &str = "Opening project";
 const LOADING: &str = "Loading conversation";
 
+/// The panels beside the chat.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Conversations,
+    Inspector,
+}
+
 #[derive(Default)]
 struct Workspace {
     /// The open conversation.
@@ -372,6 +379,9 @@ struct Workspace {
     /// SIECode starts.
     offered: std::collections::HashMap<&'static str, Offered>,
     inspector_hidden: bool,
+    /// The window has room for one side panel only, and this is the one it shows.
+    narrow: bool,
+    narrow_panel: Option<Side>,
     /// Panel widths the user has dragged. Without one the window size decides.
     sidebar_width: Option<f32>,
     inspector_width: Option<f32>,
@@ -540,6 +550,7 @@ impl Workspace {
             pane.terminal.watch(false);
         }
         let screen = ctx.screen_rect();
+        self.fit_panels(screen.width());
         let (sidebar, inspector) = self.panel_widths(screen.width());
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::colors().base))
@@ -565,7 +576,9 @@ impl Workspace {
                 titlebar::controls(ui, window);
             });
         if self.settings_open {
-            self.settings(ctx, sidebar.max(10.0));
+            // A narrow window needs its whole width for them.
+            let left = if self.narrow { 0.0 } else { sidebar };
+            self.settings(ctx, left.max(10.0));
         }
         self.continue_after_reset(ctx, crate::usage_limits::now());
         if let Some(map) = &mut self.memory_map {
@@ -585,31 +598,61 @@ impl Workspace {
         PASTE.store(false, Ordering::Relaxed);
     }
 
+    /// Leave one side panel in a window too narrow for both. The user's choice for a wide window
+    /// stays and holds again there.
+    fn fit_panels(&mut self, screen: f32) {
+        const BOTH: f32 = 750.0;
+        let narrow = screen < BOTH;
+        if narrow && !self.narrow {
+            self.narrow_panel = [Side::Conversations, Side::Inspector]
+                .into_iter()
+                .find(|side| self.shows(*side));
+        }
+        self.narrow = narrow;
+    }
+
+    fn shows(&self, side: Side) -> bool {
+        match side {
+            _ if self.narrow => self.narrow_panel == Some(side),
+            Side::Conversations => !self.sidebar_hidden,
+            Side::Inspector => !self.inspector_hidden,
+        }
+    }
+
+    fn toggle_panel(&mut self, side: Side) {
+        let shown = self.shows(side);
+        match side {
+            _ if self.narrow => self.narrow_panel = (!shown).then_some(side),
+            Side::Conversations => self.sidebar_hidden = shown,
+            Side::Inspector => self.inspector_hidden = shown,
+        }
+    }
+
     /// Widths of the conversation list and the inspector. An open panel always stays
     /// visible, and the chat gives up its width in a small window.
     fn panel_widths(&self, screen: f32) -> (f32, f32) {
         const SIDEBAR: f32 = 192.0;
         const INSPECTOR: f32 = 220.0;
         let wide = screen > 1150.0;
-        let reserved = if self.inspector_hidden {
-            0.0
-        } else {
+        let reserved = if self.shows(Side::Inspector) {
             INSPECTOR
+        } else {
+            0.0
         };
         let main = (screen - SIDEBAR - INSPECTOR).clamp(338.0, 440.0);
-        let sidebar = if self.sidebar_hidden {
-            0.0
-        } else {
+        let sidebar = if self.shows(Side::Conversations) {
             let most = (screen - main - reserved).clamp(SIDEBAR, 420.0);
             let usual = if wide { 238.0 } else { SIDEBAR };
             self.sidebar_width.unwrap_or(usual).clamp(SIDEBAR, most)
-        };
-        let inspector = if self.inspector_hidden {
-            0.0
         } else {
+            0.0
+        };
+        let inspector = if self.shows(Side::Inspector) {
             let most = (screen - main - sidebar).max(INSPECTOR);
             let usual = if wide { 315.0 } else { 260.0 };
             self.inspector_width.unwrap_or(usual).clamp(INSPECTOR, most)
+        } else {
+            0.0
         };
         (sidebar, inspector)
     }

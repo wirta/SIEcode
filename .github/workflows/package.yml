@@ -1,0 +1,26 @@
+# Builds the packages of a release when somebody starts it by hand. They are kept with the run, and
+# nothing is published. Linux is built on an old system, since the program needs a C library at
+# least as new as the one there.
+name: package
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      matrix:
+        system: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: python tests/package_release.py
+        if: runner.os == 'Windows'
+      - run: python3 tests/package_release.py
+        if: runner.os == 'Linux'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.system }}
+          path: target/package/*
+          if-no-files-found: error

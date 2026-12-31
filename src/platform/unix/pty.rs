@@ -94,12 +94,17 @@ impl Pty {
             .stdout(inside.try_clone()?)
             .stderr(inside);
         apart(&mut process);
-        // SAFETY: ioctl may be called between fork and exec. It makes the terminal the one that
-        // the new session belongs to, so that Ctrl+C reaches its programs.
+        // SAFETY: signal and ioctl may be called between fork and exec. The ioctl makes the
+        // terminal the one that the new session belongs to, so that Ctrl+C reaches its programs.
+        // They would ignore it where SIECode was started in the background of a script.
         unsafe {
-            process.pre_exec(|| match libc::ioctl(0, libc::TIOCSCTTY as _, 0) {
-                -1 => Err(Error::last_os_error()),
-                _ => Ok(()),
+            process.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+                match libc::ioctl(0, libc::TIOCSCTTY as _, 0) {
+                    -1 => Err(Error::last_os_error()),
+                    _ => Ok(()),
+                }
             });
         }
         let mut child = process.spawn()?;
