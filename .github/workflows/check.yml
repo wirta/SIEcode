@@ -8,7 +8,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: [windows-latest, ubuntu-latest]
+        # Ubuntu 26.04 has bash 5.3.9, whose own fault fails a test of the terminals. Bash mended it
+        # in 5.3.20.
+        system: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.system }}
     timeout-minutes: 30
     steps:

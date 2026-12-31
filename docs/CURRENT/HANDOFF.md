@@ -89,7 +89,8 @@ numbers, and from the project's folder ([architecture](../architecture.md#links-
 
 On 31 December 2026, on Arch Linux with XFCE: formatting and Clippy are clean, the Rust tests pass,
 and so do the smoke checks, the knowledge, search and impact checks and `tests/keyring_smoke.py`.
-No security problem is known in the libraries. Clippy passes for Windows too.
+No security problem is known in the libraries. The Rust tests pass on Windows too, on GitHub's
+computers.
 
 - **In a window on a virtual screen:** typing, copying, pasting text and a picture, a terminal,
   choosing a project in the real dialog, an agent in a terminal window, saving a session, and
@@ -181,6 +182,11 @@ Earlier results are in performance: the
 - In the terminal, accents written apart from their letter are left out, emoji have
   one colour, and links cannot be clicked. A terminal always runs Windows' own
   PowerShell 5.1, and bash on Linux.
+- On Windows a character that neither the keyboard nor the console's code page has, such as a euro
+  with an American keyboard, does not reach PowerShell when it is typed. A command of an agent with
+  one is not run, and the agent is told. It was seen on GitHub's computers and is older than 0.20.1.
+- With bash 5.3 before 5.3.20, letters that are deleted can stay visible after a long prompt when the
+  terminal has become wider. It is bash's own fault, and only what is shown is wrong.
 - On SETTINGS > PROJECT a long row at a large text size cuts off the file count.
 
 ## Next

@@ -16,6 +16,8 @@ Find the current owner in the [architecture](architecture.md). Use `rg` to find 
 
 The same code runs everywhere. What calls an operating system belongs in `src/platform`, with the same function for each system. Do not mark other code with `cfg(windows)`. A test runs on every system, with another command where the shells differ. `.github/workflows/check.yml` formats, lints and tests on both.
 
+With bash 5.3 before 5.3.20, as in Ubuntu 26.04, `the_typed_text_is_known_also_in_a_new_width` fails: see the [known gaps](CURRENT/HANDOFF.md#known-gaps).
+
 ## Before handing over
 
 The Rust build links SQLite statically. Install a C compiler that fits the Rust target and make sure it is on PATH. The Windows GNU target needs GCC from MinGW-w64. For the MSVC target, use the Visual C++ Build Tools environment.
