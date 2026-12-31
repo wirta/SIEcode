@@ -8,7 +8,6 @@
 //! the window asks the user (`terminal::agents`).
 
 use crate::code_map;
-#[cfg(windows)]
 use crate::terminal::agents;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -154,7 +153,6 @@ fn tools() -> Vec<Value> {
         // map needs no permission (decided with the user, 2026-12-12).
         "annotations": {"readOnlyHint": true, "idempotentHint": false, "openWorldHint": false},
     });
-    #[cfg(windows)]
     let terminal = json!({
         "name": "terminal",
         "description": agents::DESCRIPTION,
@@ -171,11 +169,7 @@ fn tools() -> Vec<Value> {
         },
         "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
     });
-    vec![
-        map,
-        #[cfg(windows)]
-        terminal,
-    ]
+    vec![map, terminal]
 }
 
 /// A failed question is a tool result, so the agent can read why and ask again.
@@ -208,7 +202,6 @@ fn call(project: &Path, params: &Value, client: &str) -> Value {
             client,
             &AtomicBool::new(false),
         ),
-        #[cfg(windows)]
         Some("terminal") => {
             let way = std::env::var(TERMINALS).unwrap_or_default();
             agents::call(project, arguments, &way)
@@ -266,23 +259,15 @@ mod tests {
         let at = replies.iter().position(|reply| reply["id"] == 8).unwrap();
         let mut replies = replies;
         let read = replies.remove(at);
-        #[cfg(windows)]
         assert_eq!(
             read["result"]["content"][0]["text"],
             "TERMINAL: nothing run yet."
         );
-        #[cfg(not(windows))]
-        assert_eq!(read["result"]["isError"], true);
         assert_eq!(replies.len(), 8, "{replies:?}");
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
         let tools = replies[1]["result"]["tools"].as_array().unwrap();
         let names: Vec<&Value> = tools.iter().map(|tool| &tool["name"]).collect();
-        let offered: &[&str] = if cfg!(windows) {
-            &["map", "terminal"]
-        } else {
-            &["map"]
-        };
-        assert_eq!(names, offered);
+        assert_eq!(names, ["map", "terminal"]);
         let explained = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
         assert!(
             explained.contains("Saves.") && explained.contains("write"),

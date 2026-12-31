@@ -171,6 +171,42 @@ mod tests {
         }
     }
 
+    /// What the test runs, in the terminals' own shell.
+    struct Commands {
+        fails: &'static str,
+        silent: &'static str,
+        never: &'static str,
+        counts: &'static str,
+        asks: &'static str,
+        waits: &'static str,
+        unfinished: &'static str,
+        deaf: &'static str,
+    }
+
+    #[cfg(windows)]
+    const COMMANDS: Commands = Commands {
+        fails: "'a' + 'ä€'; cmd /c exit 3",
+        silent: "$null = 1",
+        never: "'never'",
+        counts: "1..90 | % { \"line $_\"; Start-Sleep 1 }",
+        asks: "$name = Read-Host 'name'; 'hello ' + $name",
+        waits: "Read-Host",
+        unfinished: "if (1) {",
+        deaf: "[Console]::TreatControlCAsInput = 1; 'deaf'; Start-Sleep 90",
+    };
+
+    #[cfg(not(windows))]
+    const COMMANDS: Commands = Commands {
+        fails: "printf 'aä€\\n'; (exit 3)",
+        silent: "true",
+        never: "echo 'never'",
+        counts: "for i in {1..90}; do echo line $i; sleep 1; done",
+        asks: "read -p 'name:' name; echo hello $name",
+        waits: "read",
+        unfinished: "if true; then",
+        deaf: "(trap '' INT; echo deaf; sleep 90)",
+    };
+
     #[test]
     fn an_agent_works_in_the_terminals_as_far_as_the_user_allows() {
         let folder = tempfile::tempdir().unwrap();
@@ -210,20 +246,19 @@ mod tests {
         };
         // The shell starts with the first command. Only its own output comes back.
         told(
-            ask("run", "", "'a' + 'ä€'; cmd /c exit 3", 20, true),
+            ask("run", "", COMMANDS.fails, 20, true),
             &["Ended in TERMINAL with exit code 3. Output:\naä€"],
         );
         told(
-            ask("run", "", "$null = 1", 20, true),
+            ask("run", "", COMMANDS.silent, 20, true),
             &["exit code 0. No output."],
         );
-        let declined = ask("run", "terminal", "'never'", 20, false);
+        let declined = ask("run", "terminal", COMMANDS.never, 20, false);
         told(declined, &["Error: Declined."]);
         assert!(!window.1.borrow()[0].state().screen.text().contains("never"));
         // One that goes on is told of in time, and nothing else runs beside it.
-        let count = "1..90 | % { \"line $_\"; Start-Sleep 1 }";
         told(
-            ask("run", "", count, 2, true),
+            ask("run", "", COMMANDS.counts, 2, true),
             &["still runs in TERMINAL after 2 s. Output:\nline 1\n"],
         );
         told(ask("run", "", "ls", 1, true), &["Error: TERMINAL is busy"]);
@@ -233,19 +268,19 @@ mod tests {
         told(ask("stop", "", "", 1, true), &["Error: Nothing runs in"]);
         assert_eq!(questions.borrow().len(), before);
         // A program that asks gets its answer, and typing is always asked about.
-        let name = "$name = Read-Host 'name'; 'hello ' + $name";
+        let name = COMMANDS.asks;
         told(ask("run", "", name, 1, true), &["still runs", "name:"]);
         told(
             ask("type", "", "world\n", 9, true),
             &["exit code 0.", "hello world"],
         );
         // The program ended while the user decided: the text must not become a command.
-        told(ask("run", "", "Read-Host", 1, true), &["still runs"]);
+        told(ask("run", "", COMMANDS.waits, 1, true), &["still runs"]);
         told(ask("type", "", "late\n", 1, true), &["Error: What runs in"]);
         // A command that is not whole is not run, and neither is one of several lines.
         told(
-            ask("run", "", "if (1) {", 9, true),
-            &["Error: PowerShell waits"],
+            ask("run", "", COMMANDS.unfinished, 9, true),
+            &["Error: The shell waits"],
         );
         told(
             ask("run", "", "1\n2", 9, true),
@@ -263,7 +298,7 @@ mod tests {
                 .ends_with("mine\n")
         );
         // A new name opens a new terminal. One that ignores Ctrl+C is ended with its shell.
-        let deaf = "[Console]::TreatControlCAsInput = 1; 'deaf'; Start-Sleep 90";
+        let deaf = COMMANDS.deaf;
         told(
             ask("run", "web server", deaf, 2, true),
             &["still runs in WEB SERVER", "deaf"],
@@ -279,7 +314,8 @@ mod tests {
 
         let questions = questions.borrow();
         let has = |text: &str, rule: bool| questions.contains(&(text.to_owned(), rule));
-        assert!(has("Run in TERMINAL: 'never'", true), "{questions:?}");
+        let never = format!("Run in TERMINAL: {}", COMMANDS.never);
+        assert!(has(&never, true), "{questions:?}");
         let typed = format!("Type in TERMINAL, where `{name}` runs: world\\n");
         assert!(has(&typed, false), "{questions:?}");
         let opened = format!("Run in a new terminal, WEB SERVER: {deaf}");

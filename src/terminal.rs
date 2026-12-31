@@ -14,9 +14,11 @@ mod log;
 mod parser;
 pub mod screen;
 
+// Only the window draws them.
+#[cfg_attr(not(windows), allow(unused_imports))]
 pub use line::{Cell, Color, Style};
 
-use crate::platform::pty::{Pty, Size};
+use crate::platform::pty::{DRAW_PROMPT, Pty, Size, shell};
 use log::Log;
 use screen::Screen;
 use std::ffi::OsString;
@@ -355,7 +357,7 @@ impl Terminal {
                 (shared.wake)();
             }
         };
-        let command = self.program.clone().unwrap_or_else(shell);
+        let command = self.program.clone().map_or_else(shell, Ok)?;
         self.pty = Some(Pty::start(&command, &folder, size, hear, ended)?);
         Ok(())
     }
@@ -394,18 +396,6 @@ impl State {
         self.screen.note(why);
     }
 }
-
-/// The user's shell, as a command line. The user's own profile is read before the hook.
-fn shell() -> OsString {
-    format!("powershell.exe -NoLogo -NoExit -Command \"{HOOK}\"").into()
-}
-
-/// F24 pressed and released, which the hook makes draw the prompt again. PowerShell remembers
-/// where its prompt ended at the old width, and would write over it. No keyboard has the key.
-const DRAW_PROMPT: &[u8] = b"\x1b[135;0;0;1;0;1_\x1b[135;0;0;0;0;1_";
-
-/// Makes PowerShell tell SIECode what it does. The file tells more.
-const HOOK: &str = include_str!("terminal/hook.ps1");
 
 fn file_name(name: &str) -> String {
     let plain = |c: char| if c.is_alphanumeric() { c } else { '-' };
@@ -518,15 +508,20 @@ pub fn read(project: &Path, name: &str) -> Result<String, String> {
     Ok(answer.trim_end().to_owned())
 }
 
+#[cfg(all(test, unix))]
+mod bash_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     const SIZE: Size = Size {
         columns: 130,
         rows: 12,
     };
 
+    #[cfg(windows)]
     fn open(project: &Path) -> Terminal {
         let mut terminal = Terminal::new(project, FIRST, || {});
         terminal.show(SIZE);
@@ -534,6 +529,7 @@ mod tests {
         terminal
     }
 
+    #[cfg(windows)]
     /// Wait until the terminal's text is as wanted, and return it.
     fn until(terminal: &Terminal, done: impl Fn(&str) -> bool) -> String {
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -547,6 +543,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_terminal_runs_the_users_shell_and_agents_can_read_it() {
         let root = tempfile::tempdir().unwrap();
@@ -581,6 +578,7 @@ mod tests {
         assert!(super::read(root.path(), "other").is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_new_width_keeps_the_prompt_and_an_old_failure_is_not_told_again() {
         let folder = tempfile::tempdir().unwrap();
@@ -616,6 +614,7 @@ mod tests {
         until(&terminal, |text| text.contains("\nkept\n"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_prompt_changed_in_the_shell_works_too() {
         let root = tempfile::tempdir().unwrap();
@@ -641,6 +640,7 @@ mod tests {
         assert_eq!(terminal.command(), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_shell_tells_where_the_typed_text_starts() {
         let root = tempfile::tempdir().unwrap();
@@ -720,6 +720,7 @@ mod tests {
         typed(&terminal, "'kept'");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_narrow_view_gets_whole_lines_and_a_program_that_draws_gets_its_size() {
         let root = tempfile::tempdir().unwrap();
@@ -751,6 +752,7 @@ mod tests {
         assert_eq!(terminal.state().size.columns, COLUMNS);
     }
 
+    #[cfg(windows)]
     #[test]
     fn stopping_ends_what_runs_and_keeps_the_folder_and_the_text() {
         let root = tempfile::tempdir().unwrap();
@@ -785,6 +787,7 @@ mod tests {
         assert!(text.trim_end().ends_with("sub>"), "{text}");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_terminal_can_show_one_program_that_takes_no_keys() {
         let told = Arc::new(AtomicBool::new(false));
@@ -843,6 +846,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_renamed_terminal_keeps_what_it_showed() {
         let root = tempfile::tempdir().unwrap();

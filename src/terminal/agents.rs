@@ -14,16 +14,23 @@ use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// The tool, as every agent is told of it.
-pub const DESCRIPTION: &str = "The user's terminals in SIECode's window: PowerShell 5.1 in the \
-project folder, where the user sees everything. Use them for servers, watchers and other programs \
+pub const DESCRIPTION: &str = concat!(
+    "The user's terminals in SIECode's window: ",
+    crate::platform::terminal_shell!(),
+    " in the project folder, where the user sees everything. Use them for servers, watchers and other programs \
 that keep running, instead of hidden background commands, and for what the user should see. run \
 types one command line and returns its output once it ends, or what it shows after wait seconds \
 while it keeps running. read shows the latest output of one terminal, or of all. type sends text to \
-the running program. stop presses Ctrl+C, and called again ends the shell with everything it started.";
+the running program. stop presses Ctrl+C, and called again ends the shell with everything it started."
+);
 pub const OPERATIONS: &[&str] = &["run", "read", "type", "stop"];
 pub const NAME: &str = "A terminal's name; the first by default. run opens a new terminal for a \
 new name.";
-pub const COMMAND: &str = "For run one PowerShell line. For type the text; a line break is Enter.";
+pub const COMMAND: &str = concat!(
+    "For run one line of ",
+    crate::platform::terminal_shell!(),
+    ". For type the text; a line break is Enter."
+);
 pub const WAIT: &str = "Seconds to wait for run to end, 1-600; 10 by default.";
 
 /// How many terminals a project may have before agents open no more.
@@ -253,7 +260,7 @@ impl Work<'_> {
         self.send("\r");
         if !self.until(SHOWS, |state| state.screen.commands > before)? {
             self.send("\x03");
-            return Err("PowerShell waits for the rest of the command, so it was not run.".into());
+            return Err("The shell waits for the rest of the command, so it was not run.".into());
         }
         self.until(wait, |state| state.screen.command.is_none())?;
         self.report(wait)

@@ -98,9 +98,9 @@ Each function has one owner. Update these tables when a responsibility moves or 
 
 | Responsibility | Owner |
 | --- | --- |
-| The user's terminals: their names and order, the shell of each, its commands and their end, and what agents read of them. Also the terminal that shows the model server | [src/terminal.rs](../src/terminal.rs), [parser](../src/terminal/parser.rs) (escape sequences), [screen](../src/terminal/screen.rs) (what the program drew), [line](../src/terminal/line.rs) (a line's text and style), [log](../src/terminal/log.rs) (the text agents read), [hook.ps1](../src/terminal/hook.ps1) (what PowerShell tells SIECode) |
+| The user's terminals: their names and order, the shell of each, its commands and their end, and what agents read of them. Also the terminal that shows the model server | [src/terminal.rs](../src/terminal.rs), [parser](../src/terminal/parser.rs) (escape sequences), [screen](../src/terminal/screen.rs) (what the program drew), [line](../src/terminal/line.rs) (a line's text and style), [log](../src/terminal/log.rs) (the text agents read), `hook` in `platform` for [PowerShell](../src/platform/windows/hook.ps1) and [bash](../src/platform/unix/hook.bash) (what the shell tells SIECode) |
 | What agents do in the user's terminals: the `terminal` tool, what the user is asked, and carrying it out | [src/terminal/agents.rs](../src/terminal/agents.rs), [link](../src/terminal/link.rs) (from the agent's tool server to the window) |
-| Running a program in a pseudo console | [pty](../src/platform/windows/pty.rs) |
+| Running a program in a terminal of its own, and which shell the terminals have | `platform::pty` for [Windows](../src/platform/windows/pty.rs) and [Linux](../src/platform/unix/pty.rs) |
 
 ## Rules between the parts
 
@@ -286,12 +286,19 @@ The right panel ends with the project's terminals: **TERMINAL**, and those added
 3. **Screen.** `terminal::screen` is the grid of cells the program draws on, with colours and text styles, scroll regions, the alternate screen and the modes a program sets. Lines that leave the top are kept as history, 5,000 of them, packed as text with runs of style (`terminal::line`). A new width breaks the lines again. Then Windows' console repaints the screen itself. See [the width](#the-width).
 4. **View.** `desktop::terminal_view` draws the screen with the window's font and the theme's colours. Frames, blocks and braille are drawn as shapes (`glyphs`), so that they meet between lines. Characters that the window's font lacks come from the fonts of Windows, which are mapped from the disk and not loaded. It also owns selecting, copying, pasting and scrolling.
 5. **Keys.** `terminal_view::keys` turns keys, pastes and the mouse into what the program expects. With the focus every key goes to the program, Esc and Tab too. A click elsewhere gives the focus back. Ctrl+C copies when something is selected and otherwise reaches the program.
-6. **Commands and their end.** The user's own prompt and profile are used. `terminal/hook.ps1` makes PowerShell write unseen marks (OSC 133 and 9;9) that tell which command starts, that it ended, its exit code and the folder. The panel shows them, and closing the window asks while a command runs. PowerShell remembers where its prompt stood and would draw over it after a new width, so the next key is preceded by F24, which the hook answers by drawing the prompt again.
+6. **Commands and their end.** The user's own prompt and profile are used. `hook.ps1` makes PowerShell write unseen marks (OSC 133 and 9;9) that tell which command starts, that it ended, its exit code and the folder. The panel shows them, and closing the window asks while a command runs. PowerShell remembers where its prompt stood and would draw over it after a new width, so the next key is preceded by F24, which the hook answers by drawing the prompt again.
 7. **Agents.** `terminal::log` keeps what the terminal showed as plain text in `.siecode/terminals/<name>.log`, at most 512 KB. Agents read it, and with the user's permission they [work in the terminal](#agents-in-the-terminals).
 
 Stop ends the shell and everything it started, and starts it again in the same folder. After `exit`, Enter starts it again. A terminal that nobody looks at takes in its output without making the window draw.
 
-The parser, the screen, the log and the view call nothing of Windows. macOS and Linux need `pty` on `openpty`, a hook for their shells (`PROMPT_COMMAND` or `precmd`) and another source for missing characters.
+The parser, the screen, the log and the view call nothing of the operating system. The view still needs another source for missing characters on macOS and Linux.
+
+### On Linux
+
+- **Terminal.** `pty` opens a pseudo-terminal, and the program gets a session of its own in it. The terminals always run bash, as they always run Windows' own PowerShell 5.1 on Windows.
+- **Shell.** `hook.bash` reads the user's `~/.bashrc` first and then writes the same marks as `hook.ps1`. It puts its own functions first and last in `PROMPT_COMMAND`, so the prompt may change. The mark for a command's start (133;C) has no text, since bash's history leaves some commands out: `Screen::entered` takes what was typed. Bash draws its prompt again by itself after a new width, so `DRAW_PROMPT` is empty.
+- **What a program started.** Every program that `platform::apart` starts has a session of its own, and `Job` ends all in it, with what they started outside. When SIECode itself is killed, a second SIECode does it (`siecode guard`, in `platform::process`): it hears of each session over a pipe, which the system closes when SIECode is gone. A program that makes itself a daemon is in neither, and goes on.
+- **Saved rules.** Bash puts an earlier command in place of `!!`, so no rule covers a command with `!` (`platform::EXPANDS`).
 
 ### The model server's terminal
 

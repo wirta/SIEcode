@@ -6,7 +6,6 @@ use crate::journal::{Budget, Journal, approx_tokens, slice};
 use crate::local_model::{self, Progress, Reply, Run};
 use crate::model_settings::ModelSettings;
 use crate::permissions::{self, Kind, Permission, Request};
-#[cfg(windows)]
 use crate::terminal::agents;
 use crate::tool_servers::{self, client::Connections};
 use crate::{
@@ -94,7 +93,6 @@ const SPECS: &[Spec] = &[
             ("timeout", "integer"),
         ],
     ),
-    #[cfg(windows)]
     (
         "terminal",
         agents::DESCRIPTION,
@@ -199,7 +197,6 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
     let settings = ModelSettings::current()?;
     // As in the desktop app, the model is started when nothing answers. It stops with the answer;
     // `siecode model` keeps one running for several questions.
-    #[cfg(windows)]
     let server = if settings.auto_start
         && settings.can_start()
         && matches!(
@@ -211,8 +208,6 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
     } else {
         None
     };
-    #[cfg(not(windows))]
-    let server: Option<()> = None;
     // With debug learning on, the turn's calls are measured as the window measures them.
     let calls = std::cell::RefCell::new(Vec::<crate::friction::Call>::new());
     let context = std::cell::Cell::new(None);
@@ -264,7 +259,6 @@ pub fn ask(project: &Path, prompt: &str, task: &str) -> Result<String, String> {
                 _ => {}
             },
             servers: &Connections::default(),
-            #[cfg(windows)]
             terminals: None,
             // The command line has no approval dialog: only what a rule saved for the project
             // allows runs, and every other request is declined.
@@ -1052,11 +1046,9 @@ fn execute(
             let notice = edit_check::after_command(project, NAME, &command, began.elapsed());
             Ok(with_notice(result, notice))
         }
-        #[cfg(windows)]
         "terminal" if text("operation") == Some("read") => {
             crate::terminal::read(project, required("terminal")).map(|lines| json!({"lines":lines}))
         }
-        #[cfg(windows)]
         "terminal" => {
             if !run.settings.commands {
                 return Err("Terminal disabled in settings".into());
@@ -1273,7 +1265,6 @@ fn tool_specs() -> Vec<Value> {
                 properties["target"]["description"] = json!(code_map::TARGET);
                 properties["to"]["description"] = json!(code_map::TO);
             }
-            #[cfg(windows)]
             if *name == "terminal" {
                 properties["operation"]["enum"] = json!(agents::OPERATIONS);
                 properties["terminal"]["description"] = json!(agents::NAME);
@@ -1350,7 +1341,6 @@ mod tests {
                 .clone()
         };
         assert_eq!(operations("map"), json!(code_map::OPERATIONS));
-        #[cfg(windows)]
         assert_eq!(operations("terminal"), json!(agents::OPERATIONS));
         // Without the map, its guidance can be taken out of the prompt.
         assert!(SYSTEM.contains(MAP_GUIDANCE));
@@ -1472,7 +1462,6 @@ mod tests {
                 steering: &std::sync::Mutex::default(),
                 report: &|_| {},
                 servers: &Connections::default(),
-                #[cfg(windows)]
                 terminals: None,
                 approval: &|request| {
                     approvals.borrow_mut().push(request.details.to_owned());
@@ -1660,7 +1649,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn without_a_window_the_terminals_can_only_be_read() {
         let (_root, project) = project();
@@ -1749,7 +1737,6 @@ mod tests {
                     }
                 },
                 servers: &Connections::default(),
-                #[cfg(windows)]
                 terminals: None,
                 approval: &|_| Permission::Once,
             },
@@ -1811,7 +1798,6 @@ mod tests {
                     }
                 },
                 servers: &Connections::default(),
-                #[cfg(windows)]
                 terminals: None,
                 approval: &|_| Permission::Deny,
             },
@@ -1859,7 +1845,6 @@ mod tests {
                     }
                 },
                 servers: &Connections::default(),
-                #[cfg(windows)]
                 terminals: None,
                 approval: &|request| {
                     let rule = permissions::rule(&request.kind).unwrap();

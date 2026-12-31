@@ -3,9 +3,7 @@
 
 use crate::model_settings::{Endpoint, ModelSettings, is_private};
 use crate::permissions::{Permission, Request};
-#[cfg(windows)]
 use crate::platform::hidden;
-#[cfg(windows)]
 use crate::terminal::{self, Terminal};
 use crate::tool_servers::client::Connections;
 use serde_json::{Value, json};
@@ -65,7 +63,6 @@ pub struct Run<'a> {
     /// The conversation's own connections to the servers whose tools the agent gets.
     pub servers: &'a Connections,
     /// The window's terminals. None where there is no window.
-    #[cfg(windows)]
     pub terminals: Option<&'a dyn terminal::agents::Window>,
 }
 
@@ -88,13 +85,11 @@ pub struct Reply {
 
 /// The options SIECode always starts llama-server with. They save memory and keep answers quick;
 /// how the model picks its words is left to the model and the user.
-#[cfg(windows)]
 pub const SERVER_OPTIONS: &str = "--parallel 1 --jinja --flash-attn on \
     --cache-type-k q8_0 --cache-ram 2048 --ctx-checkpoints 4 --batch-size 1024 \
     --ubatch-size 512 --reasoning off";
 
 /// The command line that starts llama-server.
-#[cfg(windows)]
 fn server_command(settings: &ModelSettings) -> Result<String, String> {
     settings.validate()?;
     let program = if settings.executable.as_os_str().is_empty() {
@@ -104,11 +99,11 @@ fn server_command(settings: &ModelSettings) -> Result<String, String> {
     } else {
         return Err("Choose an absolute path to the llama-server executable".into());
     };
-    let mut line = crate::platform::win32::quoted(&program.to_string_lossy());
+    let mut line = crate::platform::quoted(&program.to_string_lossy());
     let mut add = |words: &[&str]| {
         for word in words {
             line.push(' ');
-            line.push_str(&crate::platform::win32::quoted(word));
+            line.push_str(&crate::platform::quoted(word));
         }
     };
     if settings.model_file.as_os_str().is_empty() && !settings.hf_model.trim().is_empty() {
@@ -156,7 +151,6 @@ fn server_command(settings: &ModelSettings) -> Result<String, String> {
 
 /// Start llama-server in a terminal that shows what it writes. It ends with the terminal, and with
 /// SIECode, even when SIECode does not end cleanly. `wake` is called when there is something new.
-#[cfg(windows)]
 pub fn start_server(
     settings: &ModelSettings,
     wake: impl Fn() + Send + Sync + 'static,
@@ -167,7 +161,6 @@ pub fn start_server(
 
 /// Start the model with the saved settings and keep it running until SIECode is stopped,
 /// so that several tasks share one loaded model.
-#[cfg(windows)]
 pub fn serve(settings: &ModelSettings) -> Result<(), String> {
     if settings.external {
         return Err(format!(
@@ -213,7 +206,6 @@ pub fn serve(settings: &ModelSettings) -> Result<(), String> {
 }
 
 /// What the executable itself says it supports, in lower case; a file name does not prove it.
-#[cfg(windows)]
 fn server_help(program: &std::path::Path) -> String {
     hidden(&mut std::process::Command::new(program))
         .arg("--help")
@@ -858,7 +850,6 @@ mod tests {
                     steering: &Mutex::default(),
                     report: &|_| {},
                     servers: &Connections::default(),
-                    #[cfg(windows)]
                     terminals: None,
                     approval: &|_| Permission::Deny,
                 },
@@ -964,7 +955,6 @@ mod tests {
             steering: &Mutex::default(),
             report: &|_| {},
             servers: &Connections::default(),
-            #[cfg(windows)]
             terminals: None,
             approval: &|_| Permission::Deny,
         };
@@ -999,7 +989,6 @@ mod tests {
         assert!(sent(3, "typed-key"));
     }
 
-    #[cfg(windows)]
     #[test]
     fn only_the_user_decides_how_the_model_picks_words() {
         let folder = tempfile::tempdir().unwrap();
@@ -1114,7 +1103,6 @@ data: {event}
                     steering: &Mutex::default(),
                     report: &|_| {},
                     servers: &Connections::default(),
-                    #[cfg(windows)]
                     terminals: None,
                     approval: &|_| Permission::Deny,
                 },

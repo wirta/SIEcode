@@ -25,6 +25,17 @@ use windows_sys::Win32::System::Threading::{
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
+/// F24 pressed and released, which the hook makes draw the prompt again. PowerShell remembers
+/// where its prompt ended at the old width, and would write over it. No keyboard has the key.
+pub const DRAW_PROMPT: &[u8] = b"\x1b[135;0;0;1;0;1_\x1b[135;0;0;0;0;1_";
+
+/// The shell of a terminal, as a command line. The user's own profile is read before the hook,
+/// which makes PowerShell tell SIECode what it does.
+pub fn shell() -> Result<OsString> {
+    const HOOK: &str = include_str!("hook.ps1");
+    Ok(format!("powershell.exe -NoLogo -NoExit -Command \"{HOOK}\"").into())
+}
+
 const LAST_OUTPUT: Duration = Duration::from_millis(60);
 
 /// The size of a terminal in characters.

@@ -36,7 +36,6 @@ mod review;
 mod safe_save;
 mod sha256;
 mod source_tools;
-#[cfg(windows)]
 mod terminal;
 mod tool_servers;
 mod usage_limits;
@@ -144,6 +143,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             println!("siecode {}", env!("CARGO_PKG_VERSION"));
             return Ok(ExitCode::SUCCESS);
         }
+        Some(name) if platform::own_command(name) => return Ok(ExitCode::SUCCESS),
         Some("codex") => Action::Agent(Agent::Codex),
         Some("claude") => Action::Agent(Agent::Claude),
         Some("local") => Action::Agent(Agent::Local),
@@ -178,7 +178,6 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        #[cfg(windows)]
         Some("model") => {
             if args.next().is_some() {
                 return Err("Usage: siecode model".into());
@@ -202,9 +201,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             return open_desktop(project);
         }
         #[cfg(not(windows))]
-        Some(name @ ("gui" | "model")) => {
-            return Err(format!("{name} works only on Windows so far."));
-        }
+        Some("gui") => return Err("The window works only on Windows so far.".into()),
         _ => return Err(format!("unknown command {action:?}. See --help.")),
     };
 

@@ -19,7 +19,7 @@ pub fn capture(
     prompt: &str,
     cancel: Option<&AtomicBool>,
 ) -> Result<(ExitStatus, Vec<u8>), String> {
-    let mut child = hidden(&mut command)
+    let mut child = platform::apart(hidden(&mut command))
         .current_dir(project)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -99,7 +99,7 @@ pub fn run_command(
     cancel: &AtomicBool,
     output: &dyn Fn(&str),
 ) -> Result<Value, String> {
-    let mut child = process
+    let mut child = platform::apart(&mut process)
         .current_dir(project)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

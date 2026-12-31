@@ -9,7 +9,10 @@ mod process;
 pub mod pty;
 pub mod win32;
 
-pub use process::{Job, end_descendants, hidden, in_own_console, script, shell};
+pub use process::{
+    Job, apart, end_descendants, hidden, in_own_console, own_command, script, shell,
+};
+pub use win32::quoted;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{Metadata, Permissions};
@@ -18,6 +21,17 @@ use std::path::{Path, PathBuf};
 /// The endings of the files that a program's bare name can mean. Windows itself finds only the
 /// first.
 pub const PROGRAMS: &[&str] = &["exe", "cmd", "bat"];
+
+/// The shell of the terminals, as the agents are told of it.
+macro_rules! terminal_shell {
+    () => {
+        "PowerShell 5.1"
+    };
+}
+pub(crate) use terminal_shell;
+
+/// Characters with which the terminals' shell makes more of a command than it says.
+pub const EXPANDS: &[char] = &[];
 
 /// The file of a program.
 pub fn program_file(name: &str) -> String {

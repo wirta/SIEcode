@@ -13,6 +13,7 @@ SIECode is written by us, in Rust, on the operating system's own interfaces. **A
 | `winit` | The window itself: its messages, size, keys and mouse. |
 | `arboard` | Reads a copied image or copied files. Part of the window. |
 | `windows-sys` | The declarations of Windows' own functions. |
+| `libc` | The declarations of Linux' and macOS' own functions. |
 | `rusqlite` | SQLite, the database of the map, the history and the notes. |
 | `serde`, `serde_json` | JSON, which the agents, the settings and the MCP server use. |
 | `image` | Reads and writes PNG, JPEG, BMP and icon files. |

@@ -24,6 +24,9 @@ serde_json = "1"
 similar = "2"
 ureq = { version = "3.5.2", default-features = false, features = ["json"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # Already in egui-winit's build: reads a pasted image, which egui passes on only as text.
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }

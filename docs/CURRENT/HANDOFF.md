@@ -161,8 +161,14 @@ Earlier results are in performance: the
 
 ## Next
 
-1. **macOS and Linux.** The [window](../architecture.md#the-window) needs a painter
-   for each, and the terminal its pseudo console and a hook for the shell.
+1. **Linux**, on the branch `linux-support`. Done: the command line, `src/platform`, programs and
+   what they start, the terminals with bash, and starting llama-server. Next is the window on X11:
+   a painter on OpenGL, and `desktop` and `agent_bridge` without `cfg(windows)`. Then the file
+   dialog, saved API keys, links, fonts for missing characters, installing and signing in to the
+   agents, the session export and a package. The user decided on 31 December 2026 to use `winit`,
+   `egui-winit` and `arboard` as on Windows, and to write all else in SIECode. The branch has not
+   been run on Windows yet, only checked by the compiler.
+2. **macOS.** It shares `src/platform/unix`, but finds processes in `/proc`, which macOS lacks.
 
 ## Postponed by the user's agreement
 

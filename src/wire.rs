@@ -3,7 +3,7 @@
 
 //! The connection to a program that speaks JSON, one message per line: Codex, Claude Code, and
 //! the servers whose tools the local agent uses.
-use crate::platform::{Job, hidden};
+use crate::platform::{Job, apart, hidden};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -57,7 +57,7 @@ impl Wire {
             None => None,
         };
         let received = trace.clone();
-        let mut child = hidden(&mut command)
+        let mut child = apart(hidden(&mut command))
             .current_dir(project)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

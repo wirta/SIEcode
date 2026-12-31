@@ -1001,6 +1001,28 @@ impl Screen {
         self.grid.cursor.style = style;
     }
 
+    /// What was typed at the prompt when Enter has moved the cursor below it, for a shell that
+    /// does not tell the command itself.
+    fn entered(&self) -> String {
+        let typed = self.prompt.and_then(|prompt| prompt.typed);
+        let first = typed.and_then(|(line, column)| Some((line.checked_sub(self.gone)?, column)));
+        let Some((first, column)) = first else {
+            return String::new();
+        };
+        let mut text = String::new();
+        for index in first..self.top() + self.grid.cursor.row {
+            let (cells, goes_on) = self.line(index);
+            let skipped = if index == first { column } else { 0 };
+            let cells = cells.iter().skip(skipped).map(|cell| cell.character);
+            text.extend(cells.filter(|it| *it != Cell::NONE));
+            if !goes_on {
+                text.truncate(text.trim_end().len());
+                text.push('\n');
+            }
+        }
+        text
+    }
+
     /// What the shell tells of itself through its prompt, as other terminals' shells do.
     fn told(&mut self, text: &str) {
         let (row, column) = self.grid.cursor.place();
@@ -1008,9 +1030,14 @@ impl Screen {
         if let Some(folder) = text.strip_prefix("9;9;") {
             self.folder = Some(folder.trim_matches('"').to_owned());
         } else if let Some(line) = text.strip_prefix("133;C;") {
-            let line = base64::engine::general_purpose::STANDARD.decode(line);
-            let line = line.unwrap_or_default();
-            self.command = Some(String::from_utf8_lossy(&line).trim().to_owned());
+            let line = match line {
+                "" => self.entered(),
+                line => {
+                    let line = base64::engine::general_purpose::STANDARD.decode(line);
+                    String::from_utf8_lossy(&line.unwrap_or_default()).into_owned()
+                }
+            };
+            self.command = Some(line.trim().to_owned());
             self.commands += 1;
             self.answered = false;
             self.prompt = None;
@@ -1226,6 +1253,10 @@ mod tests {
         screen.read(b"broken\r\n\x1b]133;D;3\x07PS> ");
         assert_eq!(screen.command, None);
         assert_eq!(screen.text(), "PS> build ä\nbroken\nExit code 3.\nPS>\n");
+        // A shell that does not tell the command: it is what was typed, here over two rows.
+        screen.read(b"\x1b]133;B\x07echo 123456789 abc\r\n\x1b]133;C;\x07");
+        assert_eq!(screen.command.as_deref(), Some("echo 123456789 abc"));
+        screen.read(b"\x1b]133;D;0\x07PS> ");
         // An empty line at the prompt ran nothing.
         screen.read(b"\r\n\x1b]133;D;3\x07PS> ");
         assert_eq!(screen.text().matches("Exit").count(), 1);

@@ -4,8 +4,9 @@
 //! SIECode on Linux and macOS.
 pub mod credentials;
 mod process;
+pub mod pty;
 
-pub use process::{Job, end_descendants, hidden, script, shell};
+pub use process::{Job, apart, end_descendants, hidden, own_command, quoted, script, shell};
 
 use std::fs::{Metadata, Permissions};
 use std::os::unix::fs::PermissionsExt;
@@ -13,6 +14,18 @@ use std::path::{Path, PathBuf};
 
 /// The endings of the files that a program's bare name can mean. The system finds it itself.
 pub const PROGRAMS: &[&str] = &[];
+
+/// The shell of the terminals, as the agents are told of it.
+macro_rules! terminal_shell {
+    () => {
+        "bash"
+    };
+}
+pub(crate) use terminal_shell;
+
+/// Characters with which the terminals' shell makes more of a command than it says: bash puts an
+/// earlier command in place of `!!`.
+pub const EXPANDS: &[char] = &['!'];
 
 /// The file of a program.
 pub fn program_file(name: &str) -> String {

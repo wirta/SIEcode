@@ -360,8 +360,8 @@ took 0.2 s.
 | Part | Windows | Linux, macOS |
 | --- | --- | --- |
 | Map, history and MCP server | Tested | Linux: works on the command line and passes the tests. macOS: not built yet. |
-| Local agent (`siecode ask`) | Tested | Linux: works with a model server that already runs. SIECode does not start one there yet. |
-| Desktop app and terminals | Tested | In progress for Linux, planned for macOS. |
+| Local agent (`siecode ask`) | Tested | Linux: works, with a llama-server that SIECode starts or one that already runs. API keys come only from `SIECODE_LLAMA_API_KEY` so far. |
+| Desktop app | Tested | In progress for Linux, planned for macOS. Its terminals already work in the tests on Linux, with bash. |
 
 ## Getting started
 

@@ -17,6 +17,16 @@ pub fn hidden(command: &mut Command) -> &mut Command {
     command.creation_flags(0x08000000) // CREATE_NO_WINDOW
 }
 
+/// Have the program start so that a [`Job`] can hold it. Windows needs nothing for that.
+pub fn apart(command: &mut Command) -> &mut Command {
+    command
+}
+
+/// Do a command that SIECode only gives itself. Windows needs none.
+pub fn own_command(_: &str) -> bool {
+    false
+}
+
 /// Start the command in a console window of its own, which the user works in.
 pub fn in_own_console(mut command: Command) -> io::Result<()> {
     command.creation_flags(0x00000010); // CREATE_NEW_CONSOLE

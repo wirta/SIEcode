@@ -153,6 +153,7 @@ fn command_key(command: &str) -> Option<String> {
     if command.is_empty()
         || command.contains(['&', '|', ';', '>', '<', '`', '\n', '\r'])
         || command.contains("$(")
+        || command.contains(crate::platform::EXPANDS)
     {
         return None;
     }
