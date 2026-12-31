@@ -107,7 +107,7 @@ ignored, and so do the smoke checks and the knowledge, search and impact checks.
 In a window on a virtual screen, with a stand-in for Claude Code: reading, running and removing in the
 terminals, both answers to the question, and who opened a terminal after a restart.
 
-Not verified: Windows, and real Codex in the terminals. The self-test of `left_behind_benchmark.py`
+Not verified: a window on Windows, and real Codex in the terminals. The self-test of `left_behind_benchmark.py`
 fails on this computer, with 0.20.1 too, because its .NET 8 cannot read `.slnx`.
 
 ## Verification of 0.20.1

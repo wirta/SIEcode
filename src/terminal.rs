@@ -919,7 +919,7 @@ mod tests {
         drop(terminal);
         assert!(!log_file(root.path(), FIRST).exists());
         save_names(root.path(), &["API".to_owned()]).unwrap();
-        let read = read(root.path(), "").unwrap();
+        let read = read(root.path(), "", &[]).unwrap();
         assert!(read.starts_with("API:\nPS "), "{read}");
         assert_eq!(read.matches("\nbefore\n").count(), 1, "{read}");
         assert_eq!(read.matches("\nafter\n").count(), 1, "{read}");
