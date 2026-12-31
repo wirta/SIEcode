@@ -129,7 +129,7 @@ impl Rows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pty::Size;
+    use crate::platform::pty::Size;
 
     fn screen(text: &str) -> Screen {
         let mut screen = Screen::new(Size {

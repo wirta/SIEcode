@@ -4,7 +4,6 @@
 //! Saving the open conversation and its logs, for analysing what went wrong.
 use super::chat::Body;
 use super::{Output, Provider, Workspace};
-use crate::agent_process;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -195,7 +194,7 @@ fn zip_folder(folder: &Path, zip: &Path) -> Result<(), String> {
     }
     let pack =
         "Compress-Archive -LiteralPath $env:SIECODE_FROM -DestinationPath $env:SIECODE_TO -Force";
-    let status = agent_process::script(pack)
+    let status = crate::platform::script(pack)
         .env("SIECODE_FROM", folder)
         .env("SIECODE_TO", zip)
         .status()
@@ -208,7 +207,7 @@ fn zip_folder(folder: &Path, zip: &Path) -> Result<(), String> {
 }
 
 fn date() -> String {
-    let now = crate::win32::local_time();
+    let now = crate::platform::win32::local_time();
     format!("{:04}{:02}{:02}", now.wYear, now.wMonth, now.wDay)
 }
 

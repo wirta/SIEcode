@@ -16,7 +16,7 @@ pub mod screen;
 
 pub use line::{Cell, Color, Style};
 
-use crate::pty::{Pty, Size};
+use crate::platform::pty::{Pty, Size};
 use log::Log;
 use screen::Screen;
 use std::ffi::OsString;

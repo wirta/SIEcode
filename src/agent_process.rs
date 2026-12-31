@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::platform::{self, Job, hidden};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -8,9 +9,6 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
-
-#[cfg(windows)]
-pub(crate) use windows::Job;
 
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -28,7 +26,6 @@ pub fn capture(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("Could not start agent: {error}"))?;
-    #[cfg(windows)]
     let job = Job::of(&mut child)?;
 
     let mut stdin = child.stdin.take().expect("piped agent input");
@@ -84,57 +81,12 @@ pub fn capture(
         }
     };
 
-    #[cfg(windows)]
-    drop(job);
+    job.end();
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
     }
     result
-}
-
-/// Keep Windows from opening a console window for the program, which would flash on the screen.
-pub(crate) fn hidden(command: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    command
-}
-
-/// A command line for the user's own shell, without a console window.
-#[cfg(windows)]
-pub(crate) fn shell(command: &str) -> Command {
-    use std::os::windows::process::CommandExt;
-    let mut process = Command::new("cmd.exe");
-    hidden(&mut process)
-        .args(["/d", "/s", "/c"])
-        .raw_arg(format!("\"{command}\""));
-    process
-}
-
-#[cfg(not(windows))]
-pub(crate) fn shell(command: &str) -> Command {
-    let mut process = Command::new("/bin/sh");
-    process.args(["-c", command]);
-    process
-}
-
-/// A script of several lines, passed as one argument so that no file is needed.
-#[cfg(windows)]
-pub(crate) fn script(text: &str) -> Command {
-    // PowerShell itself reports only success or failure, so pass on a program's exit code.
-    let text =
-        format!("{text}\nif (!$?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; exit 1 }}");
-    let mut process = Command::new("powershell.exe");
-    hidden(&mut process).args(["-NoProfile", "-NonInteractive", "-Command", &text]);
-    process
-}
-
-#[cfg(not(windows))]
-pub(crate) fn script(text: &str) -> Command {
-    shell(text)
 }
 
 /// Run an explicitly approved shell command or script with the user's own permissions.
@@ -154,7 +106,6 @@ pub fn run_command(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("Could not start the command: {error}"))?;
-    #[cfg(windows)]
     let job = Job::of(&mut child)?;
     output(&format!("> {command}\n"));
     let (sender, receiver) = mpsc::channel();
@@ -189,12 +140,7 @@ pub fn run_command(
         } else {
             continue;
         };
-        // The job misses programs from the Microsoft Store, such as its Python, which Windows
-        // starts outside of it. They are found as long as the shell that started them is there.
-        #[cfg(windows)]
-        let _ = hidden(&mut Command::new("taskkill"))
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .output();
+        platform::end_descendants(&child);
         let _ = child.kill();
         break (
             child.wait().map_err(|error| error.to_string())?,
@@ -202,8 +148,7 @@ pub fn run_command(
         );
     };
     // Closing the job ends leftover descendants, which also closes the pipes.
-    #[cfg(windows)]
-    drop(job);
+    job.end();
     let drained = Instant::now() + Duration::from_secs(3);
     while let Ok(chunk) = receiver.recv_timeout(drained.saturating_duration_since(Instant::now())) {
         collect(chunk);
@@ -236,64 +181,10 @@ fn forward(
     });
 }
 
-#[cfg(windows)]
-mod windows {
-    use std::io;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    };
-
-    pub struct Job {
-        _handle: OwnedHandle,
-    }
-
-    impl Job {
-        /// The job of a program that was just started. One that gets no job is ended.
-        pub fn of(child: &mut std::process::Child) -> Result<Self, String> {
-            Self::attach(child).map_err(|error| {
-                let _ = child.kill();
-                let _ = child.wait();
-                format!("Could not scope the process: {error}")
-            })
-        }
-
-        pub fn attach(process: &impl AsRawHandle) -> io::Result<Self> {
-            // A non-inheritable job handle scopes the subprocess and its descendants.
-            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if handle.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let configured = unsafe {
-                SetInformationJobObject(
-                    handle.as_raw_handle(),
-                    JobObjectExtendedLimitInformation,
-                    std::ptr::from_ref(&limits).cast(),
-                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                )
-            };
-            if configured == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let assigned = unsafe {
-                AssignProcessToJobObject(handle.as_raw_handle(), process.as_raw_handle())
-            };
-            if assigned == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self { _handle: handle })
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::{script, shell};
 
     #[test]
     fn commands_report_output_exit_code_and_timeout() {

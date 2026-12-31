@@ -17,10 +17,11 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | Responsibility | Owner |
 | --- | --- |
 | Command-line parsing, the project path and finding programs | [src/main.rs](../src/main.rs) |
-| What several owners need to call Windows: text, the words of a command line, the user's clock, error codes, COM objects and a file mapped into memory | [src/win32.rs](../src/win32.rs) |
+| What differs between the operating systems: programs and what they start, paths, permissions and SIECode's own folder. Each system has the same functions, chosen when SIECode is built | [src/platform.rs](../src/platform.rs), [windows](../src/platform/windows.rs), [unix](../src/platform/unix.rs) (Linux and macOS) |
+| What several owners need to call Windows: text, the words of a command line, the user's clock, error codes, COM objects and a file mapped into memory | [win32](../src/platform/windows/win32.rs) |
 | Replacing a file as a whole, so that no reader sees half of it | [src/safe_save.rs](../src/safe_save.rs) |
 | SHA-256, the fingerprint of files, cited passages and function bodies | [src/sha256.rs](../src/sha256.rs) |
-| Running a command, without a console window of its own (`hidden`), collecting output, time limits and containing child processes | [src/agent_process.rs](../src/agent_process.rs) |
+| Running a command, collecting output and time limits. `platform` starts it without a console window (`hidden`) and holds what it starts (`Job`) | [src/agent_process.rs](../src/agent_process.rs) |
 | Talking to a program that writes one JSON message per line: starting it, its messages, their record and its end | [src/wire.rs](../src/wire.rs) |
 | Reading the [logo](../assets/siecode-logo.svg) and the [mascot](../assets/siecode-mascot.svg) from their SVG files and turning them into pixels, for the window and for the icon | [src/artwork.rs](../src/artwork.rs) |
 | The window icon and the Windows executable's multi-size icon, and compiling the shaders | [build.rs](../build.rs), with `src/artwork.rs` |
@@ -32,8 +33,8 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | --- | --- |
 | Window state, background thread events, passing on permission requests and starting the model server | [src/desktop.rs](../src/desktop.rs) |
 | The window: its messages, when a frame is drawn, and closing it | [src/desktop/window.rs](../src/desktop/window.rs) |
-| Drawing a frame on the graphics card | [src/desktop/direct3d.rs](../src/desktop/direct3d.rs), [declared](../src/desktop/direct3d/declared.rs) (what SIECode uses of Direct3D), [shaders](../src/desktop/direct3d.hlsl) |
-| Windows' dialog for choosing files or a folder | [src/desktop/file_dialog.rs](../src/desktop/file_dialog.rs) |
+| Drawing a frame on the graphics card | [direct3d](../src/platform/windows/direct3d.rs), [declared](../src/platform/windows/direct3d/declared.rs) (what SIECode uses of Direct3D), [shaders](../src/platform/windows/direct3d.hlsl) |
+| Windows' dialog for choosing files or a folder | [file_dialog](../src/platform/windows/file_dialog.rs) |
 | The frame around a conversation: project, conversations, permission requests and footer. The title bar with full screen | [shell](../src/desktop/shell.rs), [titlebar](../src/desktop/titlebar.rs) |
 | The conversation: messages, tool steps and answers, with their links | [chat](../src/desktop/chat.rs), [link](../src/desktop/chat/link.rs) |
 | The message field, its attachments and the buttons beside it | [composer](../src/desktop/composer.rs) |
@@ -66,7 +67,7 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | The local agent's persistent working memory, archive and context compaction | [src/journal.rs](../src/journal.rs) |
 | The model server connection, streaming and assembling tool calls, and running llama-server | [src/local_model.rs](../src/local_model.rs) |
 | Model settings, importing the prototype's settings, and SIECode's own folder in the user's data (`app_folder`: `%LOCALAPPDATA%\SIECode` on Windows, `$XDG_DATA_HOME/siecode` or `~/.local/share/siecode` on Linux) | [src/model_settings.rs](../src/model_settings.rs) |
-| The API keys of external model servers, in Windows Credential Manager | [src/credentials.rs](../src/credentials.rs) |
+| The API keys of external model servers, in Windows Credential Manager | [credentials](../src/platform/windows/credentials.rs) |
 | Listing source code, paged reading, structure and text search for the agent | [src/source_tools.rs](../src/source_tools.rs) |
 
 ### Files, the index and the map
@@ -99,7 +100,7 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | --- | --- |
 | The user's terminals: their names and order, the shell of each, its commands and their end, and what agents read of them. Also the terminal that shows the model server | [src/terminal.rs](../src/terminal.rs), [parser](../src/terminal/parser.rs) (escape sequences), [screen](../src/terminal/screen.rs) (what the program drew), [line](../src/terminal/line.rs) (a line's text and style), [log](../src/terminal/log.rs) (the text agents read), [hook.ps1](../src/terminal/hook.ps1) (what PowerShell tells SIECode) |
 | What agents do in the user's terminals: the `terminal` tool, what the user is asked, and carrying it out | [src/terminal/agents.rs](../src/terminal/agents.rs), [link](../src/terminal/link.rs) (from the agent's tool server to the window) |
-| Running a program in a pseudo console | [src/pty.rs](../src/pty.rs) |
+| Running a program in a pseudo console | [pty](../src/platform/windows/pty.rs) |
 
 ## Rules between the parts
 
@@ -110,13 +111,15 @@ Each function has one owner. Update these tables when a responsibility moves or 
 
 Keep the dependencies between presentation, storage and agents one-directional. Make the error and interruption path of a feature visible to its caller.
 
+- **The operating system** is called only in `src/platform`. A test names the few parts of the window that still call Windows themselves, and fails for any other.
+
 ## The window
 
 The window draws the prototype's three-panel layout with egui. A frame goes through three parts:
 
 1. **Window.** `desktop::window` runs the event loop on `winit`. It gives what the user does to egui, and draws a frame when egui or a background thread asks for one. Without a reason to draw it sleeps. A new size is drawn before Windows shows it, and the window stays hidden until its first frame is ready.
 2. **Interface.** `Workspace::update` lays out the frame with egui, which turns it into triangles with a colour and a picture. The text is one of the pictures.
-3. **Painter.** `desktop::direct3d` draws the triangles with Direct3D 11. `build.rs` compiles its two short shaders with the compiler that Windows has.
+3. **Painter.** `platform::direct3d` draws the triangles with Direct3D 11. `build.rs` compiles its two short shaders with the compiler that Windows has.
 
 The painter keeps one buffer for the corners and one for their order, writes them anew for each frame and only makes a larger one when they are full. **Do not make buffers for each frame.** Intel's driver keeps a little memory for each one that is made, also after it was given back. That is how windows up to 0.15.3, drawn by wgpu, could grow by hundreds of megabytes in a day of constant redrawing.
 
@@ -126,7 +129,7 @@ egui and winit also work on macOS and Linux. There `direct3d` needs a counterpar
 
 ### Opening, minimizing and closing
 
-`siecode.exe` stays a console program, so that its commands print in a terminal. When the window opens with a console of its own, as from Explorer, `desktop::leave_own_console` lets go of it and of its input and output handles, which would otherwise keep other programs from starting. The programs that SIECode starts get no console window (`agent_process::hidden`).
+`siecode.exe` stays a console program, so that its commands print in a terminal. When the window opens with a console of its own, as from Explorer, `desktop::leave_own_console` lets go of it and of its input and output handles, which would otherwise keep other programs from starting. The programs that SIECode starts get no console window (`platform::hidden`).
 
 A minimized window has no size (`titlebar::keep_frame_while_minimized`), so it keeps its last frame. winit gives a window without the system's frame a small strip instead, and what was drawn into that was shown stretched when the window opened again.
 

@@ -3,9 +3,7 @@
 
 //! The connection to a program that speaks JSON, one message per line: Codex, Claude Code, and
 //! the servers whose tools the local agent uses.
-#[cfg(windows)]
-use crate::agent_process::Job;
-use crate::agent_process::hidden;
+use crate::platform::{Job, hidden};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -22,7 +20,6 @@ pub struct Wire {
     /// minutes.
     pub silence: Duration,
     trace: Option<std::sync::Arc<std::sync::Mutex<std::fs::File>>>,
-    #[cfg(windows)]
     _job: Job,
 }
 
@@ -67,7 +64,6 @@ impl Wire {
             .stderr(errors)
             .spawn()
             .map_err(|error| error.to_string())?;
-        #[cfg(windows)]
         let job = Job::of(&mut child)?;
         let input = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
@@ -107,7 +103,6 @@ impl Wire {
             output,
             silence: Duration::from_secs(900),
             trace,
-            #[cfg(windows)]
             _job: job,
         })
     }

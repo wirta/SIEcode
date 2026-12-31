@@ -179,7 +179,7 @@ impl Settings {
         model.validate()?;
         let key = self.key.trim();
         if model.external && !key.is_empty() {
-            crate::credentials::write(&model.server_url, key)?;
+            crate::platform::credentials::write(&model.server_url, key)?;
         }
         model.save()?;
         self.model = model;

@@ -737,11 +737,7 @@ fn same_folder(path: &str) -> String {
     let path = path
         .trim_start_matches(r"\\?\")
         .trim_end_matches(['\\', '/']);
-    if cfg!(windows) {
-        path.replace('/', "\\").to_lowercase()
-    } else {
-        path.to_owned()
-    }
+    crate::platform::comparable(path)
 }
 
 /// Read the lines a transcript gained. A file that shrank was rewritten, so it is read again.

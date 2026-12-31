@@ -7,7 +7,7 @@
 //! gone, so a buffer for each frame made an open window grow without end.
 mod declared;
 
-use crate::win32::{Base, Object, check};
+use crate::platform::win32::{Base, Object, check};
 use declared::*;
 use egui::{
     self, Color32, ColorImage, Rect, TextureFilter, TextureId, TextureOptions, TextureWrapMode,
@@ -581,7 +581,7 @@ mod tests {
 
     impl Shown {
         fn new() -> Self {
-            let class = crate::win32::wide("STATIC");
+            let class = crate::platform::win32::wide("STATIC");
             let (class, title, none) = (class.as_ptr(), null(), null_mut());
             let [width, height] = SIZE.map(|side| side as i32);
             let style = WS_EX_TOOLWINDOW;

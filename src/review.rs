@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::agent_process::hidden;
 use crate::executable;
+use crate::platform::hidden;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 

@@ -1016,7 +1016,7 @@ fn execute(
                 (Some(command), None) => {
                     let command = checked_command(command)?;
                     (
-                        agent_process::shell(command),
+                        crate::platform::shell(command),
                         command.to_owned(),
                         "Run command".to_owned(),
                         false,
@@ -1026,7 +1026,7 @@ fn execute(
                     let script = checked_script(script)?;
                     // The count tells when the request continues below the visible part.
                     let title = format!("Run script, {} lines", script.lines().count());
-                    (agent_process::script(&script), script, title, true)
+                    (crate::platform::script(&script), script, title, true)
                 }
                 _ => return Err("Supply exactly one of command or script".into()),
             };
@@ -1496,7 +1496,7 @@ mod tests {
 
     fn project() -> (tempfile::TempDir, PathBuf) {
         let root = tempfile::tempdir().unwrap();
-        let path = crate::windows_path(root.path().canonicalize().unwrap());
+        let path = crate::platform::plain_path(root.path().canonicalize().unwrap());
         std::fs::write(path.join("app.py"), "def value():\r\n    return 1\r\n").unwrap();
         (root, path)
     }
@@ -1952,7 +1952,7 @@ mod tests {
     fn external_paths_exclude_the_project_and_secrets() {
         let (_root, project) = project();
         let outside = tempfile::tempdir().unwrap();
-        let outside_path = crate::windows_path(outside.path().canonicalize().unwrap());
+        let outside_path = crate::platform::plain_path(outside.path().canonicalize().unwrap());
         std::fs::write(outside_path.join("note.txt"), "hello").unwrap();
         std::fs::write(outside_path.join(".env"), "secret").unwrap();
         let check = |path: PathBuf| external_path(&project, &path.to_string_lossy());

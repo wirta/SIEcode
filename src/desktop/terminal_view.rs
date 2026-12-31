@@ -10,7 +10,7 @@ mod keys;
 mod rows;
 
 use super::theme;
-use crate::pty::Size;
+use crate::platform::pty::Size;
 use crate::terminal::screen::{Modes, Mouse, Screen, Shape};
 use crate::terminal::{Cell, Color, Style, Terminal};
 use egui::{

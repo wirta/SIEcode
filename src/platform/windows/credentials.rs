@@ -3,7 +3,7 @@
 
 //! The API keys of model servers, in Windows Credential Manager. A key is saved for one server
 //! address, so changing the address never sends it to another server.
-use crate::win32::wide;
+use crate::platform::win32::wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
 use windows_sys::Win32::Security::Credentials::{

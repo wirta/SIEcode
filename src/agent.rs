@@ -70,7 +70,7 @@ impl Agent {
             }
         };
         let ask = |arguments: &[&str]| {
-            agent_process::hidden(&mut Command::new(&program))
+            crate::platform::hidden(&mut Command::new(&program))
                 .args(arguments)
                 .output()
                 .map(|output| {
@@ -118,7 +118,8 @@ impl Agent {
                 "-Command",
             ])
             .arg(self.installer());
-        in_own_console(command).map_err(|error| format!("The installer did not start: {error}"))
+        crate::platform::in_own_console(command)
+            .map_err(|error| format!("The installer did not start: {error}"))
     }
 
     #[cfg(windows)]
@@ -129,7 +130,8 @@ impl Agent {
             Self::Claude => command.args(["auth", "login"]),
             Self::Codex | Self::Local => command.arg("login"),
         };
-        in_own_console(command).map_err(|error| format!("The sign-in did not start: {error}"))
+        crate::platform::in_own_console(command)
+            .map_err(|error| format!("The sign-in did not start: {error}"))
     }
 
     /// Set the agent up for SIECode: offer it the project map and the user's terminals as an MCP
@@ -398,7 +400,7 @@ impl Agent {
         session: Session,
         prompt: Option<&OsStr>,
     ) -> Result<(), String> {
-        in_own_console(self.command(project, session, prompt)?)
+        crate::platform::in_own_console(self.command(project, session, prompt)?)
             .map_err(|error| format!("The agent did not start: {error}"))
     }
 
@@ -452,14 +454,6 @@ impl Agent {
         }
         Ok(command)
     }
-}
-
-/// Start the command in a console window of its own, which the user works in.
-#[cfg(windows)]
-fn in_own_console(mut command: Command) -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    command.creation_flags(0x00000010); // CREATE_NEW_CONSOLE
-    command.spawn().map(|_| ())
 }
 
 /// Give Claude Code the map, the terminals, the user's own servers and the instructions.

@@ -497,29 +497,8 @@ pub fn app_folder() -> Result<PathBuf, String> {
     if cfg!(test) {
         return Ok(std::env::temp_dir().join("siecode-tests"));
     }
-    data_folder().ok_or_else(|| "The folder for programs' data is not known".into())
-}
-
-#[cfg(windows)]
-fn data_folder() -> Option<PathBuf> {
-    let local = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(local).join("SIECode"))
-}
-
-#[cfg(target_os = "macos")]
-fn data_folder() -> Option<PathBuf> {
-    Some(std::env::home_dir()?.join("Library/Application Support/SIECode"))
-}
-
-/// The user's data folder as the XDG base directories name it. A path that is not absolute is to
-/// be ignored.
-#[cfg(not(any(windows, target_os = "macos")))]
-fn data_folder() -> Option<PathBuf> {
-    let chosen = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-    let data = chosen
-        .filter(|path| path.is_absolute())
-        .or_else(|| Some(std::env::home_dir()?.join(".local/share")))?;
-    Some(data.join("siecode"))
+    crate::platform::data_folder()
+        .ok_or_else(|| "The folder for programs' data is not known".into())
 }
 
 fn settings_file() -> Result<PathBuf, String> {

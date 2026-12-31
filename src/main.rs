@@ -14,8 +14,6 @@ mod artwork;
 mod brief;
 mod code_map;
 mod code_parser;
-#[cfg(windows)]
-mod credentials;
 mod data_outline;
 #[cfg(windows)]
 mod desktop;
@@ -32,9 +30,8 @@ mod mcp;
 mod memory;
 mod model_settings;
 mod permissions;
+mod platform;
 mod project_search;
-#[cfg(windows)]
-mod pty;
 mod review;
 mod safe_save;
 mod sha256;
@@ -43,8 +40,6 @@ mod source_tools;
 mod terminal;
 mod tool_servers;
 mod usage_limits;
-#[cfg(windows)]
-mod win32;
 mod wire;
 
 use agent::{Agent, Session};
@@ -405,39 +400,13 @@ fn project_directory(path: PathBuf) -> Result<PathBuf, String> {
     if !project.is_dir() {
         return Err(format!("not a project directory: {}", project.display()));
     }
-    Ok(windows_path(project))
+    Ok(platform::plain_path(project))
 }
 
 fn value(args: &mut impl Iterator<Item = OsString>, message: &str) -> Result<OsString, String> {
     args.next()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| message.to_owned())
-}
-
-/// A path without the prefix that Windows gives a full one: more programs take it so.
-#[cfg(windows)]
-fn windows_path(path: PathBuf) -> PathBuf {
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-
-    let wide: Vec<_> = path.as_os_str().encode_wide().collect();
-    let verbatim: Vec<_> = OsStr::new(r"\\?\").encode_wide().collect();
-    let unc: Vec<_> = OsStr::new(r"\\?\UNC\").encode_wide().collect();
-    if let Some(tail) = wide.strip_prefix(unc.as_slice()) {
-        let mut normal = vec![u16::from(b'\\'); 2];
-        normal.extend_from_slice(tail);
-        return OsString::from_wide(&normal).into();
-    }
-    if let Some(tail) = wide.strip_prefix(verbatim.as_slice())
-        && tail.get(1) == Some(&u16::from(b':'))
-    {
-        return OsString::from_wide(tail).into();
-    }
-    path
-}
-
-#[cfg(not(windows))]
-fn windows_path(path: PathBuf) -> PathBuf {
-    path
 }
 
 pub(crate) fn executable(name: &str, setting: Option<&str>) -> Result<PathBuf, String> {
@@ -452,11 +421,7 @@ pub(crate) fn executable(name: &str, setting: Option<&str>) -> Result<PathBuf, S
         ));
     }
 
-    let filename = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    };
+    let filename = platform::program_file(name);
     on_path(&filename, is_executable).ok_or_else(|| match setting {
         Some(key) => format!("cannot find {filename}. Install it on PATH or set {key}."),
         None => format!("cannot find {filename} on PATH."),
@@ -476,10 +441,10 @@ fn on_path(filename: &str, suits: impl Fn(&Path) -> bool) -> Option<PathBuf> {
 /// others like it are scripts. One that is not found is returned as it is, so starting it tells.
 pub(crate) fn found_program(name: &str) -> PathBuf {
     let bare = Path::new(name);
-    if cfg!(not(windows)) || bare.components().count() != 1 || bare.extension().is_some() {
+    if bare.components().count() != 1 || bare.extension().is_some() {
         return bare.to_owned();
     }
-    ["exe", "cmd", "bat"]
+    platform::PROGRAMS
         .iter()
         .find_map(|extension| on_path(&format!("{name}.{extension}"), Path::is_file))
         .unwrap_or_else(|| bare.to_owned())
@@ -489,21 +454,7 @@ fn is_executable(path: &Path) -> bool {
     let Ok(metadata) = path.metadata() else {
         return false;
     };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(windows)]
-    return path
-        .extension()
-        .and_then(OsStr::to_str)
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(any(unix, windows)))]
-    true
+    metadata.is_file() && platform::may_run(path, &metadata)
 }
 
 fn process_exit(status: ExitStatus) -> ExitCode {
@@ -559,5 +510,47 @@ mod tests {
                 "{library} has no row in docs/libraries.md"
             );
         }
+    }
+
+    /// What differs between the systems is in `platform`, so that all else is written once.
+    #[test]
+    fn only_the_platform_calls_the_operating_system() {
+        // These parts of the window are still to be moved. Nothing is added here.
+        const LEFT: [&str; 4] = [
+            "desktop.rs",
+            "desktop/chat/link.rs",
+            "desktop/titlebar.rs",
+            "desktop/window.rs",
+        ];
+        // Written in two parts, so that this list does not find itself.
+        let calls = [
+            concat!("windows", "_sys"),
+            concat!("os::", "windows"),
+            concat!("os::", "unix"),
+            concat!("os::", "linux"),
+            concat!("os::", "macos"),
+            concat!("target", "_os"),
+        ];
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut folders = vec![source.clone()];
+        let mut found = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.strip_prefix(&source).unwrap();
+                let name = name.to_string_lossy().replace('\\', "/");
+                if path.is_dir() {
+                    if name != "platform" {
+                        folders.push(path);
+                    }
+                } else if name.ends_with(".rs") && !LEFT.contains(&name.as_str()) {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    if calls.iter().any(|call| text.contains(call)) {
+                        found.push(name);
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:?} belong behind src/platform");
     }
 }

@@ -14,7 +14,7 @@ Find the current owner in the [architecture](architecture.md). Use `rg` to find 
 
 ## Windows and Linux
 
-The same code runs everywhere. Do not mark code with `cfg(windows)` because only the window uses it: mark only what calls Windows itself. A test runs on every system, with another command where the shells differ. `.github/workflows/check.yml` formats, lints and tests on both.
+The same code runs everywhere. What calls an operating system belongs in `src/platform`, with the same function for each system. Do not mark other code with `cfg(windows)`. A test runs on every system, with another command where the shells differ. `.github/workflows/check.yml` formats, lints and tests on both.
 
 ## Before handing over
 

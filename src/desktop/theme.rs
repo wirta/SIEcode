@@ -4,7 +4,7 @@
 //! Colours, type and controls shared by the whole window. The measurements come
 //! from the prototype's rendered page and the button fills from docs/SIECode.pdf.
 use crate::artwork::Drawing;
-use crate::win32::map_file;
+use crate::platform::win32::map_file;
 use egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Response,
     RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,

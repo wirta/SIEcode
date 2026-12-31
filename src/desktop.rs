@@ -5,8 +5,6 @@
 mod chat;
 mod composer;
 mod debug;
-mod direct3d;
-mod file_dialog;
 mod inspector;
 mod mascot;
 mod memory_map;
@@ -22,6 +20,7 @@ use crate::local_agent::{Entry, Transcript};
 use crate::local_model::{Model, Problem, Progress};
 use crate::model_settings::{Endpoint, ModelSettings};
 use crate::permissions::{self, Permission, Request};
+use crate::platform::file_dialog::{self, Wanted};
 use crate::terminal::agents::{self, Access, Found};
 use crate::terminal::{self, Terminal};
 use crate::tool_servers::{self, client::Connections};
@@ -30,7 +29,6 @@ use crate::{
 };
 use chat::{Body, Message};
 use egui::{self, Rect, pos2, vec2};
-use file_dialog::Wanted;
 use inspector::{Activity, Change, Level};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -1963,7 +1961,7 @@ impl Workspace {
             }
             Some(Action::ForgetKey) => {
                 let server = self.preferences.model.endpoint().base;
-                match crate::credentials::delete(&server) {
+                match crate::platform::credentials::delete(&server) {
                     Ok(()) => {
                         self.probe.again.store(true, Ordering::Relaxed);
                         self.toast("API key removed");
@@ -2446,7 +2444,7 @@ fn decision_line(outcome: &str, title: &str, details: &str) -> String {
 }
 
 fn clock() -> String {
-    let now = crate::win32::local_time();
+    let now = crate::platform::win32::local_time();
     format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
 }
 
@@ -2458,20 +2456,19 @@ mod tests {
     /// runs this test again in the new console.
     #[test]
     fn programs_start_after_the_own_console_is_gone() {
-        use crate::agent_process;
         use std::os::windows::process::CommandExt;
         use std::process::Command;
         const RESULT: &str = "SIECODE_TEST_CONSOLE_RESULT";
         if let Some(result) = std::env::var_os(RESULT) {
             leave_own_console();
-            let started = agent_process::shell("exit 0").status();
+            let started = crate::platform::shell("exit 0").status();
             std::fs::write(result, format!("{started:?}")).unwrap();
             return;
         }
         let folder = tempfile::tempdir().unwrap();
         let result = folder.path().join("result.txt");
         let test = std::env::current_exe().unwrap();
-        agent_process::hidden(&mut Command::new("cmd.exe"))
+        crate::platform::hidden(&mut Command::new("cmd.exe"))
             .raw_arg(format!(
                 "/c start \"\" /min /wait \"{}\" --exact {}::programs_start_after_the_own_console_is_gone",
                 test.display(),

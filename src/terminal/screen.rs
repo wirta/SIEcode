@@ -6,7 +6,7 @@
 //! Sequences it does not know are left out, never shown.
 use super::line::{Cell, Color, Line, Marks, Style, rewrap, width};
 use super::parser::{Number, Parser, Piece, Sequence};
-use crate::pty::Size;
+use crate::platform::pty::Size;
 use base64::Engine as _;
 use std::borrow::Cow;
 use std::collections::VecDeque;

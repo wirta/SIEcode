@@ -10,7 +10,7 @@ use std::{env, fs, io::Cursor, path::PathBuf, process::Command};
 mod artwork;
 
 /// What the graphics card does with the window's triangles.
-const SHADERS: &str = "src/desktop/direct3d.hlsl";
+const SHADERS: &str = "src/platform/windows/direct3d.hlsl";
 
 /// The colour that the drawing is filled with.
 const COLOUR: [u8; 3] = [0xFF, 0xDB, 0xC8];

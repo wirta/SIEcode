@@ -187,11 +187,7 @@ fn folder_key(folder: &Path) -> String {
         .to_string_lossy()
         .trim_end_matches(['\\', '/'])
         .to_owned();
-    if cfg!(windows) {
-        text.replace('/', "\\").to_lowercase()
-    } else {
-        text
-    }
+    crate::platform::comparable(&text)
 }
 
 fn database(project: &Path) -> Result<rusqlite::Connection, String> {

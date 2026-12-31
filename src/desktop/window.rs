@@ -3,7 +3,7 @@
 
 //! SIECode's window: takes in what the user does, draws a frame when something changed, and
 //! otherwise sleeps.
-use super::direct3d::{self, Frame, Painter};
+use crate::platform::direct3d::{self, Frame, Painter};
 use egui::{self, ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
 use std::collections::HashSet;
 use std::sync::Mutex;

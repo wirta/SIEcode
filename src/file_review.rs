@@ -278,7 +278,7 @@ pub fn capture_agent_files(project: &Path, paths: &[&str]) -> Result<Captured, S
     let mut captured = Vec::new();
     let mut changed_outside = Vec::new();
     for path in paths {
-        let path = crate::windows_path(PathBuf::from(path));
+        let path = crate::platform::plain_path(PathBuf::from(path));
         let relative = if path.is_absolute() {
             path.strip_prefix(project)
                 .map_err(|_| "Agent proposed a file outside the active project")?
@@ -809,21 +809,9 @@ fn write_live(
 }
 
 fn file_mode(path: &Path) -> Option<u32> {
-    fs::metadata(path).ok().map(|info| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            info.permissions().mode()
-        }
-        #[cfg(not(unix))]
-        {
-            if info.permissions().readonly() {
-                0o444
-            } else {
-                0o644
-            }
-        }
-    })
+    fs::metadata(path)
+        .ok()
+        .map(|info| crate::platform::mode(&info.permissions()))
 }
 
 fn normalized(text: &str) -> String {
@@ -1001,17 +989,8 @@ fn replace(
 
 fn set_mode(path: &Path, mode: Option<u32>) -> Result<(), String> {
     if let Some(mode) = mode {
-        #[cfg(unix)]
-        let permissions = {
-            use std::os::unix::fs::PermissionsExt;
-            fs::Permissions::from_mode(mode)
-        };
-        #[cfg(not(unix))]
-        let permissions = {
-            let mut permissions = fs::metadata(path).map_err(error)?.permissions();
-            permissions.set_readonly(mode & 0o200 == 0);
-            permissions
-        };
+        let mut permissions = fs::metadata(path).map_err(error)?.permissions();
+        crate::platform::set_mode(&mut permissions, mode);
         fs::set_permissions(path, permissions).map_err(error)?;
     }
     Ok(())

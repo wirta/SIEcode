@@ -3,7 +3,7 @@
 
 //! Windows' own dialog for choosing files or a folder. It is a COM object, which `windows-sys`
 //! doesn't describe, so the tables of methods it has are written down here.
-use crate::win32::{Base, Object, This, check, wide};
+use crate::platform::win32::{Base, Object, This, check, wide};
 use std::ffi::OsString;
 use std::io::Result;
 use std::os::windows::ffi::OsStringExt;

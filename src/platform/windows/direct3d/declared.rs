@@ -3,7 +3,7 @@
 
 //! What SIECode uses of Direct3D 11, as it is in Microsoft's `d3d11.h` and `dxgi.h`, since
 //! `windows-sys` does not describe it.
-use crate::win32::{Base, This};
+use crate::platform::win32::{Base, This};
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, RECT};

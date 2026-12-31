@@ -1,10 +1,10 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
-#[cfg(windows)]
-use crate::agent_process::hidden;
 use crate::model_settings::{Endpoint, ModelSettings, is_private};
 use crate::permissions::{Permission, Request};
+#[cfg(windows)]
+use crate::platform::hidden;
 #[cfg(windows)]
 use crate::terminal::{self, Terminal};
 use crate::tool_servers::client::Connections;
@@ -104,11 +104,11 @@ fn server_command(settings: &ModelSettings) -> Result<String, String> {
     } else {
         return Err("Choose an absolute path to the llama-server executable".into());
     };
-    let mut line = crate::win32::quoted(&program.to_string_lossy());
+    let mut line = crate::platform::win32::quoted(&program.to_string_lossy());
     let mut add = |words: &[&str]| {
         for word in words {
             line.push(' ');
-            line.push_str(&crate::win32::quoted(word));
+            line.push_str(&crate::platform::win32::quoted(word));
         }
     };
     if settings.model_file.as_os_str().is_empty() && !settings.hf_model.trim().is_empty() {
@@ -278,10 +278,7 @@ fn api_key(endpoint: &Endpoint) -> Result<Option<String>, String> {
     if let Ok(key) = std::env::var("SIECODE_LLAMA_API_KEY") {
         return Ok(Some(key.trim().to_owned()).filter(|key| !key.is_empty()));
     }
-    #[cfg(windows)]
-    return crate::credentials::read(&endpoint.base);
-    #[cfg(not(windows))]
-    Ok(None)
+    crate::platform::credentials::read(&endpoint.base)
 }
 
 fn authorized<B>(request: ureq::RequestBuilder<B>, key: Option<&str>) -> ureq::RequestBuilder<B> {
@@ -971,7 +968,7 @@ mod tests {
             terminals: None,
             approval: &|_| Permission::Deny,
         };
-        crate::credentials::write(&endpoint.base, "saved-key").unwrap();
+        crate::platform::credentials::write(&endpoint.base, "saved-key").unwrap();
         let model = wait_for_model(&run);
         let reply = complete("big", &[], &json!([]), &run);
         let own = Endpoint {
@@ -981,7 +978,7 @@ mod tests {
         let keyless = check(&own, None);
         let refused = check(&endpoint, Some("typed-key"));
         let stopped = wait_for_model(&run);
-        crate::credentials::delete(&endpoint.base).unwrap();
+        crate::platform::credentials::delete(&endpoint.base).unwrap();
         let requests = server.join().unwrap();
 
         let model = model.unwrap();

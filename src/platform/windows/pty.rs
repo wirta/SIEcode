@@ -5,8 +5,8 @@
 //! sees an ordinary console, so full-screen programs and single key presses work. SIECode gets
 //! what it writes as text with escape sequences, and sends it keys the same way. It ends with
 //! SIECode, and with everything it started.
-use crate::agent_process::Job;
-use crate::win32::{check, succeeded, wide};
+use crate::platform::Job;
+use crate::platform::win32::{check, succeeded, wide};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Result, Write};
 use std::os::windows::ffi::OsStrExt;
