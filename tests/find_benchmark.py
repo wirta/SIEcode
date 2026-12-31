@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import time
 
-from map_client import client
+from map_client import PROGRAM, client
 
 ROOT = Path(__file__).resolve().parents[1]
 # Smoke checks for one rule: a function whose code uses several of the words ranks even
@@ -141,7 +141,7 @@ if __name__ == "__main__":
     parser.add_argument("--impact", action="store_true", help="Also replay the impact names in --cases")
     parser.add_argument("--reindex", action="store_true", help="Force both copies to rebuild the index")
     parser.add_argument("--before", type=Path)
-    parser.add_argument("--after", type=Path, default=ROOT / "target/release/siecode.exe")
+    parser.add_argument("--after", type=Path, default=PROGRAM)
     parser.add_argument("--output", type=Path, help="Local only. Answers contain project data.")
     parser.add_argument("--repeats", type=int, default=5)
     opts = parser.parse_args()

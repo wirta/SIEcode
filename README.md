@@ -359,8 +359,9 @@ took 0.2 s.
 
 | Part | Windows | Linux, macOS |
 | --- | --- | --- |
-| Map, history and MCP server | Tested | Planned. The code is portable but has not been built or tested there. |
-| Desktop app and local agent | Tested | Planned. Currently built only for Windows. |
+| Map, history and MCP server | Tested | Linux: works on the command line and passes the tests. macOS: not built yet. |
+| Local agent (`siecode ask`) | Tested | Linux: works with a model server that already runs. SIECode does not start one there yet. |
+| Desktop app and terminals | Tested | In progress for Linux, planned for macOS. |
 
 ## Getting started
 

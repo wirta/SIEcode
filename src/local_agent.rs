@@ -594,7 +594,6 @@ impl Repeats {
 }
 
 /// One item of a saved conversation as the window shows it.
-#[cfg(windows)]
 pub enum Entry {
     User(String),
     Text(String),
@@ -606,7 +605,6 @@ pub enum Entry {
     Compacted,
 }
 
-#[cfg(windows)]
 #[derive(Default)]
 pub struct Transcript {
     pub entries: Vec<Entry>,
@@ -615,7 +613,6 @@ pub struct Transcript {
     pub unfinished: bool,
 }
 
-#[cfg(windows)]
 pub fn transcript(project: &Path, task: &str, before: Option<i64>) -> Result<Transcript, String> {
     const PAGE: usize = 120;
     if !memory::exists(project) && task.is_empty() {
@@ -1294,7 +1291,7 @@ fn tool_specs() -> Vec<Value> {
         .collect()
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
@@ -1353,6 +1350,7 @@ mod tests {
                 .clone()
         };
         assert_eq!(operations("map"), json!(code_map::OPERATIONS));
+        #[cfg(windows)]
         assert_eq!(operations("terminal"), json!(agents::OPERATIONS));
         // Without the map, its guidance can be taken out of the prompt.
         assert!(SYSTEM.contains(MAP_GUIDANCE));
@@ -1474,6 +1472,7 @@ mod tests {
                 steering: &std::sync::Mutex::default(),
                 report: &|_| {},
                 servers: &Connections::default(),
+                #[cfg(windows)]
                 terminals: None,
                 approval: &|request| {
                     approvals.borrow_mut().push(request.details.to_owned());
@@ -1617,8 +1616,13 @@ mod tests {
             std::fs::write(project.join(path), text).unwrap();
         }
         crate::project_search::sync(&project, &AtomicBool::new(false)).unwrap();
+        let remove = if cfg!(windows) {
+            "del Rain.cs & exit 3"
+        } else {
+            "rm Rain.cs; exit 3"
+        };
         let replies = vec![
-            call("", &[("run", json!({"command":"del Rain.cs & exit 3"}))]),
+            call("", &[("run", json!({"command":remove}))]),
             say("Finished."),
         ];
         let outcome = task(&project, "Run it", replies, true, true);
@@ -1656,6 +1660,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn without_a_window_the_terminals_can_only_be_read() {
         let (_root, project) = project();
@@ -1709,10 +1714,15 @@ mod tests {
     #[test]
     fn stopping_during_a_command_keeps_the_call_paired_with_a_result() {
         let (_root, project) = project();
+        let long = if cfg!(windows) {
+            "ping -n 30 127.0.0.1"
+        } else {
+            "echo 127.0.0.1; exec sleep 30"
+        };
         let mut model = model(vec![call(
             "",
             &[
-                ("run", json!({"command":"ping -n 30 127.0.0.1"})),
+                ("run", json!({"command":long})),
                 ("write", json!({"path":"app.py", "content":"lost"})),
             ],
         )]);
@@ -1739,6 +1749,7 @@ mod tests {
                     }
                 },
                 servers: &Connections::default(),
+                #[cfg(windows)]
                 terminals: None,
                 approval: &|_| Permission::Once,
             },
@@ -1800,6 +1811,7 @@ mod tests {
                     }
                 },
                 servers: &Connections::default(),
+                #[cfg(windows)]
                 terminals: None,
                 approval: &|_| Permission::Deny,
             },
@@ -1847,6 +1859,7 @@ mod tests {
                     }
                 },
                 servers: &Connections::default(),
+                #[cfg(windows)]
                 terminals: None,
                 approval: &|request| {
                     let rule = permissions::rule(&request.kind).unwrap();
@@ -1916,7 +1929,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn an_interrupted_task_resumes_and_the_window_shows_its_steps() {
         let (_root, project) = project();

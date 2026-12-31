@@ -149,7 +149,6 @@ fn list_rows(
     Ok(())
 }
 
-#[cfg(windows)]
 pub fn decide_files(project: &Path, paths: &[String], decision: Decision) -> Vec<String> {
     paths
         .iter()
@@ -268,7 +267,6 @@ pub struct Captured {
 /// Back up the files an agent is about to edit. A file already under review keeps the backup
 /// from before its first edit, so its review shows everything since, also changes that a
 /// command made in between.
-#[cfg(windows)]
 pub fn capture_agent_files(project: &Path, paths: &[&str]) -> Result<Captured, String> {
     if paths.is_empty() || paths.len() > 32 {
         return Err("File approval requires between one and 32 named paths".into());
@@ -343,7 +341,6 @@ pub fn capture_agent_files(project: &Path, paths: &[&str]) -> Result<Captured, S
     })
 }
 
-#[cfg(windows)]
 pub fn finish_agent_files(project: &Path, paths: &[String], verified: bool) -> Result<(), String> {
     let mut db = database(project)?;
     let tx = db
@@ -1168,7 +1165,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
     fn reports_and_scratch_are_reviewable_but_storage_is_private() {
         let root = tempfile::tempdir().unwrap();
         let project = root.path();
@@ -1201,7 +1197,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
     fn agent_approval_journal_reverts_confirmed_bytes_only() {
         let root = tempfile::tempdir().unwrap();
         let project = root.path();
@@ -1220,7 +1215,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
     fn a_file_a_command_changed_can_be_edited_again() {
         let root = tempfile::tempdir().unwrap();
         let project = root.path();
@@ -1243,7 +1237,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
     fn auto_approval_takes_edits_changed_since_but_not_stale_proposals() {
         let root = tempfile::tempdir().unwrap();
         let project = root.path();

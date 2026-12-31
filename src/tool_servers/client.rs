@@ -310,11 +310,21 @@ impl Connections {
 }
 
 /// A tool server for tests, which works in a scene.
-#[cfg(all(test, windows))]
+#[cfg(test)]
 pub mod scene {
     use super::super::ToolServer;
     use std::path::Path;
 
+    #[cfg(windows)]
+    const FILE: &str = "scene.ps1";
+    #[cfg(windows)]
+    const RUN: &str = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File";
+    #[cfg(not(windows))]
+    const FILE: &str = "scene.py";
+    #[cfg(not(windows))]
+    const RUN: &str = "python3";
+
+    #[cfg(windows)]
     const SCRIPT: &str = r#"
         $scene = 'Cube'
         function Say($text) { [Console]::Out.WriteLine($text); [Console]::Out.Flush() }
@@ -345,16 +355,60 @@ pub mod scene {
         }
     "#;
 
+    /// The same server for the systems without PowerShell.
+    #[cfg(not(windows))]
+    const SCRIPT: &str = r#"
+import json, sys
+
+scene = "Cube"
+PICTURE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+
+
+def say(message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+
+def text(words):
+    return {"type": "text", "text": words}
+
+
+while line := sys.stdin.readline():
+    asked = json.loads(line)
+    method, params, result = asked["method"], asked.get("params") or {}, None
+    name, given = params.get("name"), params.get("arguments") or {}
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}
+    elif method == "tools/list" and not params.get("cursor"):
+        code = {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}
+        tool = {"name": "run_code", "description": "Runs code in the scene.", "inputSchema": code}
+        result = {"nextCursor": "2", "tools": [tool]}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "view"}, {"name": "sleep"}, {"name": "end"}]}
+    elif name == "run_code" and given["code"] == "fail":
+        result = {"isError": True, "content": [text("NameError: fail")]}
+    elif name == "run_code":
+        scene += ", " + given["code"]
+        result = {"content": [text(scene)]}
+    elif name == "view":
+        # A question that SIECode does not offer to answer, before the picture itself.
+        say({"id": "q", "method": "elicitation/create", "params": {"message": "Which side?"}})
+        if json.loads(sys.stdin.readline())["error"]["code"] != -32601:
+            sys.exit(4)
+        picture = {"type": "image", "mimeType": "image/png", "data": PICTURE}
+        result = {"content": [text("The view"), picture]}
+    elif name == "end":
+        sys.exit("Traceback\nThe scene was closed")
+    if result is not None:
+        say({"id": asked["id"], "result": result})
+"#;
+
     /// The server as the user would have it in the settings, for this project.
     pub fn server(project: &Path) -> ToolServer {
-        let script = project.join("scene.ps1");
+        let script = project.join(FILE);
         std::fs::write(&script, SCRIPT).unwrap();
         let mut server = ToolServer {
             name: "Scene".into(),
-            command: format!(
-                r#"powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{}""#,
-                script.display()
-            ),
+            command: format!("{RUN} \"{}\"", script.display()),
             ..ToolServer::default()
         };
         server.use_in(project, true);
@@ -362,7 +416,7 @@ pub mod scene {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -452,7 +506,11 @@ mod tests {
             missing.starts_with("Gone did not start: no-such-program: "),
             "{missing}"
         );
-        let ended = open(r#"cmd /c "echo no module named scene 1>&2 & exit 1""#);
+        let ended = open(if cfg!(windows) {
+            r#"cmd /c "echo no module named scene 1>&2 & exit 1""#
+        } else {
+            r#"sh -c "echo no module named scene 1>&2; exit 1""#
+        });
         assert!(ended.contains("no module named scene"), "{ended}");
         assert!(open(" ").contains("has no command"));
     }

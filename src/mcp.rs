@@ -266,15 +266,23 @@ mod tests {
         let at = replies.iter().position(|reply| reply["id"] == 8).unwrap();
         let mut replies = replies;
         let read = replies.remove(at);
+        #[cfg(windows)]
         assert_eq!(
             read["result"]["content"][0]["text"],
             "TERMINAL: nothing run yet."
         );
+        #[cfg(not(windows))]
+        assert_eq!(read["result"]["isError"], true);
         assert_eq!(replies.len(), 8, "{replies:?}");
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
         let tools = replies[1]["result"]["tools"].as_array().unwrap();
         let names: Vec<&Value> = tools.iter().map(|tool| &tool["name"]).collect();
-        assert_eq!(names, ["map", "terminal"]);
+        let offered: &[&str] = if cfg!(windows) {
+            &["map", "terminal"]
+        } else {
+            &["map"]
+        };
+        assert_eq!(names, offered);
         let explained = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
         assert!(
             explained.contains("Saves.") && explained.contains("write"),

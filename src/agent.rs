@@ -105,6 +105,7 @@ impl Agent {
         }
     }
 
+    #[cfg(windows)]
     /// Open a console that runs the official installer.
     pub fn open_installer(&self) -> Result<(), String> {
         let mut command = Command::new("powershell.exe");
@@ -120,6 +121,7 @@ impl Agent {
         in_own_console(command).map_err(|error| format!("The installer did not start: {error}"))
     }
 
+    #[cfg(windows)]
     /// Open a console where the user signs in to the client.
     pub fn open_sign_in(&self) -> Result<(), String> {
         let mut command = self.executable()?;

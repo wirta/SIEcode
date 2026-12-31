@@ -40,14 +40,12 @@ pub struct Window {
 }
 
 /// One archived step of a conversation, oldest first.
-#[cfg(windows)]
 pub struct Archived {
     pub id: i64,
     pub kind: String,
     pub messages: Vec<Value>,
 }
 
-#[cfg(windows)]
 pub fn archived(
     project: &Path,
     task: &str,

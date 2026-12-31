@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-binary = Path("target/release/siecode.exe").resolve()
+from map_client import PROGRAM as binary
 
 
 def digest(data):

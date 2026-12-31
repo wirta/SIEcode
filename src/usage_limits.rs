@@ -290,17 +290,9 @@ fn codex_windows(limits: &Value, seen_at: i64) -> Option<Limits> {
 }
 
 fn limits_file(name: &str) -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        crate::model_settings::app_folder()
-            .ok()
-            .map(|folder| folder.join(name))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = name;
-        None
-    }
+    crate::model_settings::app_folder()
+        .ok()
+        .map(|folder| folder.join(name))
 }
 
 /// The time now, in seconds since 1970, to compare with when a window resets.

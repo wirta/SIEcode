@@ -1,6 +1,9 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
+// Until the window comes to the other systems, what only it uses is unused there.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 mod agent;
 #[cfg(windows)]
 mod agent_bridge;
@@ -203,6 +206,10 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             };
             return open_desktop(project);
         }
+        #[cfg(not(windows))]
+        Some(name @ ("gui" | "model")) => {
+            return Err(format!("{name} works only on Windows so far."));
+        }
         _ => return Err(format!("unknown command {action:?}. See --help.")),
     };
 
@@ -398,10 +405,7 @@ fn project_directory(path: PathBuf) -> Result<PathBuf, String> {
     if !project.is_dir() {
         return Err(format!("not a project directory: {}", project.display()));
     }
-    // Win32 accepts ordinary drive and UNC paths across more CLI tools.
-    #[cfg(windows)]
-    let project = windows_path(project);
-    Ok(project)
+    Ok(windows_path(project))
 }
 
 fn value(args: &mut impl Iterator<Item = OsString>, message: &str) -> Result<OsString, String> {
@@ -410,6 +414,7 @@ fn value(args: &mut impl Iterator<Item = OsString>, message: &str) -> Result<OsS
         .ok_or_else(|| message.to_owned())
 }
 
+/// A path without the prefix that Windows gives a full one: more programs take it so.
 #[cfg(windows)]
 fn windows_path(path: PathBuf) -> PathBuf {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -427,6 +432,11 @@ fn windows_path(path: PathBuf) -> PathBuf {
     {
         return OsString::from_wide(tail).into();
     }
+    path
+}
+
+#[cfg(not(windows))]
+fn windows_path(path: PathBuf) -> PathBuf {
     path
 }
 

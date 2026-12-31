@@ -558,11 +558,7 @@ fn named_files(call: &str, root: &str, known: &std::collections::HashSet<String>
 fn transcript_folders(project: &Path) -> Vec<PathBuf> {
     let config = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(|home| PathBuf::from(home).join(".claude"))
-        });
+        .or_else(|| Some(std::env::home_dir()?.join(".claude")));
     let Some(config) = config else {
         return Vec::new();
     };
@@ -665,11 +661,7 @@ fn drop_reviews(tx: &Transaction) -> Result<(), String> {
 pub(crate) fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(|home| PathBuf::from(home).join(".codex"))
-        })
+        .or_else(|| Some(std::env::home_dir()?.join(".codex")))
 }
 
 /// Codex groups sessions by creation date. A resumed session stays in its original folder.

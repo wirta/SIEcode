@@ -12,6 +12,10 @@ Find the current owner in the [architecture](architecture.md). Use `rg` to find 
 - Do not call egui `Context` or `Response` methods inside `data_mut`, `memory_mut` or `input` closures. The context lock then freezes the window.
 - Add a test when the current suite does not cover a concrete regression. Use the feature's normal startup or call path. For storage changes, also check old data and the state after an interruption.
 
+## Windows and Linux
+
+The same code runs everywhere. Do not mark code with `cfg(windows)` because only the window uses it: mark only what calls Windows itself. A test runs on every system, with another command where the shells differ. `.github/workflows/check.yml` formats, lints and tests on both.
+
 ## Before handing over
 
 The Rust build links SQLite statically. Install a C compiler that fits the Rust target and make sure it is on PATH. The Windows GNU target needs GCC from MinGW-w64. For the MSVC target, use the Visual C++ Build Tools environment.

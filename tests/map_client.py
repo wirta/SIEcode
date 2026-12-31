@@ -1,7 +1,12 @@
 """Send benchmark requests over one local SIECode MCP connection."""
 from contextlib import contextmanager
 import json
+import os
+from pathlib import Path
 import subprocess
+
+# The program that `cargo build --release` makes on this system.
+PROGRAM = Path(__file__).resolve().parents[1] / "target/release" / ("siecode.exe" if os.name == "nt" else "siecode")
 
 
 @contextmanager

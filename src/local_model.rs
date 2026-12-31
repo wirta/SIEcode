@@ -400,7 +400,6 @@ pub fn with_context(mut models: Vec<Model>, endpoint: &Endpoint, key: Option<&st
 
 /// The models of the server that answers now, whoever started it. `key` is one to try instead
 /// of the saved one.
-#[cfg(windows)]
 pub fn check(endpoint: &Endpoint, key: Option<&str>) -> Result<Vec<Model>, Problem> {
     let base = &endpoint.base;
     let saved = match key {
@@ -519,7 +518,6 @@ pub fn choose(models: Vec<Model>, settings: &ModelSettings) -> Result<Model, Str
 }
 
 /// The settings with token limits for the model, asking an external server for its context.
-#[cfg(windows)]
 pub fn fitted(settings: &ModelSettings) -> Result<ModelSettings, String> {
     if !settings.needs_context() {
         return settings.fitted(None);
@@ -835,6 +833,7 @@ fn http_error(error: ureq::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use crate::model_settings::Sampling;
     use std::io::Write;
     use std::net::TcpListener;
@@ -862,6 +861,7 @@ mod tests {
                     steering: &Mutex::default(),
                     report: &|_| {},
                     servers: &Connections::default(),
+                    #[cfg(windows)]
                     terminals: None,
                     approval: &|_| Permission::Deny,
                 },
@@ -894,7 +894,6 @@ mod tests {
     }
 
     /// Answers each request with the next reply and returns the requests.
-    #[cfg(windows)]
     fn scripted(replies: Vec<(u16, Value)>) -> (Endpoint, std::thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = Endpoint {
@@ -968,6 +967,7 @@ mod tests {
             steering: &Mutex::default(),
             report: &|_| {},
             servers: &Connections::default(),
+            #[cfg(windows)]
             terminals: None,
             approval: &|_| Permission::Deny,
         };
@@ -1026,7 +1026,6 @@ mod tests {
         assert!(line(&settings).ends_with(&chosen));
     }
 
-    #[cfg(windows)]
     #[test]
     fn llama_server_tells_its_context_in_its_properties() {
         let (endpoint, server) = scripted(vec![
@@ -1118,6 +1117,7 @@ data: {event}
                     steering: &Mutex::default(),
                     report: &|_| {},
                     servers: &Connections::default(),
+                    #[cfg(windows)]
                     terminals: None,
                     approval: &|_| Permission::Deny,
                 },

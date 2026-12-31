@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import statistics
-from map_client import client
+from map_client import PROGRAM, client
 import tempfile
 import time
 
@@ -129,7 +129,7 @@ def run(exe, repeats, case):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--exe", type=Path, default=ROOT / "target/release/siecode.exe")
+    parser.add_argument("--exe", type=Path, default=PROGRAM)
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--case", choices=["render", "stress", "rust"])
     options = parser.parse_args()

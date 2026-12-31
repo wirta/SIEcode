@@ -35,10 +35,10 @@ import time
 from pathlib import Path
 
 import codex_agent
+from map_client import PROGRAM as SIECODE
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "tests" / "left_behind"
-SIECODE = ROOT / "target" / "release" / "siecode.exe"
 WORK = Path.home() / "siecode-bench" / "left-behind"
 TIMEOUT = 1200
 SKIP = {"bin", "obj", ".siecode", ".git"}

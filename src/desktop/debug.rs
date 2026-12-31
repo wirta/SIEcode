@@ -143,7 +143,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 /// The agent's own record of the conversation: Claude Code's session file, or Codex's
 /// rollout.
 fn agent_logs(provider: Provider, session: &str) -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+    let Some(home) = std::env::home_dir() else {
         return Vec::new();
     };
     if session.is_empty() {

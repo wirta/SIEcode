@@ -96,6 +96,18 @@ const SHELLS: &[&str] = &[
     "env",
     "invoke-expression",
     "iex",
+    "dash",
+    "ksh",
+    "fish",
+    "doas",
+    "su",
+    "eval",
+    "exec",
+    "source",
+    ".",
+    "command",
+    "nohup",
+    "xargs",
 ];
 
 pub fn rule(kind: &Kind<'_>) -> Option<Rule> {
@@ -152,7 +164,8 @@ fn command_key(command: &str) -> Option<String> {
         .find_map(|extension| program.strip_suffix(extension))
         .unwrap_or(&program)
         .to_owned();
-    if SHELLS.contains(&program.as_str()) {
+    // `NAME=value program` sets a variable first, which can change what the program is.
+    if SHELLS.contains(&program.as_str()) || program.contains('=') {
         return None;
     }
     match words.next() {
@@ -251,10 +264,12 @@ mod tests {
             key("cargo test --locked").as_deref(),
             Some("command:cargo test")
         );
-        assert_eq!(
-            key("C:\\Tools\\Git.EXE Status").as_deref(),
-            Some("command:git status")
-        );
+        let git = if cfg!(windows) {
+            "C:\\Tools\\Git.EXE Status"
+        } else {
+            "/usr/bin/git status"
+        };
+        assert_eq!(key(git).as_deref(), Some("command:git status"));
         assert_eq!(key("rg").as_deref(), Some("command:rg"));
         // An option before the subcommand could change what it does.
         assert_eq!(
@@ -268,6 +283,12 @@ mod tests {
             "echo x > a",
             "powershell -c x",
             "cmd /c dir",
+            "/bin/dash -c x",
+            "doas rm a",
+            "eval ls",
+            ". ./setup.sh",
+            "xargs rm",
+            "PATH=. git status",
             "a\nb",
         ] {
             assert_eq!(key(command), None, "{command}");

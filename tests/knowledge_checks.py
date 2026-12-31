@@ -3,9 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from map_client import client
-
-EXE = Path(__file__).resolve().parents[1] / "target/release/siecode.exe"
+from map_client import PROGRAM as EXE, client
 
 
 def check(root):

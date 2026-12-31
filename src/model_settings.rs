@@ -261,11 +261,7 @@ impl ModelSettings {
 
     /// The saved settings, with what the environment sets in their place.
     pub fn current() -> Result<Self, String> {
-        #[cfg(windows)]
-        let settings = Self::load()?;
-        #[cfg(not(windows))]
-        let settings = Self::default();
-        settings.with_environment()
+        Self::load()?.with_environment()
     }
 
     /// Whether a model is chosen that SIECode can start itself.
@@ -408,7 +404,6 @@ impl ModelSettings {
         serde_json::from_value(saved)
     }
 
-    #[cfg(windows)]
     pub fn load() -> Result<Self, String> {
         let path = settings_file()?;
         match std::fs::read(path) {
@@ -422,18 +417,15 @@ impl ModelSettings {
         }
     }
 
-    #[cfg(windows)]
     pub fn save(&self) -> Result<(), String> {
         self.validate()?;
         let text = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
         crate::safe_save::save(&settings_file()?, &text).map_err(|error| error.to_string())
     }
 
-    #[cfg(windows)]
     pub fn import_legacy(&mut self) -> Result<(), String> {
-        let home =
-            std::env::var_os("USERPROFILE").ok_or("Windows user profile directory missing")?;
-        let path = PathBuf::from(home).join(".sieforge/settings-v2.json");
+        let home = std::env::home_dir().ok_or("Your home folder is not known")?;
+        let path = home.join(".sieforge/settings-v2.json");
         let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
         let value: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
@@ -505,12 +497,31 @@ pub fn app_folder() -> Result<PathBuf, String> {
     if cfg!(test) {
         return Ok(std::env::temp_dir().join("siecode-tests"));
     }
-    let path =
-        std::env::var_os("LOCALAPPDATA").ok_or("Windows local app-data directory missing")?;
-    Ok(PathBuf::from(path).join("SIECode"))
+    data_folder().ok_or_else(|| "The folder for programs' data is not known".into())
 }
 
 #[cfg(windows)]
+fn data_folder() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(local).join("SIECode"))
+}
+
+#[cfg(target_os = "macos")]
+fn data_folder() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join("Library/Application Support/SIECode"))
+}
+
+/// The user's data folder as the XDG base directories name it. A path that is not absolute is to
+/// be ignored.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn data_folder() -> Option<PathBuf> {
+    let chosen = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let data = chosen
+        .filter(|path| path.is_absolute())
+        .or_else(|| Some(std::env::home_dir()?.join(".local/share")))?;
+    Some(data.join("siecode"))
+}
+
 fn settings_file() -> Result<PathBuf, String> {
     Ok(app_folder()?.join("settings.json"))
 }

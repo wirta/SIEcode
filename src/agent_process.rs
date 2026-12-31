@@ -291,7 +291,7 @@ mod windows {
     }
 }
 
-#[cfg(all(windows, test))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -302,16 +302,25 @@ mod tests {
         let run = |command, timeout| {
             run_command(&project, shell(command), command, timeout, &cancel, &|_| {})
         };
-        let result = run(r#"echo "two words" & echo oops 1>&2 & exit 3"#, 20).unwrap();
+        let (failing, long) = if cfg!(windows) {
+            (
+                r#"echo "two words" & echo oops 1>&2 & exit 3"#,
+                "ping -n 30 127.0.0.1",
+            )
+        } else {
+            (r#"echo "two words"; echo oops 1>&2; exit 3"#, "sleep 30")
+        };
+        let result = run(failing, 20).unwrap();
         assert_eq!(result["exit_code"], 3);
         assert!(result["stdout"].as_str().unwrap().contains("two words"));
         assert!(result["stderr"].as_str().unwrap().contains("oops"));
         let started = Instant::now();
-        let result = run("ping -n 30 127.0.0.1", 1).unwrap();
+        let result = run(long, 1).unwrap();
         assert_eq!(result["exit_code"], 124);
         assert!(started.elapsed() < Duration::from_secs(8));
     }
 
+    #[cfg(windows)]
     #[test]
     fn scripts_keep_their_lines_quotes_and_exit_code() {
         let project = std::env::current_dir().unwrap();
@@ -326,15 +335,26 @@ mod tests {
         assert_eq!(run("if (")["exit_code"], 1);
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn scripts_keep_their_lines_quotes_and_exit_code() {
+        let project = std::env::current_dir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let run = |text| run_command(&project, script(text), text, 60, &cancel, &|_| {}).unwrap();
+        let result = run("for name in \"a b\" 'c\\'; do\n\n    echo \"<$name>\"\ndone\n(exit 3)");
+        assert_eq!(result["stdout"], "<a b>\n<c\\>\n");
+        assert_eq!(result["exit_code"], 3);
+        assert_eq!(run("echo fine # comment")["exit_code"], 0);
+        assert_ne!(run("if (")["exit_code"], 0);
+    }
+
     #[test]
     fn cancelling_a_blocked_agent_returns_promptly() {
-        let mut command = Command::new("powershell.exe");
-        command.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Start-Sleep -Seconds 30",
-        ]);
+        let command = if cfg!(windows) {
+            script("Start-Sleep -Seconds 30")
+        } else {
+            script("exec sleep 30")
+        };
         let cancel = AtomicBool::new(false);
         let started = Instant::now();
         let project = std::env::current_dir().unwrap();

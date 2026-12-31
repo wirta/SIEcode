@@ -282,7 +282,6 @@ pub fn history(project: &Path, query: &str) -> Result<String, String> {
     })
 }
 
-#[cfg(windows)]
 pub struct DesktopSession {
     pub id: String,
     pub title: String,
@@ -291,7 +290,6 @@ pub struct DesktopSession {
     pub archived: bool,
 }
 
-#[cfg(windows)]
 pub fn desktop_threads(project: &Path) -> Result<Vec<DesktopSession>, String> {
     let mut threads = listed_threads(project)?;
     let local = project.join(".siecode/local.sqlite");
@@ -315,7 +313,6 @@ pub fn desktop_threads(project: &Path) -> Result<Vec<DesktopSession>, String> {
 }
 
 /// Put a conversation away under ARCHIVE, or bring it back.
-#[cfg(windows)]
 pub fn set_archived(
     project: &Path,
     provider: &str,
@@ -333,7 +330,6 @@ pub fn set_archived(
     Ok(())
 }
 
-#[cfg(windows)]
 fn listed_threads(project: &Path) -> Result<Vec<DesktopSession>, String> {
     let local = project.join(".siecode/local.sqlite");
     let mut threads = Vec::new();
@@ -495,7 +491,6 @@ fn append(project: &Path, file: &str, entry: impl Fn(&str) -> String) -> Result<
         .map_err(|error| format!("Cannot write {file}: {error}"))
 }
 
-#[cfg(windows)]
 pub fn record_agent_turn(
     project: &Path,
     provider: &str,
@@ -512,7 +507,6 @@ pub fn record_agent_turn(
     Ok(())
 }
 
-#[cfg(windows)]
 pub fn agent_transcript(
     project: &Path,
     provider: &str,
@@ -541,7 +535,6 @@ pub fn agent_transcript(
         .collect())
 }
 
-#[cfg(windows)]
 pub fn desktop_transcript(project: &Path, task: &str) -> Result<Vec<(String, String)>, String> {
     if task.is_empty()
         && !project
@@ -593,7 +586,7 @@ fn db_error(error: rusqlite::Error) -> String {
     format!("Project memory: {error}")
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -65,7 +65,7 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | The local agent's tools and model loop | [src/local_agent.rs](../src/local_agent.rs) |
 | The local agent's persistent working memory, archive and context compaction | [src/journal.rs](../src/journal.rs) |
 | The model server connection, streaming and assembling tool calls, and running llama-server | [src/local_model.rs](../src/local_model.rs) |
-| Model settings and importing the prototype's settings | [src/model_settings.rs](../src/model_settings.rs) |
+| Model settings, importing the prototype's settings, and SIECode's own folder in the user's data (`app_folder`: `%LOCALAPPDATA%\SIECode` on Windows, `$XDG_DATA_HOME/siecode` or `~/.local/share/siecode` on Linux) | [src/model_settings.rs](../src/model_settings.rs) |
 | The API keys of external model servers, in Windows Credential Manager | [src/credentials.rs](../src/credentials.rs) |
 | Listing source code, paged reading, structure and text search for the agent | [src/source_tools.rs](../src/source_tools.rs) |
 
