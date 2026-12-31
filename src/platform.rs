@@ -3,6 +3,8 @@
 
 //! What differs between the operating systems. Each has the same functions here, chosen when
 //! SIECode is built, so that the rest of the code is written once and calls no system itself.
+mod streams;
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

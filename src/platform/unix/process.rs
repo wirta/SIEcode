@@ -27,6 +27,19 @@ pub fn apart(command: &mut Command) -> &mut Command {
     }
 }
 
+/// Start a program that has nothing to do with SIECode any more and goes on without it.
+pub fn set_free(command: &mut Command) -> io::Result<()> {
+    let mut child = command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // It stays listed after its end until somebody has asked how it ended.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// A command line for the system's shell.
 pub fn shell(command: &str) -> Command {
     let mut process = Command::new("/bin/sh");
@@ -95,23 +108,29 @@ struct Process {
     number: i32,
     parent: i32,
     session: i32,
+    /// It is only listed until its parent has asked how it ended.
+    ended: bool,
+}
+
+impl Process {
+    fn find(number: i32) -> Option<Self> {
+        let about = std::fs::read(format!("/proc/{number}/stat")).ok()?;
+        let about = String::from_utf8_lossy(&about);
+        // The program's name stands in brackets and may hold anything, brackets too.
+        let mut fields = about.rsplit_once(')')?.1.split_whitespace();
+        Some(Self {
+            number,
+            ended: matches!(fields.next()?, "Z" | "X"),
+            parent: fields.next()?.parse().ok()?,
+            session: fields.nth(1)?.parse().ok()?,
+        })
+    }
 }
 
 fn processes() -> Vec<Process> {
     let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
     entries
-        .filter_map(|entry| {
-            let number = entry.file_name().to_str()?.parse().ok()?;
-            let about = std::fs::read(entry.path().join("stat")).ok()?;
-            let about = String::from_utf8_lossy(&about);
-            // The program's name stands in brackets and may hold anything, brackets too.
-            let mut fields = about.rsplit_once(')')?.1.split_whitespace();
-            Some(Process {
-                number,
-                parent: fields.nth(1)?.parse().ok()?,
-                session: fields.nth(1)?.parse().ok()?,
-            })
-        })
+        .filter_map(|entry| Process::find(entry.file_name().to_str()?.parse().ok()?))
         .collect()
 }
 
@@ -134,7 +153,6 @@ fn end_session(session: i32) {
                 break;
             }
         }
-        // A program that has ended stays listed until its parent has asked how.
         let mut any = false;
         for number in ends {
             // SAFETY: the calls take numbers only.
@@ -148,18 +166,7 @@ fn end_session(session: i32) {
 }
 
 fn has_ended(number: i32) -> bool {
-    std::fs::read_to_string(format!("/proc/{number}/stat"))
-        .ok()
-        .and_then(|about| {
-            Some(
-                about
-                    .rsplit_once(')')?
-                    .1
-                    .trim_start()
-                    .starts_with(['Z', 'X']),
-            )
-        })
-        .unwrap_or(true)
+    Process::find(number).is_none_or(|process| process.ended)
 }
 
 static GUARD: Mutex<Guard> = Mutex::new(Guard {

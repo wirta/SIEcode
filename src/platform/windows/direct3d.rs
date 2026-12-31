@@ -7,12 +7,12 @@
 //! gone, so a buffer for each frame made an open window grow without end.
 mod declared;
 
-use crate::desktop::painter::pixels;
+use crate::desktop::painter::{colours, pixels};
 use crate::platform::win32::{Base, Object, check};
 use declared::*;
 use egui::{
     Color32, Rect, TextureFilter, TextureId, TextureOptions, TextureWrapMode,
-    epaint::{ImageData, ImageDelta, Mesh, Vertex},
+    epaint::{ImageDelta, Mesh, Vertex},
 };
 use std::collections::HashMap;
 use std::io::Result;
@@ -131,15 +131,7 @@ impl Card {
     /// Put a picture on the card, or a part of one that is there.
     pub fn change_picture(&mut self, id: TextureId, change: &ImageDelta) -> Result<()> {
         let [width, height] = change.image.size().map(|side| side as u32);
-        let made: Vec<Color32>;
-        let pixels = match &change.image {
-            ImageData::Color(image) => &image.pixels,
-            ImageData::Font(image) => {
-                made = image.srgba_pixels(None).collect();
-                &made
-            }
-        };
-        assert_eq!(pixels.len(), width as usize * height as usize);
+        let pixels = colours(&change.image);
         let row = width * size_of::<Color32>() as u32;
         if let Some([x, y]) = change.pos {
             let Some(picture) = self.pictures.get(&id) else {

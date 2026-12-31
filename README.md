@@ -12,8 +12,8 @@ get small, exact answers with file and line, so they need fewer tokens, make few
 can start a fresh session at any time without losing the thread. Less context also means a
 local model needs less memory, so a larger model fits on the same GPU.
 
-> **Status: early development.** SIECode works and is measured on Windows today. Windows, Linux
-> and macOS are all targets. See [Platforms](#platforms).
+> **Status: early development.** SIECode works on Windows, where it is measured, and is new on
+> Linux. macOS is planned. See [Platforms](#platforms).
 
 [Getting started](#getting-started) | [The desktop app](#the-desktop-app) | [Commands](#commands) |
 [Local models](#local-models) | [Developer documentation](docs/README.md) |
@@ -370,8 +370,8 @@ took 0.2 s.
 `siecode.exe`. It is a single program with nothing to install. The zip also holds the license
 and the licenses of the font and the libraries built into it.
 
-**Linux (64-bit, X11 or XWayland):** no release has a package yet. `python3 tests/package_release.py`
-builds `siecode-VERSION-linux-x64.tar.gz` in `target/package`. Unpack it and run `./install.sh`, which
+**Download (Linux, 64-bit, X11 or XWayland):** get `siecode-VERSION-linux-x64.tar.gz` from the same
+page. It needs glibc 2.35 or newer, as in Ubuntu 22.04. Unpack it and run `./install.sh`, which
 puts SIECode in your menu and in `~/.local/bin`. `./install.sh --remove` takes it away again and
 leaves your settings. You can also run `siecode gui` from the unpacked folder without installing.
 
@@ -381,7 +381,8 @@ installed and signed in, and open their official installer or sign-in when it is
 expire while the agent still reports itself signed in; when an agent then fails to authenticate,
 choose **Sign in again** there. SIECode finds them on PATH, on Linux on the one your terminals have; you can instead set an
 absolute path in `SIECODE_CODEX` or `SIECODE_CLAUDE`. In the commands below, `siecode` means the
-downloaded `siecode.exe`, or `target/release/siecode.exe` when you build it yourself.
+downloaded `siecode.exe` on Windows and the installed `siecode` on Linux, or the one in
+`target/release` when you build it yourself.
 
 **Build it yourself:** you need the Rust toolchain and a C compiler for the bundled SQLite (see
 [development notes](docs/development.md)).
@@ -397,6 +398,8 @@ In your project folder:
 ```powershell
 claude mcp add siecode -- C:\path\to\siecode.exe mcp
 ```
+
+On Linux the path is the one that `command -v siecode` tells, here and in the hook below.
 
 For the warnings, the look at each commit and the brief after compaction too, add the hook to the
 project's `.claude/settings.json`, with forward slashes in the path:
@@ -459,11 +462,11 @@ requests that it writes in SIECode.
   select and copy any text.
 - Answers support Markdown, with tables whose columns are aligned. Wide tables scroll sideways.
 - Attach images with **IMAGE**, or paste one with Ctrl+V: a copied picture, or image files copied in
-  Explorer. They go to any of the agents and appear in your message. Click one to see it over the
+  the file manager. They go to any of the agents and appear in your message. Click one to see it over the
   whole window.
 - Web addresses, file links and paths in an answer can be clicked, also those that start at the
   project, such as `src/main.rs:42`. A web page opens in your browser, a document or folder with its
-  own program, and any other file is shown in Explorer rather than run. Point at a link to see where
+  own program, and any other file is shown in its folder rather than run. Point at a link to see where
   it leads. Images an answer links to on this computer appear under its line.
 
 ### What the agent is doing
@@ -482,8 +485,8 @@ long and what the agent did last.
 
 ### Terminals
 
-**TERMINAL** at the bottom of the right panel is a real terminal with PowerShell in the project
-folder. Programs that use colours, single keys or the whole screen work in it, Claude Code and Codex
+**TERMINAL** at the bottom of the right panel is a real terminal in the project folder, with
+PowerShell on Windows and bash on Linux. Programs that use colours, single keys or the whole screen work in it, Claude Code and Codex
 among them.
 
 - **In the panel** you type a quick command in the field below the output. Tab completes, and the

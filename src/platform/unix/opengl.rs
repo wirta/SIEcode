@@ -6,10 +6,10 @@
 //! command line works on a computer without one. `LIBGL_ALWAYS_SOFTWARE=1` asks Mesa to draw on
 //! the processor.
 use super::window::Handle;
-use crate::desktop::painter::pixels;
+use crate::desktop::painter::{colours, pixels};
 use egui::{
-    Color32, Rect, TextureFilter, TextureId, TextureWrapMode,
-    epaint::{ImageData, ImageDelta, Mesh, Vertex},
+    Rect, TextureFilter, TextureId, TextureWrapMode,
+    epaint::{ImageDelta, Mesh, Vertex},
 };
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
@@ -330,15 +330,7 @@ impl Card {
     /// Put a picture on the card, or a part of one that is there.
     pub fn change_picture(&mut self, id: TextureId, change: &ImageDelta) -> Result<()> {
         let [width, height] = change.image.size().map(|side| side as c_int);
-        let made: Vec<Color32>;
-        let pixels = match &change.image {
-            ImageData::Color(image) => &image.pixels,
-            ImageData::Font(image) => {
-                made = image.srgba_pixels(None).collect();
-                &made
-            }
-        };
-        assert_eq!(pixels.len(), width as usize * height as usize);
+        let pixels = colours(&change.image);
         let (gl, pixels) = (&self.gl, pixels.as_ptr().cast());
         if let Some([x, y]) = change.pos {
             if let Some(texture) = self.pictures.get(&id) {

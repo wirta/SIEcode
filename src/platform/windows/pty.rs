@@ -6,14 +6,15 @@
 //! what it writes as text with escape sequences, and sends it keys the same way. It ends with
 //! SIECode, and with everything it started.
 use crate::platform::Job;
+pub use crate::platform::streams::Size;
+use crate::platform::streams::{LAST_OUTPUT, carry};
 use crate::platform::win32::{check, succeeded, wide};
 use std::ffi::{OsStr, OsString};
-use std::io::{Read, Result, Write};
+use std::io::Result;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::Duration;
 use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
     SetConsoleCtrlHandler,
@@ -36,21 +37,10 @@ pub fn shell() -> Result<OsString> {
     Ok(format!("powershell.exe -NoLogo -NoExit -Command \"{HOOK}\"").into())
 }
 
-const LAST_OUTPUT: Duration = Duration::from_millis(60);
-
-/// The size of a terminal in characters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Size {
-    pub columns: u16,
-    pub rows: u16,
-}
-
-impl Size {
-    fn coord(self) -> COORD {
-        COORD {
-            X: self.columns as i16,
-            Y: self.rows as i16,
-        }
+fn coord(size: Size) -> COORD {
+    COORD {
+        X: size.columns as i16,
+        Y: size.rows as i16,
     }
 }
 
@@ -81,12 +71,12 @@ impl Pty {
         hear: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
         ended: impl FnOnce(i32) + Send + 'static,
     ) -> Result<Self> {
-        let (console_input, mut input) = std::io::pipe()?;
-        let (mut output, console_output) = std::io::pipe()?;
+        let (console_input, input) = std::io::pipe()?;
+        let (output, console_output) = std::io::pipe()?;
         let mut console = Console(0);
         check(unsafe {
             CreatePseudoConsole(
-                size.coord(),
+                coord(size),
                 console_input.as_raw_handle(),
                 console_output.as_raw_handle(),
                 0,
@@ -98,38 +88,20 @@ impl Pty {
         let process = spawn(command, folder, &console)?;
         let job = Job::attach(&process)?;
 
-        let (sender, queued) = mpsc::channel::<Vec<u8>>();
-        std::thread::spawn(move || {
-            while let Ok(bytes) = queued.recv() {
-                if input.write_all(&bytes).is_err() {
-                    break;
-                }
-            }
-        });
-        let answers = sender.clone();
-        std::thread::spawn(move || {
-            let mut buffer = [0; 16 * 1024];
-            while let Ok(count @ 1..) = output.read(&mut buffer) {
-                let answer = hear(&buffer[..count]);
-                if !answer.is_empty() {
-                    let _ = answers.send(answer);
-                }
-            }
-        });
+        let input = carry(input, output, hear);
         std::thread::spawn(move || {
             let mut code = 0;
             unsafe {
                 WaitForSingleObject(process.as_raw_handle(), INFINITE);
                 GetExitCodeProcess(process.as_raw_handle(), &mut code);
             }
-            // The last output may still be on its way.
             std::thread::sleep(LAST_OUTPUT);
             ended(code as i32);
         });
         Ok(Self {
             _job: job,
             console,
-            input: sender,
+            input,
         })
     }
 
@@ -145,7 +117,7 @@ impl Pty {
     }
 
     pub fn resize(&self, size: Size) -> Result<()> {
-        check(unsafe { ResizePseudoConsole(self.console.0, size.coord()) })
+        check(unsafe { ResizePseudoConsole(self.console.0, coord(size)) })
     }
 }
 

@@ -1,7 +1,17 @@
-# SIECode handoff: 0.20.0
+# SIECode handoff: 0.20.1
 
 Where the work stands. The [architecture](../architecture.md) names the owners and explains each
 rule, and [performance](../performance.md) holds the measurements.
+
+## What 0.20.1 brought
+
+**SIECode runs on Linux**, from the same code. What differs between the systems is in
+`src/platform` only, and a test keeps it there. New in it are the terminals with bash, the window's
+drawing with OpenGL, and the desktop's dialogs, keyring and terminal windows over D-Bus. Of the
+libraries only `x11-dl` and `as-raw-xcb-connection` are new, and Windows has fewer than before.
+
+For every system: the window can be 640 by 500 points and then shows one side panel, dragging it
+twice works, and a saved session is packed by SIECode's own zip writer.
 
 ## What 0.20.0 brought
 
@@ -74,6 +84,20 @@ numbers, and from the project's folder ([architecture](../architecture.md#links-
   after a compaction the agents are told where the work stands.
 
 `code_parser::VERSION` is 6, so a project indexed before 0.15.0 is indexed again on its first question.
+
+## Verification of 0.20.1
+
+On 31 December 2026, on Arch Linux with XFCE: formatting and Clippy are clean, the Rust tests pass,
+and so do the smoke checks, the knowledge, search and impact checks and `tests/keyring_smoke.py`.
+No security problem is known in the libraries. Clippy passes for Windows too.
+
+- **In a window on a virtual screen:** typing, copying, pasting text and a picture, a terminal,
+  choosing a project in the real dialog, an agent in a terminal window, saving a session, and
+  snapping beside a panel with the real `xfwm4`.
+- **By the user on the real desktop:** the window, snapping, and Claude Code found from the menu's PATH.
+
+Not verified: a real keyring (only the one that the test plays), the agents' installers and sign-ins,
+Wayland, other desktops than XFCE, and a conversation with a real agent in the Linux window.
 
 ## Verification of 0.20.0
 
@@ -156,18 +180,14 @@ Earlier results are in performance: the
   until the next command (see the [architecture](../architecture.md#the-field-in-the-panel)).
 - In the terminal, accents written apart from their letter are left out, emoji have
   one colour, and links cannot be clicked. A terminal always runs Windows' own
-  PowerShell 5.1.
+  PowerShell 5.1, and bash on Linux.
 - On SETTINGS > PROJECT a long row at a large text size cuts off the file count.
 
 ## Next
 
-1. **Linux**, on the branch `linux-support`. The command line, the terminals with bash, the window
-   on X11 and the desktop's services work. `tests/package_release.py`
-   packs a `tar.gz`. Next are an AppImage and the AUR. The user decided on 31 December 2026 to use
-   `winit`, `egui-winit` and `arboard` as on Windows, and to write all else in SIECode. **The
-   branch has not been run on Windows yet**, only checked by the compiler: the clipboard, links,
-   the painter's split, the file dialog's answer, the session's zip and the bridge's tests changed
-   there too.
+1. **Linux:** an AppImage and the AUR. The terminals know their folder and exit codes only with
+   bash. **Nobody has tried 0.20.1 in a running window on Windows**, only the tests ran there: look
+   at the clipboard, links, the drawing, the file dialog, the session's zip and dragging the window.
 2. **macOS.** It shares `src/platform/unix`, but finds processes in `/proc`, which macOS lacks.
 
 ## Postponed by the user's agreement
@@ -179,8 +199,7 @@ for the edit check.
 ## Unresolved from 0.14.0
 
 - HTTPS servers are refused. The HTTP client is built without TLS.
-- Keys are saved only on Windows. Elsewhere only `SIECODE_LLAMA_API_KEY` works.
-  Commands the agent runs inherit that variable.
+- Commands the agent runs inherit `SIECODE_LLAMA_API_KEY`, when a key is given there.
 - Strata lets the model think before it answers, while SIECode's own
   llama-server runs with reasoning off. The effect on speed and quality is
   unmeasured.
@@ -199,5 +218,5 @@ for the edit check.
 ## Resume here
 
 Nothing is half done. The user tries Blender on another computer. The largest known gap is that `impact`
-is slow in large C# projects. A release raises only the last number, so 0.20.1 comes next; the user
+is slow in large C# projects. A release raises only the last number, so 0.20.2 comes next; the user
 decides when the others change.

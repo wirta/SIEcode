@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! What the user opens outside SIECode: links, files and their folders.
+use super::process::set_free;
 use std::ffi::OsStr;
 use std::io;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 #[cfg(target_os = "macos")]
 const OPENER: &str = "open";
@@ -15,17 +15,7 @@ const OPENER: &str = "xdg-open";
 
 /// Hand something to the program that the desktop has for it. It goes on without SIECode.
 fn open(what: &OsStr) -> io::Result<()> {
-    let mut opener = Command::new(OPENER);
-    let mut child = opener
-        .arg(what)
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    // It may be the program itself, which runs until the user closes it.
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    set_free(Command::new(OPENER).arg(what))
 }
 
 /// Open a web page in the user's browser.

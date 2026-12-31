@@ -6,9 +6,11 @@
 //! writes as text with escape sequences, and sends it keys the same way. It ends with SIECode,
 //! and with everything it started.
 use super::process::{Job, apart};
+pub use crate::platform::streams::Size;
+use crate::platform::streams::{LAST_OUTPUT, carry};
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{Error, Read, Result, Write};
+use std::io::{Error, Result};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -19,19 +21,11 @@ use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-const LAST_OUTPUT: Duration = Duration::from_millis(60);
 /// How long a shell may take to save its history when its terminal closes.
 const GOODBYE: Duration = Duration::from_millis(300);
 
 /// What makes the shell draw its prompt again after a new width. Bash does so by itself.
 pub const DRAW_PROMPT: &[u8] = b"";
-
-/// The size of a terminal in characters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Size {
-    pub columns: u16,
-    pub rows: u16,
-}
 
 /// The shell of a terminal, as a command line. The user's own settings are read before the hook.
 pub fn shell() -> Result<OsString> {
@@ -112,27 +106,7 @@ impl Pty {
         drop(process);
         let job = Job::of(&mut child).map_err(Error::other)?;
 
-        let (sender, queued) = mpsc::channel::<Vec<u8>>();
-        let mut input = terminal.try_clone()?;
-        std::thread::spawn(move || {
-            while let Ok(bytes) = queued.recv() {
-                if input.write_all(&bytes).is_err() {
-                    break;
-                }
-            }
-        });
-        let answers = sender.clone();
-        let mut output = terminal.try_clone()?;
-        std::thread::spawn(move || {
-            let mut buffer = [0; 16 * 1024];
-            // Linux tells the end as an error.
-            while let Ok(count @ 1..) = output.read(&mut buffer) {
-                let answer = hear(&buffer[..count]);
-                if !answer.is_empty() {
-                    let _ = answers.send(answer);
-                }
-            }
-        });
+        let input = carry(terminal.try_clone()?, terminal.try_clone()?, hear);
         let (open, closed) = mpsc::channel();
         std::thread::spawn(move || {
             let code = child.wait().map_or(1, |status| {
@@ -140,7 +114,6 @@ impl Pty {
                 status.code().unwrap_or(128 + signal)
             });
             drop(open);
-            // The last output may still be on its way.
             std::thread::sleep(LAST_OUTPUT);
             ended(code);
         });
@@ -148,7 +121,7 @@ impl Pty {
             job,
             ended: Mutex::new(closed),
             terminal,
-            input: sender,
+            input,
         })
     }
 

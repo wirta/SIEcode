@@ -33,7 +33,7 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | --- | --- |
 | Window state, background thread events, passing on permission requests and starting the model server | [src/desktop.rs](../src/desktop.rs) |
 | The window: its messages, when a frame is drawn, and closing it | [src/desktop/window.rs](../src/desktop/window.rs) |
-| The pictures of a frame, and drawing it again when the graphics card was lost | [src/desktop/painter.rs](../src/desktop/painter.rs) |
+| The pictures of a frame and their colours, and drawing it again when the graphics card was lost | [src/desktop/painter.rs](../src/desktop/painter.rs) |
 | Drawing on the graphics card | `platform::card`: [direct3d](../src/platform/windows/direct3d.rs) with [declared](../src/platform/windows/direct3d/declared.rs) (what SIECode uses of Direct3D) and its [shaders](../src/platform/windows/direct3d.hlsl), and on Linux [opengl](../src/platform/unix/opengl.rs) |
 | The window's icon and handle | `platform::window` for [Windows](../src/platform/windows/window.rs) and [Linux](../src/platform/unix/window.rs) |
 | Opening pages, files and folders outside SIECode, and what a path in a link means | `platform::opener` for [Windows](../src/platform/windows/opener.rs) and [Linux](../src/platform/unix/opener.rs) |
@@ -41,7 +41,6 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | The PATH of a window started from the menu | `platform::complete_path`, on Linux in [path](../src/platform/unix/path.rs) |
 | The services of a Linux desktop, over D-Bus | [dbus](../src/platform/unix/dbus.rs) |
 | A terminal window for installing an agent, signing in to it or talking to it there | `platform::in_own_console`, on Linux in [console](../src/platform/unix/console.rs) |
-| Saving a session for analysis | [debug](../src/desktop/debug.rs), [zip](../src/desktop/zip.rs) |
 | The frame around a conversation: project, conversations, permission requests and footer. The title bar with full screen | [shell](../src/desktop/shell.rs), [titlebar](../src/desktop/titlebar.rs) |
 | The conversation: messages, tool steps and answers, with their links | [chat](../src/desktop/chat.rs), [link](../src/desktop/chat/link.rs) |
 | The message field, its attachments and the buttons beside it | [composer](../src/desktop/composer.rs) |
@@ -50,7 +49,7 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | A terminal | [terminal_view](../src/desktop/terminal_view.rs), [rows](../src/desktop/terminal_view/rows.rs) (which rows its lines take), [field](../src/desktop/terminal_view/field.rs), [glyphs](../src/desktop/terminal_view/glyphs.rs), [keys](../src/desktop/terminal_view/keys.rs) |
 | Settings | [settings](../src/desktop/settings.rs) with its [project](../src/desktop/settings/project.rs) and [tool servers](../src/desktop/settings/servers.rs) pages |
 | The memory map: the map and the learned facts drawn as a network for the user (the graph itself comes from `code_map::graph`) | [src/desktop/memory_map.rs](../src/desktop/memory_map.rs) |
-| Saving a conversation for analysis | [debug](../src/desktop/debug.rs) |
+| Saving a conversation for analysis | [debug](../src/desktop/debug.rs), [zip](../src/desktop/zip.rs) |
 | The mascot and its animations | [mascot](../src/desktop/mascot.rs) |
 | Shared colours, buttons, headings and scroll bars | [theme](../src/desktop/theme.rs) |
 
@@ -107,7 +106,7 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | --- | --- |
 | The user's terminals: their names and order, the shell of each, its commands and their end, and what agents read of them. Also the terminal that shows the model server | [src/terminal.rs](../src/terminal.rs), [parser](../src/terminal/parser.rs) (escape sequences), [screen](../src/terminal/screen.rs) (what the program drew), [line](../src/terminal/line.rs) (a line's text and style), [log](../src/terminal/log.rs) (the text agents read), `hook` in `platform` for [PowerShell](../src/platform/windows/hook.ps1) and [bash](../src/platform/unix/hook.bash) (what the shell tells SIECode) |
 | What agents do in the user's terminals: the `terminal` tool, what the user is asked, and carrying it out | [src/terminal/agents.rs](../src/terminal/agents.rs), [link](../src/terminal/link.rs) (from the agent's tool server to the window) |
-| Running a program in a terminal of its own, and which shell the terminals have | `platform::pty` for [Windows](../src/platform/windows/pty.rs) and [Linux](../src/platform/unix/pty.rs) |
+| Running a program in a terminal of its own, and which shell the terminals have | `platform::pty` for [Windows](../src/platform/windows/pty.rs) and [Linux](../src/platform/unix/pty.rs), with [streams](../src/platform/streams.rs) for what both share |
 
 ## Rules between the parts
 
@@ -115,10 +114,9 @@ Each function has one owner. Update these tables when a responsibility moves or 
 - **Project handling** owns confining paths, file operations, and checking and reverting changes. Every view of the interface uses this same owner for actions that change the project.
 - **Conversation and SIE memory** own search, saved messages, observations and context compaction. Keep a reference to the original material when the active context is compacted.
 - **Agent integrations** adapt the events of Codex, Claude Code and the local model to the application's use cases. Keep each service's protocol in its own adapter. Merge only events that mean the same thing. Keep each agent's session IDs and the meaning of its permission requests.
+- **The operating system** is called only in `src/platform`. A test fails for any other call.
 
 Keep the dependencies between presentation, storage and agents one-directional. Make the error and interruption path of a feature visible to its caller.
-
-- **The operating system** is called only in `src/platform`. A test fails for any other call.
 
 ## The window
 
@@ -142,7 +140,7 @@ Windows takes the graphics card away when its driver is updated or got stuck. Th
 
 A terminal window runs a script that removes itself, since each terminal program reads a command line its own way.
 
-macOS needs a `card`, a `window`, a `file_dialog` and `credentials` of its own.
+macOS needs a `card`, a `window`, a `file_dialog` and `credentials` of its own, and another way to list processes than `/proc`.
 
 ### Opening, minimizing and closing
 
@@ -298,17 +296,17 @@ The page's **Check** uses the same client. It starts the server, lists its tools
 
 The right panel ends with the project's terminals: **TERMINAL**, and those added in SETTINGS › TERMINALS, where they also get other names and another order (`terminal::names`, kept in `.siecode/terminals/terminals.json`). A name is also the name of the log, so `terminal::checked_name` refuses two that are alike. They belong to the project, not to a conversation, and their sections open and close like the others; with every section closed they sit at the bottom. The count in a section's heading is 1 while a command runs, else 0, and stands where CHANGES and ACTIVITY have theirs; a name too long for the room left of the signs ends in an ellipsis (`theme::section_heading`). A section is for quick commands, typed in [the field](#the-field-in-the-panel) at its end. The four corners in its heading show the same terminal over the whole window, where it is like any other. The terminal is SIECode's own, without a terminal library. Its parts, from the program to the window:
 
-1. **Pseudo console.** `pty::Pty` starts PowerShell in the project folder, attached to a Windows pseudo console and inside a job object, so everything it started ends with it. Two threads carry the bytes. The shell starts when its section is first opened.
+1. **Pseudo console.** On Windows `pty::Pty` starts PowerShell in the project folder, attached to a pseudo console and inside a job object, so everything it started ends with it. Two threads carry the bytes. The shell starts when its section is first opened.
 2. **Parser.** `terminal::parser` cuts the output into characters, control characters and escape sequences. What it does not know is skipped, never shown.
 3. **Screen.** `terminal::screen` is the grid of cells the program draws on, with colours and text styles, scroll regions, the alternate screen and the modes a program sets. Lines that leave the top are kept as history, 5,000 of them, packed as text with runs of style (`terminal::line`). A new width breaks the lines again. Then Windows' console repaints the screen itself. See [the width](#the-width).
-4. **View.** `desktop::terminal_view` draws the screen with the window's font and the theme's colours. Frames, blocks and braille are drawn as shapes (`glyphs`), so that they meet between lines. Characters that the window's font lacks come from the fonts of Windows, which are mapped from the disk and not loaded. It also owns selecting, copying, pasting and scrolling.
+4. **View.** `desktop::terminal_view` draws the screen with the window's font and the theme's colours. Frames, blocks and braille are drawn as shapes (`glyphs`), so that they meet between lines. Characters that the window's font lacks come from the system's fonts (`platform::fonts`), which are mapped from the disk and not loaded. It also owns selecting, copying, pasting and scrolling.
 5. **Keys.** `terminal_view::keys` turns keys, pastes and the mouse into what the program expects. With the focus every key goes to the program, Esc and Tab too. A click elsewhere gives the focus back. Ctrl+C copies when something is selected and otherwise reaches the program.
 6. **Commands and their end.** The user's own prompt and profile are used. `hook.ps1` makes PowerShell write unseen marks (OSC 133 and 9;9) that tell which command starts, that it ended, its exit code and the folder. The panel shows them, and closing the window asks while a command runs. PowerShell remembers where its prompt stood and would draw over it after a new width, so the next key is preceded by F24, which the hook answers by drawing the prompt again.
 7. **Agents.** `terminal::log` keeps what the terminal showed as plain text in `.siecode/terminals/<name>.log`, at most 512 KB. Agents read it, and with the user's permission they [work in the terminal](#agents-in-the-terminals).
 
 Stop ends the shell and everything it started, and starts it again in the same folder. After `exit`, Enter starts it again. A terminal that nobody looks at takes in its output without making the window draw.
 
-The parser, the screen, the log and the view call nothing of the operating system. The view still needs another source for missing characters on macOS and Linux.
+The parser, the screen, the log and the view call nothing of the operating system.
 
 ### On Linux
 

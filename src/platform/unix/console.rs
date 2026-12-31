@@ -3,13 +3,12 @@
 
 //! A window of the user's own terminal program, for what the user does outside SIECode: installing
 //! an agent, signing in to it, or talking to it there.
-use super::process::quoted;
+use super::process::{quoted, set_free};
 use std::fmt::Write as _;
 use std::io::{Error, Result, Write as _};
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 /// Terminal programs, and what stands before the program that they are to run. The first is the
 /// one that the user has chosen, where the desktop can tell.
@@ -85,15 +84,7 @@ fn open(script: &str, line: &str, chosen: Option<String>) -> Result<()> {
     });
     for (name, before) in chosen.into_iter().chain(TERMINALS) {
         let mut terminal = Command::new(name);
-        terminal
-            .args(before)
-            .arg(&script)
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Ok(mut child) = terminal.spawn() {
-            std::thread::spawn(move || child.wait());
+        if set_free(terminal.args(before).arg(&script)).is_ok() {
             return Ok(());
         }
     }

@@ -7,9 +7,10 @@
 use crate::platform::card::Card;
 use crate::platform::window::Handle;
 use egui::{
-    self, ColorImage, Rect, TextureId, TextureOptions, TexturesDelta,
+    self, Color32, ColorImage, Rect, TextureId, TextureOptions, TexturesDelta,
     epaint::{ClippedPrimitive, ImageData, ImageDelta, Mesh, Primitive},
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Result;
 use std::sync::Arc;
@@ -120,11 +121,21 @@ pub fn pixels(clip: Rect, scale: f32, [width, height]: [u32; 2]) -> [i32; 4] {
     ]
 }
 
+/// The colours of a picture, row by row and as many as its size says. The card reads that many.
+pub fn colours(image: &ImageData) -> Cow<'_, [Color32]> {
+    let colours = match image {
+        ImageData::Color(image) => Cow::from(&image.pixels),
+        ImageData::Font(image) => image.srgba_pixels(None).collect(),
+    };
+    assert_eq!(colours.len(), image.width() * image.height());
+    colours
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::platform::card::{TEST_SIZE as SIZE, test_window};
-    use egui::{Color32, Pos2, Stroke, pos2, vec2};
+    use egui::{Pos2, Stroke, pos2, vec2};
 
     const SCALE: f32 = 2.0;
 

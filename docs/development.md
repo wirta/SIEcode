@@ -48,7 +48,7 @@ When the parser or the way the map follows names changes, compare its connection
 
 The Windows smoke test for the local model uses Python as a test server. It checks the Rust release binary's streaming, continuing a conversation, an error response, reading, editing and reverting a large file, blocked commands, and reading an old SQLite archive. It says nothing about the quality of a real model.
 
-Check the use case of the changed feature on Windows. An agent startup test can check the program path and arguments with a test process. Actually continuing a conversation, the permission prompt and interruption are checked with that agent's own CLI. See the port's acceptance evidence in the [migration table](migration.md). In the results, say what you ran and what was left unverified.
+Check the use case of the changed feature on Windows, and on Linux when it touches `src/platform`. An agent startup test can check the program path and arguments with a test process. Actually continuing a conversation, the permission prompt and interruption are checked with that agent's own CLI. See the port's acceptance evidence in the [migration table](migration.md). In the results, say what you ran and what was left unverified.
 
 ## Benchmarks with a real model
 
