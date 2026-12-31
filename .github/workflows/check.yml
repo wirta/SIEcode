@@ -12,7 +12,8 @@ jobs:
     runs-on: ${{ matrix.system }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      # Older versions cannot fetch this repository, which names its commits with SHA-256.
+      - uses: actions/checkout@v7
       - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
       # The tests draw the window's frames in memory, for which Linux needs Mesa.
       - if: runner.os == 'Linux'
