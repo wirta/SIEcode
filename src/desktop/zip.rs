@@ -188,8 +188,10 @@ mod tests {
         let status = crate::platform::script(unpack).current_dir(&root).status();
         assert!(status.unwrap().success());
         for (name, content) in &files {
-            let read = std::fs::read(root.path().join("out").join(name)).unwrap();
-            assert!(read == *content, "{name}");
+            let read = std::fs::read(root.path().join("out").join(name));
+            let there = std::fs::read_dir(root.path().join("out"));
+            let there: Vec<_> = there.unwrap().flatten().map(|it| it.file_name()).collect();
+            assert!(read.is_ok_and(|read| read == *content), "{name}: {there:?}");
         }
     }
 }

@@ -551,7 +551,8 @@ mod tests {
         terminal.send(b"cd sub\r");
         until(&terminal, |text| text.trim_end().ends_with("sub>"));
         assert!(terminal.folder().ends_with("sub"));
-        terminal.send("Write-Output ('a' + 'ä€'); cmd /c exit 3\r".as_bytes());
+        // Not every console takes a typed euro.
+        terminal.send("Write-Output ('aä' + [char]0x20AC); cmd /c exit 3\r".as_bytes());
         until(&terminal, |text| text.contains("\naä€\nExit code 3.\nPS "));
         // A program that asks gets the next line, and the terminal tells what runs.
         terminal.send(b"$name = Read-Host 'your name'; Write-Output ('hello ' + $name)\r");

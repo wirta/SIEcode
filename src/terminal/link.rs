@@ -185,7 +185,9 @@ mod tests {
 
     #[cfg(windows)]
     const COMMANDS: Commands = Commands {
-        fails: "'a' + 'ä€'; cmd /c exit 3",
+        // A console takes only the typed characters that its keyboard and code page have, and
+        // not every computer has a euro there.
+        fails: "'aä' + [char]0x20AC; cmd /c exit 3",
         silent: "$null = 1",
         never: "'never'",
         counts: "1..90 | % { \"line $_\"; Start-Sleep 1 }",
