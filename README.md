@@ -370,10 +370,19 @@ took 0.2 s.
 `siecode.exe`. It is a single program with nothing to install. The zip also holds the license
 and the licenses of the font and the libraries built into it.
 
-**Download (Linux, 64-bit, X11 or XWayland):** get `siecode-VERSION-linux-x64.tar.gz` from the same
-page. It needs glibc 2.35 or newer, as in Ubuntu 22.04. Unpack it and run `./install.sh`, which
-puts SIECode in your menu and in `~/.local/bin`. `./install.sh --remove` takes it away again and
-leaves your settings. You can also run `siecode gui` from the unpacked folder without installing.
+**Install (Linux, 64-bit, X11 or XWayland):** run this in a terminal. The same command updates SIECode
+later.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wirta/SIEcode/main/assets/linux/install.sh | sh
+```
+
+It gets the newest release, checks that the download is whole, and puts SIECode in your menu and in
+`~/.local/bin`, for your user only. With `| sh -s -- --remove` at the end instead of `| sh` it takes
+SIECode away again and leaves your settings. SIECode needs glibc 2.35 or newer, as in Ubuntu 22.04.
+
+You can also get `siecode-VERSION-linux-x64.tar.gz` from the Releases page and unpack it. Run
+`./install.sh` in it to install, or `./siecode gui` to use SIECode from that folder without installing.
 
 Git is used to show changes. Install and sign in to Codex or Claude Code with their own
 command-line tools; **SETTINGS → CLAUDE CODE** and **SETTINGS → CODEX** show whether each is
