@@ -170,7 +170,7 @@ impl Settings {
         self.server.as_deref().unwrap_or(&self.model.server_url)
     }
 
-    /// Save the settings, and a newly typed API key in Windows Credential Manager.
+    /// Save the settings, and a newly typed API key where the system keeps such.
     pub fn save(&mut self) -> Result<(), String> {
         let mut model = self.model.clone();
         if model.external {

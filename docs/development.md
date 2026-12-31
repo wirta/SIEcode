@@ -29,6 +29,7 @@ cargo test --locked
 cargo build --release --locked
 python tests/local_model_smoke.py
 python tests/model_server_smoke.py   # Linux
+python tests/keyring_smoke.py        # Linux
 python tests/legacy_review_smoke.py
 python tests/find_benchmark.py
 python tests/knowledge_checks.py

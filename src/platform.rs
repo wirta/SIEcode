@@ -24,14 +24,13 @@ pub struct Time {
 }
 
 /// What the user is asked for in a dialog.
-pub enum Wanted<'a> {
+pub enum Wanted {
     Folder,
     /// One file, or `several`: the name of the kind of files and the patterns they match, as in
     /// `*.png;*.jpg`.
-    #[cfg_attr(not(windows), expect(dead_code, reason = "there is no dialog yet"))]
     Files {
-        kind: &'a str,
-        patterns: &'a str,
+        kind: &'static str,
+        patterns: &'static str,
         several: bool,
     },
 }

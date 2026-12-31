@@ -37,6 +37,7 @@ pub struct Size {
 pub fn shell() -> Result<OsString> {
     const HOOK: &str = include_str!("hook.bash");
     let folder = crate::model_settings::app_folder().map_err(Error::other)?;
+    std::fs::create_dir_all(&folder)?;
     let file = folder.join("hook.bash");
     if std::fs::read(&file).ok().as_deref() != Some(HOOK.as_bytes()) {
         crate::safe_save::save(&file, HOOK.as_bytes())?;

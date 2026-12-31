@@ -37,7 +37,10 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | Drawing on the graphics card | `platform::card`: [direct3d](../src/platform/windows/direct3d.rs) with [declared](../src/platform/windows/direct3d/declared.rs) (what SIECode uses of Direct3D) and its [shaders](../src/platform/windows/direct3d.hlsl), and on Linux [opengl](../src/platform/unix/opengl.rs) |
 | The window's icon and handle | `platform::window` for [Windows](../src/platform/windows/window.rs) and [Linux](../src/platform/unix/window.rs) |
 | Opening pages, files and folders outside SIECode, and what a path in a link means | `platform::opener` for [Windows](../src/platform/windows/opener.rs) and [Linux](../src/platform/unix/opener.rs) |
-| The dialog for choosing files or a folder | [file_dialog](../src/platform/windows/file_dialog.rs), only on Windows so far |
+| The dialog for choosing files or a folder | `platform::file_dialog` for [Windows](../src/platform/windows/file_dialog.rs) and [Linux](../src/platform/unix/file_dialog.rs) |
+| The services of a Linux desktop, over D-Bus | [dbus](../src/platform/unix/dbus.rs) |
+| A terminal window for installing an agent, signing in to it or talking to it there | `platform::in_own_console`, on Linux in [console](../src/platform/unix/console.rs) |
+| Saving a session for analysis | [debug](../src/desktop/debug.rs), [zip](../src/desktop/zip.rs) |
 | The frame around a conversation: project, conversations, permission requests and footer. The title bar with full screen | [shell](../src/desktop/shell.rs), [titlebar](../src/desktop/titlebar.rs) |
 | The conversation: messages, tool steps and answers, with their links | [chat](../src/desktop/chat.rs), [link](../src/desktop/chat/link.rs) |
 | The message field, its attachments and the buttons beside it | [composer](../src/desktop/composer.rs) |
@@ -70,7 +73,7 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | The local agent's persistent working memory, archive and context compaction | [src/journal.rs](../src/journal.rs) |
 | The model server connection, streaming and assembling tool calls, and running llama-server | [src/local_model.rs](../src/local_model.rs) |
 | Model settings, importing the prototype's settings, and SIECode's own folder in the user's data (`app_folder`: `%LOCALAPPDATA%\SIECode` on Windows, `$XDG_DATA_HOME/siecode` or `~/.local/share/siecode` on Linux) | [src/model_settings.rs](../src/model_settings.rs) |
-| The API keys of external model servers, in Windows Credential Manager | [credentials](../src/platform/windows/credentials.rs) |
+| The API keys of external model servers | `platform::credentials`: Windows Credential Manager on [Windows](../src/platform/windows/credentials.rs), the desktop's keyring on [Linux](../src/platform/unix/credentials.rs) |
 | Listing source code, paged reading, structure and text search for the agent | [src/source_tools.rs](../src/source_tools.rs) |
 
 ### Files, the index and the map
@@ -130,7 +133,11 @@ Windows takes the graphics card away when its driver is updated or got stuck. Th
 
 **On Linux** the window is one of X11's, which Wayland desktops show through XWayland. `libEGL.so.1` is looked for only when a window opens, so the command line needs no graphics. Without a graphics card, or with `LIBGL_ALWAYS_SOFTWARE=1`, Mesa draws on the processor. The painter's tests draw in memory and need no screen.
 
-macOS needs a `card`, a `window` and a `pty` of its own.
+**The desktop's services** come over D-Bus, which `platform::dbus` speaks itself. The portal shows the dialog for files, over SIECode's window. The window goes on meanwhile, so what was chosen comes back through `Workspace::poll_dialog`, also on Windows, where the dialog keeps the window waiting. The Secret Service keeps the API keys. A key is remembered once it was read, because the server is asked every few seconds and a locked keyring would ask for its password each time. The keyring's questions are waited for, so the window stands still while one is open after **Save settings**. `tests/keyring_smoke.py` plays the keyring.
+
+A terminal window runs a script that removes itself, since each terminal program reads a command line its own way.
+
+macOS needs a `card`, a `window`, a `file_dialog` and `credentials` of its own.
 
 ### Opening, minimizing and closing
 

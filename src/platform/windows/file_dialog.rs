@@ -21,8 +21,13 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::core::{GUID, HRESULT, PCWSTR};
 
-/// Ask with a dialog over the active window. Nothing is chosen when it was cancelled.
-pub fn choose(title: &str, wanted: Wanted) -> Result<Vec<PathBuf>> {
+/// Ask with a dialog over the active window, and tell `done` what was chosen: nothing when it was
+/// cancelled. Windows keeps the window waiting meanwhile, so `done` is called before this returns.
+pub fn choose(title: &str, wanted: Wanted, done: impl FnOnce(Result<Vec<PathBuf>>)) {
+    done(ask(title, wanted));
+}
+
+fn ask(title: &str, wanted: Wanted) -> Result<Vec<PathBuf>> {
     let _com = Com::start()?;
     let dialog = Object::<Dialog>::from(|place| unsafe {
         let class = CLSCTX_INPROC_SERVER;

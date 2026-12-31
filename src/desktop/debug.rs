@@ -103,40 +103,36 @@ fn save(
 ) -> Result<PathBuf, String> {
     let stamp = super::clock().replace(':', "");
     let name = format!("siecode-session-{}-{stamp}", date());
-    let folder = std::env::temp_dir().join(&name);
-    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let written = (|| {
-        for (file, text) in files {
-            std::fs::write(folder.join(file), text).map_err(|error| error.to_string())?;
-        }
-        let traffic = project.join(".siecode/debug/agent-traffic.log");
-        if traffic.is_file() {
-            copy(&traffic, &folder.join("agent-traffic.log"))?;
-        }
-        let feedback = project.join(crate::memory::FEEDBACK);
-        if feedback.is_file() {
-            copy(&feedback, &folder.join("siecode-feedback.md"))?;
-        }
-        let checks = project.join(crate::edit_check::LOG);
-        if checks.is_file() {
-            copy(&checks, &folder.join("edit-check.log"))?;
-        }
-        for log in agent_logs(provider, session) {
-            let file = log.file_name().unwrap_or_default();
-            copy(&log, &folder.join(file))?;
-        }
-        let zip = desktop(project).join(format!("{name}.zip"));
-        crate::platform::zip_folder(&folder, &zip)?;
-        Ok(zip)
-    })();
-    let _ = std::fs::remove_dir_all(&folder);
-    written
-}
-
-fn copy(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::copy(from, to)
-        .map(|_| ())
-        .map_err(|error| format!("Cannot copy {}: {error}", from.display()))
+    let mut packed: Vec<(String, Vec<u8>)> = files
+        .iter()
+        .map(|(file, text)| ((*file).to_owned(), text.clone().into_bytes()))
+        .collect();
+    let logs = [
+        (
+            project.join(".siecode/debug/agent-traffic.log"),
+            "agent-traffic.log",
+        ),
+        (project.join(crate::memory::FEEDBACK), "siecode-feedback.md"),
+        (project.join(crate::edit_check::LOG), "edit-check.log"),
+    ];
+    let logs = logs.into_iter().filter(|(log, _)| log.is_file());
+    let logs = logs.map(|(log, name)| (log, name.to_owned()));
+    let sessions = agent_logs(provider, session).into_iter().map(|log| {
+        let name = log.file_name().unwrap_or_default().to_string_lossy();
+        (log.clone(), name.into_owned())
+    });
+    for (log, name) in logs.chain(sessions) {
+        let content = std::fs::read(&log)
+            .map_err(|error| format!("Cannot copy {}: {error}", log.display()))?;
+        packed.push((name, content));
+    }
+    let zip = desktop(project).join(format!("{name}.zip"));
+    if let Some(parent) = zip.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    crate::safe_save::save(&zip, &super::zip::pack(&packed)?)
+        .map_err(|error| format!("Could not write the zip: {error}"))?;
+    Ok(zip)
 }
 
 /// The agent's own record of the conversation: Claude Code's session file, or Codex's
@@ -178,17 +174,12 @@ fn agent_logs(provider: Provider, session: &str) -> Vec<PathBuf> {
     }
 }
 
-/// The user's Desktop, also when OneDrive keeps it, or else the project's debug folder.
+/// The user's Desktop, or else the project's debug folder.
 fn desktop(project: &Path) -> PathBuf {
-    [
-        std::env::home_dir(),
-        std::env::var_os("OneDrive").map(PathBuf::from),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|root| root.join("Desktop"))
-    .find(|folder| folder.is_dir())
-    .unwrap_or_else(|| project.join(".siecode/debug"))
+    crate::platform::desktops()
+        .into_iter()
+        .find(|folder| folder.is_dir())
+        .unwrap_or_else(|| project.join(".siecode/debug"))
 }
 
 fn date() -> String {

@@ -74,8 +74,3 @@ pub fn link_path(path: &str, project: Option<&Path>) -> Option<PathBuf> {
 pub fn on_network(_: &Path) -> bool {
     false
 }
-
-/// Pack a folder into a zip.
-pub fn zip_folder(_: &Path, _: &Path) -> Result<(), String> {
-    Err("Saving the session as a zip does not work on this system yet.".into())
-}

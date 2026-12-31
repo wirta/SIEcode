@@ -12,7 +12,7 @@ pub mod win32;
 pub mod window;
 
 pub use direct3d as card;
-pub use opener::{has_drive, link_path, on_network, open_file, open_page, zip_folder};
+pub use opener::{has_drive, link_path, on_network, open_file, open_page};
 pub use process::{
     Job, apart, end_descendants, hidden, in_own_console, leave_own_console, own_command,
     run_in_console, script, shell,
@@ -52,6 +52,16 @@ macro_rules! installer {
     };
 }
 pub(crate) use installer;
+
+/// How a full path starts that a text names, as a part of a pattern.
+pub const LINK_ROOTS: &str = r"[A-Za-z]:[\\/]";
+
+/// The folders that can be the user's Desktop. OneDrive may keep it.
+pub fn desktops() -> Vec<PathBuf> {
+    let drive = std::env::var_os("OneDrive").map(PathBuf::from);
+    let roots = [std::env::home_dir(), drive].into_iter().flatten();
+    roots.map(|root| root.join("Desktop")).collect()
+}
 
 /// Fonts for the characters that SIECode's own lack: symbols, then Chinese and Japanese, then
 /// Korean.

@@ -4,11 +4,20 @@
 //! What a window needs on X11 besides what winit does for all systems.
 use crate::artwork::Drawing;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
 use winit::platform::x11::WindowAttributesExtX11;
 use winit::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
 use winit::window::{Icon, Window, WindowAttributes};
+
+/// The number of SIECode's window once it is there, or zero. Dialogs of the desktop open over it.
+static SHOWN: AtomicU64 = AtomicU64::new(0);
+
+/// The number that X11 gave SIECode's window, if it has one.
+pub fn shown() -> Option<u64> {
+    Some(SHOWN.load(Ordering::Relaxed)).filter(|window| *window != 0)
+}
 
 /// The window as OpenGL takes it. Without a display it is `size` pixels of memory.
 #[derive(Clone, Copy)]
@@ -42,14 +51,17 @@ pub fn opened(window: &Window) -> Result<Handle, String> {
     let display = window.display_handle().map_err(|error| error.to_string())?;
     let handle = window.window_handle().map_err(|error| error.to_string())?;
     match (display.as_raw(), handle.as_raw()) {
-        (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(handle)) => Ok(Handle {
-            display: display
-                .display
-                .map_or(std::ptr::null_mut(), |it| it.as_ptr()),
-            window: handle.window,
-            visual: handle.visual_id,
-            size: window.inner_size().into(),
-        }),
+        (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(handle)) => {
+            SHOWN.store(handle.window, Ordering::Relaxed);
+            Ok(Handle {
+                display: display
+                    .display
+                    .map_or(std::ptr::null_mut(), |it| it.as_ptr()),
+                window: handle.window,
+                visual: handle.visual_id,
+                size: window.inner_size().into(),
+            })
+        }
         _ => Err("the window is not one of X11's".to_owned()),
     }
 }

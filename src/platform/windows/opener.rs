@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! What the user opens outside SIECode: links, files and their folders, and a packed folder.
+//! What the user opens outside SIECode: links, files and their folders.
 use super::win32::wide;
 use std::io;
 use std::os::windows::process::CommandExt;
@@ -80,25 +80,6 @@ pub fn on_network(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().starts_with(br"\\")
 }
 
-/// Pack a folder into a zip.
-pub fn zip_folder(folder: &Path, zip: &Path) -> Result<(), String> {
-    if let Some(parent) = zip.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let pack =
-        "Compress-Archive -LiteralPath $env:SIECODE_FROM -DestinationPath $env:SIECODE_TO -Force";
-    let status = super::script(pack)
-        .env("SIECODE_FROM", folder)
-        .env("SIECODE_TO", zip)
-        .status()
-        .map_err(|error| error.to_string())?;
-    if status.success() && zip.is_file() {
-        Ok(())
-    } else {
-        Err("Could not write the zip.".into())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,17 +89,5 @@ mod tests {
         let path = Path::new(r"D:\my, work\a b.md");
         assert_eq!(for_explorer(path, true), r#""D:\my, work\a b.md""#);
         assert_eq!(for_explorer(path, false), r#"/select,"D:\my, work\a b.md""#);
-    }
-
-    #[test]
-    fn a_folder_is_packed_and_a_missing_one_is_reported() {
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("It's a session");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("info.json"), "{}").unwrap();
-        let zip = root.path().join("saved/session.zip");
-        assert_eq!(zip_folder(&folder, &zip), Ok(()));
-        assert!(std::fs::read(&zip).unwrap().starts_with(b"PK"));
-        assert!(zip_folder(&root.path().join("missing"), &zip).is_err());
     }
 }

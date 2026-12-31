@@ -16,6 +16,7 @@ mod terminal_view;
 mod theme;
 mod titlebar;
 mod window;
+mod zip;
 
 use crate::local_agent::{Entry, Transcript};
 use crate::local_model::{Model, Problem, Progress};
@@ -392,6 +393,15 @@ struct Workspace {
     logo: Option<egui::TextureHandle>,
     toast: Option<(String, Instant)>,
     requested_scale: Option<f32>,
+    /// An open dialog for choosing files or a folder, and what they are for.
+    dialog: Option<(Purpose, mpsc::Receiver<std::io::Result<Vec<PathBuf>>>)>,
+}
+
+/// What files or a folder are chosen for.
+enum Purpose {
+    Project,
+    Images,
+    Model(settings::ModelFile),
 }
 
 /// Ask the user to confirm an action, listing what it concerns. True to act, false to cancel,
@@ -521,6 +531,7 @@ impl Workspace {
             self.requested_scale = None;
         }
         self.poll(ctx);
+        self.poll_dialog(ctx);
         self.poll_server();
         self.poll_models();
         self.watch_agent(ctx);
@@ -828,15 +839,57 @@ impl Workspace {
         }
     }
 
-    /// Let the user choose files or a folder; none when the dialog was cancelled or failed.
-    fn pick(&mut self, title: &str, wanted: Wanted) -> Vec<PathBuf> {
-        file_dialog::choose(title, wanted).unwrap_or_else(|error| {
-            self.fail(error.to_string());
-            Vec::new()
-        })
+    /// Let the user choose files or a folder with the system's dialog, one at a time. The window
+    /// may go on meanwhile, so what was chosen is taken by `poll_dialog`.
+    fn pick(&mut self, ctx: &egui::Context, title: &'static str, wanted: Wanted, purpose: Purpose) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        self.dialog = Some((purpose, receiver));
+        let ctx = ctx.clone();
+        file_dialog::choose(title, wanted, move |chosen| {
+            let _ = sender.send(chosen);
+            ctx.request_repaint();
+        });
     }
 
-    fn browse_model_file(&mut self, file: settings::ModelFile) {
+    /// Use what was chosen in a dialog; nothing when it was cancelled.
+    fn poll_dialog(&mut self, ctx: &egui::Context) {
+        let answer = match &self.dialog {
+            Some((_, receiver)) => receiver.try_recv(),
+            None => return,
+        };
+        let chosen = match answer {
+            Ok(chosen) => chosen,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Ok(Vec::new()),
+        };
+        let Some((purpose, _)) = self.dialog.take() else {
+            return;
+        };
+        let mut paths = chosen.unwrap_or_else(|error| {
+            self.fail(error.to_string());
+            Vec::new()
+        });
+        if paths.is_empty() {
+            return;
+        }
+        match purpose {
+            Purpose::Images => self.attach(paths),
+            Purpose::Model(file) => self.use_model_file(file, paths.remove(0)),
+            // The user may have given the agent work while the dialog was open.
+            Purpose::Project if self.busy() => {
+                self.fail("Work has started meanwhile. Open the project when it has ended.");
+            }
+            Purpose::Project => match project_directory(paths.remove(0)) {
+                Ok(project) => self.set_project(ctx, project),
+                Err(error) => self.fail(error),
+            },
+        }
+    }
+
+    fn browse_model_file(&mut self, ctx: &egui::Context, file: settings::ModelFile) {
         use settings::ModelFile;
         let (title, kind, patterns) = match file {
             ModelFile::Executable => (
@@ -852,9 +905,11 @@ impl Workspace {
             patterns,
             several: false,
         };
-        let Some(path) = self.pick(title, wanted).pop() else {
-            return;
-        };
+        self.pick(ctx, title, wanted, Purpose::Model(file));
+    }
+
+    fn use_model_file(&mut self, file: settings::ModelFile, path: PathBuf) {
+        use settings::ModelFile;
         let model = &mut self.preferences.model;
         *match file {
             ModelFile::Executable => &mut model.executable,
@@ -863,14 +918,14 @@ impl Workspace {
         } = path;
     }
 
-    fn attach_images(&mut self) {
+    fn attach_images(&mut self, ctx: &egui::Context) {
         let wanted = Wanted::Files {
             kind: "Images",
             patterns: "*.png;*.jpg;*.jpeg;*.bmp",
             several: true,
         };
-        let paths = self.pick("Attach PNG, JPEG, or BMP images", wanted);
-        self.attach(paths);
+        let title = "Attach PNG, JPEG, or BMP images";
+        self.pick(ctx, title, wanted, Purpose::Images);
     }
 
     /// Attach the images on the clipboard: a copied picture, or image files copied in a file
@@ -909,13 +964,12 @@ impl Workspace {
     }
 
     fn open_project(&mut self, ctx: &egui::Context) {
-        let Some(folder) = self.pick("Open SIECode project", Wanted::Folder).pop() else {
-            return;
-        };
-        match project_directory(folder) {
-            Ok(project) => self.set_project(ctx, project),
-            Err(error) => self.fail(error),
-        }
+        self.pick(
+            ctx,
+            "Open SIECode project",
+            Wanted::Folder,
+            Purpose::Project,
+        );
     }
 
     fn set_project(&mut self, ctx: &egui::Context, project: PathBuf) {
@@ -1940,7 +1994,7 @@ impl Workspace {
                 Ok(()) => self.toast("Prototype settings imported. Save to keep them."),
                 Err(error) => self.fail(error),
             },
-            Some(Action::Browse(file)) => self.browse_model_file(file),
+            Some(Action::Browse(file)) => self.browse_model_file(ctx, file),
             Some(Action::Start) => self.start_server(ctx),
             Some(Action::Stop) => self.stop_server(),
             Some(Action::CheckSetup) => {

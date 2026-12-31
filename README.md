@@ -360,8 +360,8 @@ took 0.2 s.
 | Part | Windows | Linux, macOS |
 | --- | --- | --- |
 | Map, history and MCP server | Tested | Linux: works on the command line and passes the tests. macOS: not built yet. |
-| Local agent (`siecode ask`) | Tested | Linux: works, with a llama-server that SIECode starts or one that already runs. API keys come only from `SIECODE_LLAMA_API_KEY` so far. |
-| Desktop app and terminals | Tested | Linux: the window works on X11, with bash in the terminals. Choosing files in a dialog, saving API keys, installing the agents from Settings and saving a session as a zip do not work yet. Start it with `siecode gui --project FOLDER`. macOS: planned. |
+| Local agent (`siecode ask`) | Tested | Linux: works, with a llama-server that SIECode starts or one that already runs. |
+| Desktop app and terminals | Tested | Linux: the window works on X11, with bash in the terminals. Dialogs for files need `xdg-desktop-portal`, and saved API keys a keyring such as GNOME Keyring, KWallet or KeePassXC. There is no package yet. macOS: planned. |
 
 ## Getting started
 
@@ -606,7 +606,7 @@ connection**. SIECode reads the model's context size from the server and fits th
 it. It uses the model the server has loaded; if there are several, choose one beside **SETTINGS**. The
 four fields for picking words are here too, and the server decides those left empty.
 
-The key is kept in Windows Credential Manager, not in the settings file. The connection is unencrypted
+The key is kept in Windows Credential Manager or the Linux desktop's keyring, not in the settings file. The connection is unencrypted
 HTTP, so SIECode accepts only addresses on your local network or a VPN such as Tailscale.
 
 ### On the command line

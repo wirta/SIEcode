@@ -73,7 +73,7 @@ impl Workspace {
             .on_hover_text("Attach an image, or paste one with Ctrl+V")
             .clicked()
         {
-            self.attach_images();
+            self.attach_images(&ctx);
         }
         let right = actions.min_rect().left() - theme::GAP;
         let area = Rect::from_min_max(

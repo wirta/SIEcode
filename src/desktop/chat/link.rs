@@ -4,7 +4,7 @@
 //! Links in an answer: finding them in its text, what they mean on this computer and opening
 //! them. An answer's pictures name their files the same way.
 use crate::desktop::theme;
-use crate::platform::{has_drive, link_path, on_network};
+use crate::platform::{LINK_ROOTS, has_drive, link_path, on_network};
 use egui::{
     self, Stroke,
     text::{LayoutJob, TextFormat},
@@ -14,24 +14,30 @@ use std::sync::LazyLock;
 
 /// A markdown target between its brackets, with a title it may have. One in angle brackets may
 /// have spaces, and so may a path on this computer, which agents write without them.
-const TARGET: &str = r#"(<[^<>\n]+>|(?:[^()\s]|\([^()\s]*\))+|(?:file:|/?[A-Za-z]:[\\/])(?:[^()<>"\n]|\([^()\n]*\))+?)(?:\s+"[^"\n]*")?"#;
+static TARGET: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        r#"(<[^<>\n]+>|(?:[^()\s]|\([^()\s]*\))+|(?:file:|/?(?:{LINK_ROOTS}))(?:[^()<>"\n]|\([^()\n]*\))+?)(?:\s+"[^"\n]*")?"#
+    )
+});
 
 /// Markdown images, `![text](target)`.
 static IMAGE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(&format!(r"!\[([^\]\n]*)\]\({TARGET}\)")).expect("valid image pattern")
+    let target = &*TARGET;
+    regex::Regex::new(&format!(r"!\[([^\]\n]*)\]\({target}\)")).expect("valid image pattern")
 });
 
 /// Markdown links, `[text](target)`.
 static WRITTEN: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(&format!(r"\[([^\]\n]+)\]\({TARGET}\)")).expect("valid link pattern")
+    let target = &*TARGET;
+    regex::Regex::new(&format!(r"\[([^\]\n]+)\]\({target}\)")).expect("valid link pattern")
 });
 
-/// Links that stand in the text as they are: web and file URLs and absolute Windows paths. In
-/// angle brackets they may have spaces.
+/// Links that stand in the text as they are: web and file URLs and full paths. In angle brackets
+/// they may have spaces.
 static BARE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
-        r#"<((?:(?:https?|file)://|[A-Za-z]:[\\/])[^<>\n]+)>|(?:https?|file)://[^\s<>"'`]+|\b[A-Za-z]:[\\/][^\s<>"'`|*?]*"#,
-    )
+    regex::Regex::new(&format!(
+        r#"<((?:(?:https?|file)://|{LINK_ROOTS})[^<>\n]+)>|(?:https?|file)://[^\s<>"'`]+|(?P<path>(?:{LINK_ROOTS})[^\s<>"'`|*?]*)"#
+    ))
     .expect("valid link pattern")
 });
 
@@ -64,7 +70,13 @@ pub(super) fn written(text: &str) -> Option<Link<'_>> {
 
 /// The first link that stands in a text as it is.
 fn bare(text: &str) -> Option<Link<'_>> {
-    let found = BARE.captures(text)?;
+    // A path is not the rest of a longer word or path.
+    let found = BARE.captures_iter(text).find(|found| {
+        found.name("path").is_none_or(|path| {
+            let before = text[..path.start()].chars().next_back();
+            !before.is_some_and(|it| it.is_alphanumeric() || "_-./~".contains(it))
+        })
+    })?;
     let whole = found.get(0)?;
     if let Some(inside) = found.get(1) {
         return Some(Link {
@@ -405,6 +417,28 @@ mod tests {
             describe("https://a.io/b:1", Some(&project)),
             "https://a.io/b:1"
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn full_paths_in_a_text_are_links() {
+        let text = "In /home/me/a.rs:12, ~/b.md (/tmp/c/). Not src/usr/lib, and/or, 1/2, </div> or /help. \
+                    See `/etc/hosts` and </home/my work/d.md>.";
+        let (line, targets) = linked(text, false);
+        let wanted = [
+            "/home/me/a.rs:12",
+            "~/b.md",
+            "/tmp/c/",
+            "/etc/hosts",
+            "/home/my work/d.md",
+        ];
+        assert_eq!(targets, wanted);
+        assert_eq!(
+            line,
+            text.replace("</home/my work/d.md>", "/home/my work/d.md")
+        );
+        let (_, targets) = linked("[a](/home/my work/a.md) [b](/src/b.rs)", false);
+        assert_eq!(targets, ["/home/my work/a.md", "/src/b.rs"]);
     }
 
     #[cfg(not(windows))]

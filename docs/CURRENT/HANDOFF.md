@@ -161,13 +161,13 @@ Earlier results are in performance: the
 
 ## Next
 
-1. **Linux**, on the branch `linux-support`. Done: the command line, `src/platform`, programs and
-   what they start, the terminals with bash, starting llama-server, and the window on X11 with a
-   painter on OpenGL. Next are the file dialog, saved API keys, installing and signing in to the
-   agents, the session export, plain Linux paths as links, and then a package. The user decided on
-   31 December 2026 to use `winit`, `egui-winit` and `arboard` as on Windows, and to write all
-   else in SIECode. **The branch has not been run on Windows yet**, only checked by the compiler:
-   the clipboard, links, the painter's split and the bridge's tests changed there too.
+1. **Linux**, on the branch `linux-support`. The command line, the terminals with bash, the window
+   on X11 and the desktop's services work. Next is the release: a `tar.gz`, then an AppImage and
+   the AUR, with the licences of the libraries. The user decided on 31 December 2026 to use
+   `winit`, `egui-winit` and `arboard` as on Windows, and to write all else in SIECode. **The
+   branch has not been run on Windows yet**, only checked by the compiler: the clipboard, links,
+   the painter's split, the file dialog's answer, the session's zip and the bridge's tests changed
+   there too.
 2. **macOS.** It shares `src/platform/unix`, but finds processes in `/proc`, which macOS lacks.
 
 ## Postponed by the user's agreement

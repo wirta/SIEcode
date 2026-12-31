@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! SIECode on Linux and macOS.
+mod console;
 pub mod credentials;
+mod dbus;
 pub mod file_dialog;
 mod opener;
 pub mod opengl;
@@ -10,7 +12,8 @@ mod process;
 pub mod pty;
 pub mod window;
 
-pub use opener::{has_drive, link_path, on_network, open_file, open_page, zip_folder};
+pub use console::{in_own_console, run_in_console};
+pub use opener::{has_drive, link_path, on_network, open_file, open_page};
 pub use opengl as card;
 pub use process::{Job, apart, end_descendants, hidden, own_command, quoted, script, shell};
 
@@ -39,8 +42,7 @@ pub const EXPANDS: &[char] = &['!'];
 pub const PROGRAM_FILES: &str = "*";
 
 /// Where SIECode says that a model server's key is kept.
-pub const KEY_STORE: &str =
-    "The key cannot be saved on this system yet: set SIECODE_LLAMA_API_KEY.";
+pub const KEY_STORE: &str = "The key is kept in the desktop's keyring for this address.";
 
 /// The line of a terminal that runs an official installer. Its script has this address, without
 /// the ending that tells the system.
@@ -54,16 +56,30 @@ pub(crate) use installer;
 /// SIECode has a console only when it was started from one, which stays.
 pub fn leave_own_console() {}
 
-/// Start the command in a terminal window of its own. SIECode opens none here yet, so the user
-/// is told what to run.
-pub fn in_own_console(command: std::process::Command) -> Result<()> {
-    let words = std::iter::once(command.get_program()).chain(command.get_args());
-    let words: Vec<String> = words.map(|word| quoted(&word.to_string_lossy())).collect();
-    run_in_console(&words.join(" "))
-}
+/// How a full path starts that a text names, as a part of a pattern. A slash alone means many
+/// other things, so only the folders that a system has are known. Agents may name a path of
+/// Windows here too.
+pub const LINK_ROOTS: &str = r"[A-Za-z]:[\\/]|(?:~|/(?:Users|Volumes|etc|home|media|mnt|opt|proc|root|run|srv|tmp|usr|var))/";
 
-pub fn run_in_console(line: &str) -> Result<()> {
-    Err(Error::other(format!("Run this in a terminal: {line}")))
+/// The folder that is the user's Desktop, which has its name in the user's language.
+pub fn desktops() -> Vec<PathBuf> {
+    let Some(home) = std::env::home_dir() else {
+        return Vec::new();
+    };
+    let settings = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let settings = settings.unwrap_or_else(|| home.join(".config"));
+    let text = std::fs::read_to_string(settings.join("user-dirs.dirs")).unwrap_or_default();
+    let named = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("XDG_DESKTOP_DIR="));
+    let named = named.map(|value| {
+        let value = value.trim_matches('"');
+        match value.strip_prefix("$HOME/") {
+            Some(rest) => home.join(rest),
+            None => value.into(),
+        }
+    });
+    named.into_iter().chain([home.join("Desktop")]).collect()
 }
 
 /// Fonts for the characters that SIECode's own lack: symbols, then Chinese, Japanese and Korean.
