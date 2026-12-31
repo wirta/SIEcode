@@ -299,8 +299,10 @@ fn command(call: &Call) -> Option<String> {
     field(call, "command")
 }
 
+/// Whether a call asks the map. SIECode's other tool, the terminals, is told apart by its name.
 fn is_map(call: &Call) -> bool {
-    call.name == "map" || call.name.ends_with("__map") || call.name.contains("siecode")
+    let siecode = call.name.contains("siecode") && !call.name.ends_with("terminal");
+    call.name == "map" || call.name.ends_with("__map") || siecode
 }
 
 fn reads_history(call: &Call) -> bool {
@@ -1174,6 +1176,14 @@ mod tests {
         ));
         assert!(measured.contains("vendor folder rule") && measured.contains("results []"));
         assert_eq!(measure(&[], None), None);
+        // Claude Code names both of SIECode's tools after it, and only one is the map.
+        let start = r#"{"operation":"run","command":"npm start"}"#;
+        let terminal = [call("mcp__siecode__terminal", start, "...")];
+        let measured = measure(&terminal, None).unwrap();
+        assert!(
+            measured.starts_with("1 tool calls, 0 of them to the map, 0 text"),
+            "{measured}"
+        );
         let result = |text: &str| failed(&call("run", "{}", text));
         assert!(!result(r#"{"exit_code":0,"stdout":"ok"}"#));
         assert!(result(r#"{"status":"failed","exitCode":null}"#));

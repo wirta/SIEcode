@@ -11,6 +11,7 @@ use base64::Engine as _;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::time::Instant;
 
 /// How many lines that left the screen are kept for scrolling back.
 const HISTORY: usize = 5_000;
@@ -218,6 +219,8 @@ pub struct Screen {
     prompt: Option<Prompt>,
     /// The command the shell runs now, as it told.
     pub command: Option<String>,
+    /// When the last command started.
+    pub began: Instant,
     /// How many commands the shell has started.
     pub commands: usize,
     /// The last command has written something. The line where that starts is marked.
@@ -249,6 +252,7 @@ impl Screen {
             last: ' ',
             prompt: None,
             command: None,
+            began: Instant::now(),
             commands: 0,
             answered: false,
             code: None,
@@ -1038,6 +1042,7 @@ impl Screen {
                 }
             };
             self.command = Some(line.trim().to_owned());
+            self.began = Instant::now();
             self.commands += 1;
             self.answered = false;
             self.prompt = None;

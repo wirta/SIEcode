@@ -13,6 +13,51 @@ Record the test machine, versions, method, number of repeats, and the median and
 
 Private projects are mentioned here only in general terms, without their names, files or figures.
 
+## Code in `explain`, which was not kept, and where a terminal stands, 31 December 2026
+
+Trial builds of 0.20.1 whose `explain` also showed the code of a function of up to 60 lines, to spare
+the agent opening the file. **It was taken out again: no saving was proven, and the lighter model
+tended to use more.** Real agents worked on a copy of a large private C# project. Each run had its own
+copy and index. The answers were checked for the facts and lines that the source shows, and the edits
+by the resulting code.
+
+Claude Opus 5.6 (Claude Code 2.1.358), four questions about code, two injected bugs told by their
+symptoms, and a rename whose name is also in strings, 21 runs per build:
+
+| Build | All right | Total tokens | Excluding cache reads | Calls | Cost |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.20.1 | 20/21 | 1,477,664 | 391,235 | 163 | $4.20 |
+| Code without line numbers | 20/21 | 1,520,886 | 378,869 | 198 | $4.24 |
+| Code with line numbers | 21/21 | 1,444,019 | 375,175 | 147 | $4.00 |
+
+Without line numbers the agents read the same lines again to be able to cite them. With them the cost
+was 4.7% lower, but resampling the pairs gives from -11.2% to +1.6%.
+
+Claude Haiku 5.5, six tasks that name fewer symbols, 36 runs per build:
+
+| Build | All right | Total tokens | Calls to the map | Cost |
+| --- | ---: | ---: | ---: | ---: |
+| Without SIECode | 34/36 | 8,036,727 | 0 | $0.37 |
+| 0.20.1 | 32/36 | 5,964,817 | 41 | $0.30 |
+| Code with line numbers | 33/36 | 6,587,157 | 105 | $0.31 |
+
+- **SIECode against none:** 25.8% fewer tokens (resampled from -39.1% to -7.4%) and 18.1% lower cost
+  (from -29.5% to -4.1%). It did not make the answers better: 32 right against 34 is too close to tell.
+- **Code in `explain` against 0.20.1:** 10.4% more tokens, from -5.4% to +27.7%, and more than twice
+  the calls to the map.
+
+Codex had too few runs to decide anything. GPT-6.3-Astra (Codex CLI 0.180.0), 13 pairs without line
+numbers: all right in both, total tokens +1.5%, without cache reads -2.1%. GPT-6-Luna, four pairs with
+them: 2 right with 0.20.1 and 1 with the code, total tokens -4.2%. A first set of Codex's questions was
+thrown away. Its prompt said "do not run anything", so Codex read with the map alone and the new build
+looked far better than it is.
+
+**Where a terminal stands** was kept. One task with Claude in the running window, one run per build:
+start a server, say how long it has run, and clean up. 0.20.1 took 9 requests and 179,195 tokens, asked
+`ps` for the time and had to leave its terminal behind. The new build took 6 requests and 118,940
+tokens and removed it. In a recorded session Codex cut most answers of a terminal to their last 115 to
+600 characters, so where a terminal stands is the last line.
+
 ## The window's own drawing, 30 December 2026
 
 0.20.0 against 0.15.3's way of drawing. "Before" draws with `wgpu`, "after" with `desktop::direct3d`.

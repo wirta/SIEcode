@@ -20,12 +20,14 @@ pub const DESCRIPTION: &str = concat!(
     " in the project folder, where the user sees everything. Use them for servers, watchers and other programs \
 that keep running, instead of hidden background commands, and for what the user should see. run \
 types one command line and returns its output once it ends, or what it shows after wait seconds \
-while it keeps running. read shows the latest output of one terminal, or of all. type sends text to \
-the running program. stop presses Ctrl+C, and called again ends the shell with everything it started."
+while it keeps running. read shows the state and latest output of one terminal, or of all: whether it \
+is idle, or what runs there and for how long. type sends text to the running program. stop presses \
+Ctrl+C, and called again ends the shell with everything it started. remove takes away an idle \
+terminal: do it with those you opened once nobody needs them."
 );
-pub const OPERATIONS: &[&str] = &["run", "read", "type", "stop"];
-pub const NAME: &str = "A terminal's name; the first by default. run opens a new terminal for a \
-new name.";
+pub const OPERATIONS: &[&str] = &["run", "read", "type", "stop", "remove"];
+pub const NAME: &str = "A terminal's name; the first by default, but remove needs one. run opens a \
+new terminal for a new name.";
 pub const COMMAND: &str = concat!(
     "For run one line of ",
     crate::platform::terminal_shell!(),
@@ -47,8 +49,10 @@ const QUIET: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Operation {
     Run,
+    Read,
     Type,
     Stop,
+    Remove,
 }
 
 /// Something an agent wants done in a terminal.
@@ -68,6 +72,26 @@ pub struct Found {
     pub new: bool,
     /// The command that runs, whether an agent started it, and whether one has pressed Ctrl+C.
     pub running: Option<(String, bool, bool)>,
+    /// Something is typed at its prompt.
+    pub typing: bool,
+    /// An agent opened it, not the user.
+    pub by_agent: bool,
+    /// The project has no other.
+    pub only: bool,
+}
+
+impl Found {
+    /// Whether an agent may have it removed now, or why not.
+    pub fn removable(&self) -> Result<(), String> {
+        let name = &self.name;
+        Err(match &self.running {
+            _ if self.new => format!("No terminal is named {name}."),
+            Some((command, ..)) => format!("{name} is busy with `{command}`. Stop it first."),
+            None if self.typing => format!("The user is typing in {name}."),
+            None if self.only => format!("{name} is the project's only terminal, so it stays."),
+            None => return Ok(()),
+        })
+    }
 }
 
 /// The window that has the terminals. An empty name means the first.
@@ -76,6 +100,28 @@ pub trait Window {
     /// Open the terminal that was found for the user to see, with a shell that runs. `stop` ends
     /// everything in it first.
     fn lend(&self, name: &str, stop: bool) -> Result<Access, String>;
+    /// What the terminals show and where they stand, or the one named.
+    fn read(&self, name: &str) -> Result<String, String>;
+    /// Take the terminal away, if it is still removable.
+    fn remove(&self, name: &str) -> Result<(), String>;
+}
+
+/// What became of a request that was allowed.
+pub enum Admitted {
+    /// It is to be carried out in this terminal.
+    To(Access),
+    /// The window has done it, and this is what the agent is told.
+    Done(String),
+}
+
+impl Admitted {
+    /// Do what is left to do, and return what the agent is told.
+    pub fn carry_out(self, request: &Request, cancelled: &AtomicBool) -> Result<String, String> {
+        match self {
+            Self::To(access) => access.carry_out(request, cancelled),
+            Self::Done(told) => Ok(told),
+        }
+    }
 }
 
 impl Request {
@@ -83,8 +129,10 @@ impl Request {
         let text = |key: &str| arguments[key].as_str().unwrap_or_default();
         let operation = match text("operation") {
             "run" => Operation::Run,
+            "read" => Operation::Read,
             "type" => Operation::Type,
             "stop" => Operation::Stop,
+            "remove" => Operation::Remove,
             other => {
                 let all = OPERATIONS.join(", ");
                 return Err(format!("Unknown terminal operation: {other}. Use {all}."));
@@ -98,27 +146,52 @@ impl Request {
         if operation == Operation::Run && command.chars().any(char::is_control) {
             return Err("run takes one line. Join commands with ; or write a script file.".into());
         }
-        if operation != Operation::Stop && command.is_empty() {
+        if matches!(operation, Operation::Run | Operation::Type) && command.is_empty() {
             return Err("command is needed.".into());
+        }
+        let terminal = text("terminal").trim();
+        if operation == Operation::Remove && terminal.is_empty() {
+            return Err("Name the terminal to remove.".into());
         }
         if command.len() > LONGEST_COMMAND {
             return Err(format!("command is longer than {LONGEST_COMMAND} bytes."));
         }
         Ok(Self {
             operation,
-            terminal: text("terminal").trim().to_owned(),
+            terminal: terminal.to_owned(),
             command: command.to_owned(),
             wait: Duration::from_secs(arguments["wait"].as_u64().unwrap_or(10).clamp(1, 600)),
         })
     }
 
-    /// Get the terminal from the window, once the user or a rule has allowed the request.
+    /// Get the terminal from the window, once the user or a rule has allowed the request. What
+    /// needs no work in a terminal is done here.
     pub fn admit(
         &self,
         allow: &dyn Fn(permissions::Request<'_>) -> Result<(), String>,
         window: &dyn Window,
-    ) -> Result<Access, String> {
-        let Found { name, new, running } = window.find(&self.terminal)?;
+    ) -> Result<Admitted, String> {
+        if self.operation == Operation::Read {
+            return window.read(&self.terminal).map(Admitted::Done);
+        }
+        let found = window.find(&self.terminal)?;
+        if self.operation == Operation::Remove {
+            found.removable()?;
+            let name = &found.name;
+            // What an agent opened, it may remove.
+            if !found.by_agent {
+                allow(permissions::Request {
+                    title: &format!("Remove {name}"),
+                    details: "It is idle. Its shell ends and its section goes away.",
+                    kind: Kind::Single,
+                })?;
+            }
+            window.remove(name)?;
+            return Ok(Admitted::Done(format!("Removed {name}.")));
+        }
+        let Found {
+            name, new, running, ..
+        } = found;
         let mut stop = false;
         let (title, details, kind) = match (self.operation, &running) {
             (Operation::Run, Some((command, ..))) => {
@@ -132,16 +205,11 @@ impl Request {
                 Kind::Command(&self.command),
             ),
             (_, None) => return Err(format!("Nothing runs in {name}.")),
-            (Operation::Type, Some((command, ..))) => (
-                format!("Type in {name}, where `{command}` runs"),
-                self.command.escape_debug().to_string(),
-                Kind::Single,
-            ),
             (Operation::Stop, Some((command, own, interrupted))) => {
                 stop = *interrupted;
                 // What an agent started, it may stop.
                 if *own {
-                    return window.lend(&name, stop);
+                    return window.lend(&name, stop).map(Admitted::To);
                 }
                 (
                     format!("Stop what runs in {name}"),
@@ -149,6 +217,11 @@ impl Request {
                     Kind::Single,
                 )
             }
+            (_, Some((command, ..))) => (
+                format!("Type in {name}, where `{command}` runs"),
+                self.command.escape_debug().to_string(),
+                Kind::Single,
+            ),
         };
         allow(permissions::Request {
             title: &title,
@@ -161,7 +234,7 @@ impl Request {
                 "What runs in {name} changed while the user decided, so nothing was done."
             ));
         }
-        window.lend(&name, stop)
+        window.lend(&name, stop).map(Admitted::To)
     }
 }
 
@@ -169,7 +242,14 @@ impl Request {
 /// to which `way` leads.
 pub fn call(project: &Path, arguments: &Value, way: &str) -> Result<String, String> {
     match arguments["operation"].as_str() {
-        Some("read") => super::read(project, arguments["terminal"].as_str().unwrap_or_default()),
+        // Without the window there is still the log, but nobody to tell where a terminal stands.
+        Some("read") => link::ask(way, arguments).or_else(|_| {
+            super::read(
+                project,
+                arguments["terminal"].as_str().unwrap_or_default(),
+                &[],
+            )
+        }),
         _ => link::ask(way, arguments),
     }
 }
@@ -182,7 +262,10 @@ pub fn find<'a>(
     let terminals: Vec<_> = terminals.collect();
     let names: Vec<_> = terminals.iter().map(|it| it.name.clone()).collect();
     if let Some(place) = place(&names, name) {
-        return Ok(terminals[place].found());
+        return Ok(Found {
+            only: names.len() == 1,
+            ..terminals[place].found()
+        });
     }
     if names.len() >= MOST {
         let names = names.join(", ");
@@ -194,6 +277,9 @@ pub fn find<'a>(
         name: checked_name(name, &names)?,
         new: true,
         running: None,
+        typing: false,
+        by_agent: false,
+        only: false,
     })
 }
 
@@ -224,6 +310,7 @@ impl Access {
             Operation::Run => work.run(&request.command, request.wait),
             Operation::Type => work.write(&request.command, request.wait),
             Operation::Stop => work.stop(),
+            Operation::Read | Operation::Remove => unreachable!("done by Request::admit"),
         }
     }
 }

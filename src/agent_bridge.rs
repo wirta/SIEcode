@@ -1259,11 +1259,11 @@ fn admit_to_terminals(link: Option<&Link>, agent: &str, turn: &Turn<'_>) -> bool
         let allowed = (turn.approval)(request) && !turn.cancelled.load(Ordering::Acquire);
         allowed.then_some(()).ok_or(DECLINED.to_owned())
     };
-    let access = match turn.terminals {
+    let admitted = match turn.terminals {
         Some(window) => asked.request.admit(&allow, window),
         None => Err("There is no window with terminals.".into()),
     };
-    asked.answer(access);
+    asked.answer(admitted);
     true
 }
 

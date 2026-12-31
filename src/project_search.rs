@@ -494,7 +494,7 @@ fn sync_within(project: &Path, limits: &Limits, cancel: &AtomicBool) -> Result<I
     let removed = known.len();
     if removed > 0 {
         let tx = write(&mut db)?;
-        drop_gone(&tx, &known)?;
+        drop_gone(project, &tx, &known)?;
         tx.commit().map_err(error)?;
     }
     // Short transactions let the conversation be saved while a large project is indexed.
@@ -521,16 +521,28 @@ fn sync_within(project: &Path, limits: &Limits, cancel: &AtomicBool) -> Result<I
 }
 
 /// Take files that are gone from disk out of the index.
-fn drop_gone(tx: &Connection, gone: &HashMap<String, Known>) -> Result<(), String> {
+fn drop_gone(project: &Path, tx: &Connection, gone: &HashMap<String, Known>) -> Result<(), String> {
     for (path, Known { id, held, .. }) in gone {
         if *held == Held::Whole && edit_check::defines(path) {
-            keep_replaced(tx, path, now(), None)?;
+            keep_replaced(tx, path, gone_since(project, path), None)?;
         }
         forget(tx, *id)?;
         tx.execute("DELETE FROM source_files WHERE id = ?1", [id])
             .map_err(error)?;
     }
     Ok(())
+}
+
+/// The latest time a file that is gone can have gone at: when its folder last changed, or the
+/// nearest one above it that is still there. A file moved earlier is so not put down to the
+/// command that runs when the index notices.
+fn gone_since(project: &Path, path: &str) -> i64 {
+    let file = project.join(path);
+    let folders = file.ancestors().skip(1);
+    let folder = folders
+        .take_while(|folder| folder.starts_with(project))
+        .find_map(|folder| fs::metadata(folder).ok());
+    folder.map_or_else(now, |info| modified(&info).min(now()))
 }
 
 /// Put what a file holds now in the index, as much of it as it was given room for.

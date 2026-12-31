@@ -759,6 +759,32 @@ fn commands_that_changed_nothing_themselves_say_nothing() {
 }
 
 #[test]
+fn a_file_that_went_earlier_is_not_put_down_to_the_next_command() {
+    let drops = "class Rain\n{\n    int _drops;\n}\n";
+    let uses = "class More { void Run(Rain rain) { Field<int>(rain, \"_drops\"); } }\n";
+    let gone = || {
+        let root = indexed(&[("old/Rain.cs", drops), ("More.cs", uses)]);
+        fs::create_dir(root.path().join("new")).unwrap();
+        fs::rename(
+            root.path().join("old/Rain.cs"),
+            root.path().join("new/Rain.cs"),
+        )
+        .unwrap();
+        root
+    };
+    let (moved, removed) = (gone(), gone());
+    // Its folder went too, so the one above tells the time.
+    fs::remove_dir_all(removed.path().join("old")).unwrap();
+    fs::remove_dir_all(removed.path().join("new")).unwrap();
+    // Longer than the command ran and what the check allows for.
+    std::thread::sleep(super::SLACK + Duration::from_secs(1));
+    for root in [&moved, &removed] {
+        let event = command_event(root.path(), "python tools/x.py", false);
+        assert_eq!(told(&event), None);
+    }
+}
+
+#[test]
 fn a_command_over_several_files_gets_one_notice() {
     let root = indexed(&[
         ("Renderer.cs", RENDERER),

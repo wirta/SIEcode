@@ -5,7 +5,7 @@
 //! server of its own (`mcp`), which is another process. The window listens on this computer only,
 //! and the server it started for its agent knows the way and the secret. Each request is a
 //! connection with one line of JSON each way.
-use super::agents::{Access, Request};
+use super::agents::{Admitted, Request};
 use serde_json::{Value, json};
 use std::hash::{BuildHasher as _, RandomState};
 use std::io::{BufRead as _, BufReader, Read as _, Result, Write as _};
@@ -27,13 +27,13 @@ pub struct Link {
 /// A request that waits for the window to admit it.
 pub struct Asked {
     pub request: Request,
-    reply: Sender<std::result::Result<Access, String>>,
+    reply: Sender<std::result::Result<Admitted, String>>,
 }
 
 impl Asked {
-    pub fn answer(self, access: std::result::Result<Access, String>) {
+    pub fn answer(self, admitted: std::result::Result<Admitted, String>) {
         // The agent may have given up.
-        let _ = self.reply.send(access);
+        let _ = self.reply.send(admitted);
     }
 }
 
@@ -98,14 +98,14 @@ fn serve(
         return None;
     }
     let answer = Request::new(&message["arguments"]).and_then(|request| {
-        let (reply, access) = mpsc::channel();
+        let (reply, admitted) = mpsc::channel();
         let asked = Asked {
             request: request.clone(),
             reply,
         };
         let gone = |_| "SIECode ended the agent's connection.".to_owned();
         sender.send(asked).map_err(|_| gone(mpsc::RecvError))?;
-        access.recv().map_err(gone)??.carry_out(&request, closed)
+        admitted.recv().map_err(gone)??.carry_out(&request, closed)
     });
     let answer = match answer {
         Ok(text) => json!({"text": text}),
@@ -143,7 +143,7 @@ pub fn ask(way: &str, arguments: &Value) -> std::result::Result<String, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::agents::{Found, Window, find};
+    use super::super::agents::{Access, Found, Window, find};
     use super::super::{FIRST, Terminal};
     use super::*;
     use crate::permissions::Kind;
@@ -161,13 +161,29 @@ mod tests {
             let new = self.find(name)?.new;
             let mut terminals = self.1.borrow_mut();
             if new {
-                terminals.push(Terminal::new(self.0.path(), name, || {}));
+                let mut terminal = Terminal::new(self.0.path(), name, || {});
+                terminal.by_agent = true;
+                terminals.push(terminal);
             }
             let terminal = terminals.iter_mut().find(|it| it.name == name).unwrap();
             if stop {
                 terminal.stop();
             }
             terminal.lend()
+        }
+
+        fn read(&self, name: &str) -> std::result::Result<String, String> {
+            let terminals = self.1.borrow();
+            let names: Vec<_> = terminals.iter().map(|it| it.name.clone()).collect();
+            super::super::save_names(self.0.path(), &names)?;
+            let standings: Vec<_> = terminals.iter().map(Terminal::standing).collect();
+            super::super::read(self.0.path(), name, &standings)
+        }
+
+        fn remove(&self, name: &str) -> std::result::Result<(), String> {
+            self.find(name)?.removable()?;
+            self.1.borrow_mut().retain(|it| it.name != name);
+            Ok(())
         }
     }
 
@@ -264,6 +280,18 @@ mod tests {
             &["still runs in TERMINAL after 2 s. Output:\nline 1\n"],
         );
         told(ask("run", "", "ls", 1, true), &["Error: TERMINAL is busy"]);
+        told(
+            ask("read", "", "", 1, false),
+            &[
+                "TERMINAL:\n",
+                "\nTERMINAL: running `",
+                "s, started by an agent",
+            ],
+        );
+        told(
+            ask("remove", "terminal", "", 1, true),
+            &["Error: TERMINAL is busy", "Stop it first."],
+        );
         // What an agent started it may stop, without a question.
         let before = questions.borrow().len();
         told(ask("stop", "", "", 1, false), &["Ended in TERMINAL"]);
@@ -275,6 +303,10 @@ mod tests {
         told(
             ask("type", "", "world\n", 9, true),
             &["exit code 0.", "hello world"],
+        );
+        told(
+            ask("read", "", "", 1, false),
+            &["\nTERMINAL: idle, last exit code 0"],
         );
         // The program ended while the user decided: the text must not become a command.
         told(ask("run", "", COMMANDS.waits, 1, true), &["still runs"]);
@@ -292,6 +324,10 @@ mod tests {
         window.1.borrow_mut()[0].send(b"mine");
         std::thread::sleep(Duration::from_millis(600));
         told(ask("run", "", "2", 9, true), &["Error: The user is typing"]);
+        told(
+            ask("remove", "terminal", "", 1, true),
+            &["Error: The user is typing"],
+        );
         assert!(
             window.1.borrow()[0]
                 .state()
@@ -313,6 +349,13 @@ mod tests {
             ask("stop", "web server", "", 1, true),
             &["Everything in WEB SERVER"],
         );
+        // It is idle now, and what an agent opened it may remove, without a question.
+        told(
+            ask("remove", "web server", "", 1, false),
+            &["Removed WEB SERVER."],
+        );
+        assert_eq!(questions.borrow().len(), asked);
+        assert_eq!(window.1.borrow().len(), 1);
 
         let questions = questions.borrow();
         let has = |text: &str, rule: bool| questions.contains(&(text.to_owned(), rule));
@@ -322,6 +365,39 @@ mod tests {
         assert!(has(&typed, false), "{questions:?}");
         let opened = format!("Run in a new terminal, WEB SERVER: {deaf}");
         assert!(has(&opened, true), "{questions:?}");
+    }
+
+    #[test]
+    fn a_terminal_of_the_users_is_removed_only_with_their_yes() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = |name| Terminal::new(folder.path(), name, || {});
+        let terminals = vec![open(FIRST), open("MINE")];
+        let window = Terminals(folder, RefCell::new(terminals));
+        let questions = RefCell::new(Vec::new());
+        let remove = |name: &str, allowed: bool| {
+            let allow = |request: crate::permissions::Request<'_>| {
+                assert!(matches!(request.kind, Kind::Single));
+                questions.borrow_mut().push(request.title.to_owned());
+                allowed.then_some(()).ok_or("Declined.".to_owned())
+            };
+            let request = Request::new(&json!({"operation": "remove", "terminal": name}))?;
+            let admitted = request.admit(&allow, &window)?;
+            admitted.carry_out(&request, &AtomicBool::new(false))
+        };
+        assert!(remove("", true).unwrap_err().contains("Name the terminal"));
+        assert!(remove("other", true).unwrap_err().contains("No terminal"));
+        assert_eq!(remove("mine", false).unwrap_err(), "Declined.");
+        assert_eq!(window.1.borrow().len(), 2);
+        assert_eq!(remove("mine", true).unwrap(), "Removed MINE.");
+        assert_eq!(*questions.borrow(), ["Remove MINE", "Remove MINE"]);
+        // The last one stays, whoever asks.
+        assert!(remove("terminal", true).unwrap_err().contains("only"));
+        assert_eq!(window.1.borrow().len(), 1);
+        let read = window.read("").unwrap();
+        assert_eq!(
+            read,
+            "TERMINAL: nothing run yet.\nTERMINAL: idle, its shell not started yet"
+        );
     }
 
     #[test]

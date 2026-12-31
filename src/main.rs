@@ -40,6 +40,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, ExitStatus};
+use std::time::Duration;
 
 const HELP: &str = "SIECode
 
@@ -97,6 +98,16 @@ enum Action {
     Pending,
     Preview,
     Decide(file_review::Decision),
+}
+
+/// How long ago, or how long, in the fewest units that read well.
+fn span(time: Duration) -> String {
+    let seconds = time.as_secs();
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
+    }
 }
 
 /// Collapse whitespace and shorten a preview without splitting a UTF-8 character.

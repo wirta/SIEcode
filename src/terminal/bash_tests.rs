@@ -102,7 +102,7 @@ fn a_terminal_runs_bash_and_agents_can_read_it() {
     until(&terminal, |text| text.contains("\nkey q\n"));
 
     std::thread::sleep(SAVE_EVERY * 2);
-    let read = read(root.path(), "terminal").unwrap();
+    let read = read(root.path(), "terminal", &[]).unwrap();
     assert!(read.contains("Exit code 3."), "{read}");
     assert!(read.contains("\nhello world\n"), "{read}");
     assert!(!read.contains('\u{1b}'), "{read}");

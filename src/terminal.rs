@@ -36,6 +36,9 @@ const COLUMNS: u16 = 120;
 const READ: usize = 12_000;
 /// Where the terminals are kept in the project.
 const FOLDER: &str = ".siecode/terminals";
+/// The names of all of them, and of those that an agent opened.
+const NAMES: &str = "terminals.json";
+const BY_AGENTS: &str = "opened-by-agents.json";
 /// The terminal every project has.
 pub const FIRST: &str = "TERMINAL";
 /// The one that shows the model server. It belongs to the window, not to a project.
@@ -43,6 +46,8 @@ pub const SERVER: &str = "MODEL SERVER";
 
 pub struct Terminal {
     pub name: String,
+    /// An agent opened it, so an agent may remove it without asking.
+    pub by_agent: bool,
     project: PathBuf,
     /// The one program that the terminal shows, in place of a shell. It takes no keys, and the
     /// agents do not get to read it.
@@ -88,6 +93,7 @@ impl Terminal {
         };
         Self {
             name: name.to_owned(),
+            by_agent: false,
             project: project.to_owned(),
             program: None,
             pty: None,
@@ -220,11 +226,37 @@ impl Terminal {
             let own = state.agents == number;
             (command.clone(), own, state.interrupted == number)
         };
+        let typed = state.screen.typed();
         agents::Found {
             name: self.name.clone(),
             new: false,
             running: state.screen.command.as_ref().map(running),
+            typing: typed.is_some_and(|typed| !state.screen.typed_text(&typed).is_empty()),
+            by_agent: self.by_agent,
+            only: false,
         }
+    }
+
+    /// Where the terminal stands, by its name, as an agent that reads it is told.
+    pub fn standing(&self) -> (String, String) {
+        let state = self.state();
+        let screen = &state.screen;
+        let standing = match (&screen.command, screen.code) {
+            (Some(command), _) => {
+                let who = match state.agents == Some(screen.commands) {
+                    true => "an agent",
+                    false => "the user",
+                };
+                let command = crate::short_text(command, 200);
+                let time = crate::span(screen.began.elapsed());
+                format!("running `{command}` for {time}, started by {who}")
+            }
+            _ if state.start == 0 => "idle, its shell not started yet".to_owned(),
+            _ if !state.alive => "idle, its shell ended".to_owned(),
+            (None, Some(code)) => format!("idle, last exit code {code}"),
+            (None, None) => "idle".to_owned(),
+        };
+        (self.name.clone(), standing)
     }
 
     /// Let an agent's thread work in the terminal, whose shell starts if it does not run.
@@ -408,12 +440,21 @@ fn log_file(project: &Path, name: &str) -> PathBuf {
 
 /// The terminals of a project, by name and in the user's order.
 pub fn names(project: &Path) -> Vec<String> {
-    let path = project.join(FOLDER).join("terminals.json");
-    let kept = std::fs::read_to_string(path).ok();
-    let names: Option<Vec<String>> = kept.and_then(|text| serde_json::from_str(&text).ok());
-    names
-        .filter(|names| !names.is_empty())
-        .unwrap_or_else(|| vec![FIRST.to_owned()])
+    match kept_names(project, NAMES) {
+        names if names.is_empty() => vec![FIRST.to_owned()],
+        names => names,
+    }
+}
+
+/// Those of the terminals that an agent opened.
+pub fn opened_by_agents(project: &Path) -> Vec<String> {
+    kept_names(project, BY_AGENTS)
+}
+
+fn kept_names(project: &Path, file: &str) -> Vec<String> {
+    let kept = std::fs::read_to_string(project.join(FOLDER).join(file)).ok();
+    kept.and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
 /// Which of the terminals an agent means. Without a name it is the first.
@@ -452,7 +493,19 @@ pub fn checked_name(name: &str, others: &[String]) -> Result<String, String> {
 
 /// Keep the project's terminals.
 pub fn save_names(project: &Path, names: &[String]) -> Result<(), String> {
-    let path = project.join(FOLDER).join("terminals.json");
+    keep_names(project, NAMES, names)
+}
+
+/// Keep which of them an agent opened.
+pub fn save_opened_by_agents(project: &Path, names: &[String]) -> Result<(), String> {
+    if names == opened_by_agents(project) {
+        return Ok(());
+    }
+    keep_names(project, BY_AGENTS, names)
+}
+
+fn keep_names(project: &Path, file: &str, names: &[String]) -> Result<(), String> {
+    let path = project.join(FOLDER).join(file);
     let text = serde_json::to_vec_pretty(names).map_err(|error| error.to_string())?;
     crate::safe_save::save(&path, &text).map_err(|error| error.to_string())
 }
@@ -478,7 +531,8 @@ fn latest(text: &str) -> (&str, bool) {
 
 /// What the user's terminals show, for an agent: each terminal's latest output, or the one
 /// named. Commands stand after the shell's prompt, and a failed one ends with its exit code.
-pub fn read(project: &Path, name: &str) -> Result<String, String> {
+/// `standings` tells where each stands, from the window that has them.
+pub fn read(project: &Path, name: &str, standings: &[(String, String)]) -> Result<String, String> {
     let names = names(project);
     let wanted = if name.trim().is_empty() {
         0..names.len()
@@ -494,14 +548,17 @@ pub fn read(project: &Path, name: &str) -> Result<String, String> {
         let text = std::fs::read(log_file(project, name)).unwrap_or_default();
         let text = String::from_utf8_lossy(&text);
         let text = text.trim_end();
-        let _ = write!(answer, "{name}");
-        if text.is_empty() {
-            answer.push_str(": nothing run yet.\n\n");
-            continue;
-        }
         let (shown, whole) = latest(text);
         let which = if whole { "" } else { " (its latest output)" };
-        let _ = write!(answer, "{which}:\n{shown}\n\n");
+        let _ = match shown {
+            "" => writeln!(answer, "{name}: nothing run yet."),
+            shown => writeln!(answer, "{name}{which}:\n{shown}"),
+        };
+        // Last, since agents often keep only the end of what a terminal shows.
+        if let Some((_, standing)) = standings.iter().find(|(known, _)| known == name) {
+            let _ = writeln!(answer, "{name}: {standing}");
+        }
+        answer.push('\n');
     }
     Ok(answer.trim_end().to_owned())
 }
@@ -569,12 +626,12 @@ mod tests {
         until(&terminal, |text| text.contains("\nkey q\n"));
 
         std::thread::sleep(SAVE_EVERY * 2);
-        let read = read(root.path(), "terminal").unwrap();
+        let read = read(root.path(), "terminal", &[]).unwrap();
         assert!(read.starts_with("TERMINAL:\nPS "), "{read}");
         assert!(read.contains("Exit code 3."), "{read}");
         assert!(read.contains("\nhello world\n"), "{read}");
         assert!(!read.contains('\u{1b}'), "{read}");
-        assert!(super::read(root.path(), "other").is_err());
+        assert!(super::read(root.path(), "other", &[]).is_err());
     }
 
     #[cfg(windows)]

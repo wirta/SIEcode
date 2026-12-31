@@ -337,24 +337,26 @@ Known: what PowerShell laid out for 120 columns stays that wide in a wider view.
 
 ### Agents in the terminals
 
-The user decided on 30 December 2026 that agents may run commands in the terminals, so that they can set up servers and other things that keep running where the user sees them. Claude Code, Codex and the local agent get one tool, `terminal`, with `run`, `read`, `type` and `stop` (`terminal::agents`).
+The user decided on 30 December 2026 that agents may run commands in the terminals, so that they can set up servers and other things that keep running where the user sees them. Claude Code, Codex and the local agent get one tool, `terminal`, with `run`, `read`, `type`, `stop` and `remove` (`terminal::agents`).
 
 **The window owns the terminals and asks the user.** The tool server of Claude Code and Codex is another process (`siecode mcp`). It reaches the window over a connection on this computer only, with a secret that the window made for that agent (`terminal::link`, in the environment as `SIECODE_TERMINALS`). Without it, as in a client that the user started elsewhere, the tool only reads. The agents themselves are told not to ask about this tool, or the user would be asked twice.
 
 | Operation | Asked of the user |
 | --- | --- |
-| `read` | Nothing. It reads the log. |
+| `read` | Nothing. It reads the log, and the window tells where each terminal stands (`Terminal::standing`): idle with the last exit code, or what runs, for how long and who started it. That is the last line, since Codex often keeps only the end. |
 | `run` | As for any other command: once, always by a rule, or everything in the conversation |
 | `type` | Every time, since a rule cannot know what the text means to the program. Only "allow all in conversation" covers it. |
 | `stop` | Nothing for a command that an agent started. For the user's own it is asked. |
+| `remove` | Nothing for a terminal that an agent opened. For the user's own it is asked every time. |
 
-`Request::admit` decides this for every agent, and `Access::carry_out` does the work on the agent's thread:
+`Request::admit` decides this for every agent, and does `read` and `remove` itself. For the others `Access::carry_out` does the work on the agent's thread:
 
 - `run` takes one line, as the user's prompt is one. It types the line, and presses Enter only when the prompt shows exactly what was allowed. So a line that the user has begun is never run or lost: the agent is told to use another terminal.
 - The answer is what the command wrote (`Screen::output`) and its exit code. After `wait` seconds the agent is told that the command still runs.
 - A program that ended or changed while the user decided gets nothing, since the text would reach the shell.
 - `stop` presses Ctrl+C. Called again for the same command it ends the shell with everything it started.
 - A new name opens a new terminal, up to eight. The section opens by itself, so that nothing happens unseen.
+- `remove` needs a name and an idle terminal (`Found::removable`). It refuses one where something runs or is typed, and the project's last one. Who opened a terminal is kept in `.siecode/terminals/opened-by-agents.json`, so an agent can also clean up after an earlier session. A terminal that is not listed there is the user's. A program left in the background of a shell (`&`) does not count as running, and ends with it.
 - When the user stops the agent, what it started goes on, as it does for the user's own commands.
 
 ### The field in the panel
@@ -491,7 +493,7 @@ A line that writes the name after the definition's type or module names it plain
 
 ### After a command
 
-An edit tool says which file it changed and what the file held before. A command does not, and scripts, `sed` and `git apply` change code too. `edit_check::after_command` therefore updates the index and takes the code files whose time on disk lies within the command's run, with two seconds of slack. What they held before is the text that the index had. `project_search::keep_replaced` keeps each text that an update replaces for ten minutes in the table `source_replaced`, because a question about the map can update the index between the command and the check. It uses no agent's own report of changes, so it works alike for all three agents.
+An edit tool says which file it changed and what the file held before. A command does not, and scripts, `sed` and `git apply` change code too. `edit_check::after_command` therefore updates the index and takes the code files whose time on disk lies within the command's run, with two seconds of slack. What they held before is the text that the index had. `project_search::keep_replaced` keeps each text that an update replaces for ten minutes in the table `source_replaced`, because a question about the map can update the index between the command and the check. A file that is gone has no time of its own, so it counts as gone when its folder last changed (`project_search::gone_since`). Otherwise a file moved long before would be put down to the command that runs when the index notices. It uses no agent's own report of changes, so it works alike for all three agents.
 
 - `edit_check::command` first tells from the command whether it only reads, and then nothing is looked up.
 - A command that moves between versions, such as `git checkout` or `git stash`, brings the index up to date without a notice, since it changes files on both sides of a name.

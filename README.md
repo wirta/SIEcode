@@ -510,8 +510,9 @@ among them.
   project and stay when you switch conversations.
 
 **The agents can use the terminals too.** They read what the terminals show, so you can ask about an
-error you see there. They can also run commands in them, answer a program and open new terminals, for
-example to start a development server. You are asked first, and see everything they do.
+error you see there, and are told what runs in each and for how long. They can also run commands in
+them, answer a program and open new terminals, for example to start a development server. You are
+asked first, and see everything they do.
 
 **MODEL SERVER** above the terminals appears when SIECode starts the model server, and shows what the
 server writes. If the server ends by itself, its section stays so that you can see why.
@@ -528,8 +529,8 @@ them, and you can remove them there. Some things have rules of their own:
 - A command that chains, pipes or redirects is never covered by a saved rule.
 - SIECode's own map never asks, because it only reads.
 - In your terminals the same rules apply to an agent's commands. Text that it types to a running
-  program is asked about every time. It may stop what an agent started there, but not your own program
-  without asking.
+  program is asked about every time. It may stop what an agent started there, and remove an idle
+  terminal that an agent opened. For your own program or terminal it asks.
 
 ### Changes
 

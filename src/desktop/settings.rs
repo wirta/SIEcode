@@ -926,7 +926,7 @@ impl Settings {
         );
         notice(
             ui,
-            "Agents can read what the terminals show, so you can ask them about an error you see there. They can also run commands in them and open new ones. You are asked first, as for their other commands, and see everything they do.",
+            "Agents can read what the terminals show, so you can ask them about an error you see there. They can also run commands in them and open new ones. You are asked first, as for their other commands, and see everything they do. An idle terminal that an agent opened it may remove without asking.",
         );
         notice(
             ui,

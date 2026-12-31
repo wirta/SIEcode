@@ -1,7 +1,22 @@
-# SIECode handoff: 0.20.1
+# SIECode handoff: 0.20.2
 
 Where the work stands. The [architecture](../architecture.md) names the owners and explains each
 rule, and [performance](../performance.md) holds the measurements.
+
+## What 0.20.2 brings
+
+From a review by Codex after a day's work in a large C# project:
+
+- **Agents see where a terminal stands** when they read it, and `remove` takes away an idle one. For
+  one that the user opened they ask ([architecture](../architecture.md#agents-in-the-terminals)).
+- **The edit check** no longer puts a file that was moved or deleted earlier down to the next command.
+  Known: it still does when that command changes something else in the same folder.
+- **The debug log** counted Claude Code's calls to the terminals as calls to the map, so its map
+  counts up to 0.20.1 are too high for Claude Code. Codex's are right.
+
+**Tried and not kept:** the code of a function in the answer of `explain`. Real agents saved nothing
+that could be proven ([performance](../performance.md)). The work is kept with its tests in the local
+branch `explain-code`: `git cherry-pick explain-code` brings it back.
 
 ## What 0.20.1 brought
 
@@ -84,6 +99,16 @@ numbers, and from the project's folder ([architecture](../architecture.md#links-
   after a compaction the agents are told where the work stands.
 
 `code_parser::VERSION` is 6, so a project indexed before 0.15.0 is indexed again on its first question.
+
+## Verification of 0.20.2
+
+On 1 January 2027, on Arch Linux: formatting and Clippy are clean, 285 Rust tests pass with nine
+ignored, and so do the smoke checks and the knowledge, search and impact checks. No library was added.
+In a window on a virtual screen, with a stand-in for Claude Code: reading, running and removing in the
+terminals, both answers to the question, and who opened a terminal after a restart.
+
+Not verified: Windows, and real Codex in the terminals. The self-test of `left_behind_benchmark.py`
+fails on this computer, with 0.20.1 too, because its .NET 8 cannot read `.slnx`.
 
 ## Verification of 0.20.1
 
@@ -192,7 +217,7 @@ Earlier results are in performance: the
 ## Next
 
 1. **Linux:** an AppImage and the AUR. The terminals know their folder and exit codes only with
-   bash. **Nobody has tried 0.20.1 in a running window on Windows**, only the tests ran there: look
+   bash. **Nobody has tried 0.20.1 or 0.20.2 in a running window on Windows**, only the tests of 0.20.1 ran there: look
    at the clipboard, links, the drawing, the file dialog, the session's zip and dragging the window.
 2. **macOS.** It shares `src/platform/unix`, but finds processes in `/proc`, which macOS lacks.
 

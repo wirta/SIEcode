@@ -138,6 +138,9 @@ enum Event {
     FindTerminal(String, mpsc::SyncSender<Result<Found, String>>),
     /// An agent takes a terminal in use, after ending what runs there if that is wanted.
     LendTerminal(String, bool, mpsc::SyncSender<Result<Access, String>>),
+    /// An agent asks where each terminal stands, or has one removed.
+    Standings(mpsc::SyncSender<Vec<(String, String)>>),
+    RemoveTerminal(String, mpsc::SyncSender<Result<(), String>>),
     /// The pending approval expired or was overtaken by a new instruction.
     Withdrawn,
     Changes(Vec<Change>),
@@ -1019,9 +1022,10 @@ impl Workspace {
         let title = window_title(Some(&project));
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         // The terminals belong to the project: the previous one's end with their commands.
+        let by_agents = terminal::opened_by_agents(&project);
         self.terminals = terminal::names(&project)
             .iter()
-            .map(|name| new_pane(ctx, &project, name))
+            .map(|name| new_pane(ctx, &project, name, by_agents.contains(name)))
             .collect();
         self.project = Some(project);
         self.sessions.clear();
@@ -1214,7 +1218,7 @@ impl Workspace {
                     report: &|progress| report(project, emit, progress),
                     approval: &|request| ask(project, &everything, control, emit, &request),
                     servers: &servers,
-                    terminals: Some(&Terminals(emit)),
+                    terminals: Some(&Terminals(emit, project)),
                 },
             )
             .map(Output::Answer)
@@ -1327,7 +1331,7 @@ impl Workspace {
                 },
                 output: &|id, text| emit(Event::Output(id.into(), text.into())),
                 approval: &|request| ask(project, &everything, control, emit, &request).allows(),
-                terminals: Some(&Terminals(emit)),
+                terminals: Some(&Terminals(emit, project)),
                 message: &|text| {
                     let mut said = said.borrow_mut();
                     said.push_str(text);
@@ -1605,6 +1609,17 @@ impl Workspace {
                 Ok(Event::LendTerminal(name, stop, reply)) => {
                     let _ = reply.send(self.lend_terminal(ctx, &name, stop));
                 }
+                Ok(Event::Standings(reply)) => {
+                    let terminals = self.terminals.iter().map(|pane| &pane.terminal);
+                    let _ = reply.send(terminals.map(Terminal::standing).collect());
+                }
+                Ok(Event::RemoveTerminal(name, reply)) => {
+                    let removable = self.find_terminal(&name).and_then(|it| it.removable());
+                    if removable.is_ok() {
+                        self.remove_terminal(&name);
+                    }
+                    let _ = reply.send(removable);
+                }
                 Ok(event) => self.receive(event),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.finish(ctx, Err("The background task ended unexpectedly.".into()));
@@ -1725,9 +1740,11 @@ impl Workspace {
                 self.remember_session(id);
                 self.chat.resume_at = reset.filter(|_| self.continuation_enabled());
             }
-            Event::Done(_) | Event::FindTerminal(..) | Event::LendTerminal(..) => {
-                unreachable!("handled by poll")
-            }
+            Event::Done(_)
+            | Event::FindTerminal(..)
+            | Event::LendTerminal(..)
+            | Event::Standings(_)
+            | Event::RemoveTerminal(..) => unreachable!("handled by poll"),
         }
     }
 
@@ -2065,13 +2082,9 @@ impl Workspace {
             Some(Action::ExportDebug) => self.export_debug(ctx),
             Some(Action::AddTerminal) => {
                 let name = terminal::next_name(&self.terminal_names());
-                self.add_terminal(ctx, name);
+                self.add_terminal(ctx, name, false);
             }
-            Some(Action::RemoveTerminal(name)) => {
-                // Its running command ends with it.
-                self.terminals.retain(|pane| pane.terminal.name != name);
-                self.save_terminals();
-            }
+            Some(Action::RemoveTerminal(name)) => self.remove_terminal(&name),
             Some(Action::RenameTerminal(old, new)) => {
                 if let Err(error) = self.rename_terminal(&old, &new) {
                     self.toast(error);
@@ -2209,11 +2222,17 @@ impl Workspace {
     }
 
     /// Give the project another terminal section, and keep it for the next time.
-    fn add_terminal(&mut self, ctx: &egui::Context, name: String) {
+    fn add_terminal(&mut self, ctx: &egui::Context, name: String, by_agent: bool) {
         if let Some(project) = &self.project {
-            self.terminals.push(new_pane(ctx, project, &name));
+            self.terminals.push(new_pane(ctx, project, &name, by_agent));
             self.save_terminals();
         }
+    }
+
+    /// Take a terminal away. What runs in it ends with it.
+    fn remove_terminal(&mut self, name: &str) {
+        self.terminals.retain(|pane| pane.terminal.name != name);
+        self.save_terminals();
     }
 
     fn rename_terminal(&mut self, old: &str, new: &str) -> Result<(), String> {
@@ -2239,7 +2258,7 @@ impl Workspace {
         stop: bool,
     ) -> Result<Access, String> {
         if self.find_terminal(name)?.new {
-            self.add_terminal(ctx, name.to_owned());
+            self.add_terminal(ctx, name.to_owned(), true);
         }
         let mut panes = self.terminals.iter_mut();
         let pane = panes.find(|pane| pane.terminal.name == name);
@@ -2251,11 +2270,17 @@ impl Workspace {
         pane.terminal.lend()
     }
 
-    /// Keep the terminals' names and their order.
+    /// Keep the terminals' names, their order and who opened them.
     fn save_terminals(&mut self) {
-        if let Some(project) = &self.project
-            && let Err(error) = terminal::save_names(project, &self.terminal_names())
-        {
+        let Some(project) = &self.project else {
+            return;
+        };
+        let opened = self.terminals.iter().map(|pane| &pane.terminal);
+        let opened = opened.filter(|terminal| terminal.by_agent);
+        let by_agents: Vec<_> = opened.map(|terminal| terminal.name.clone()).collect();
+        let saved = terminal::save_names(project, &self.terminal_names())
+            .and_then(|()| terminal::save_opened_by_agents(project, &by_agents));
+        if let Err(error) = saved {
             self.fail(error);
         }
     }
@@ -2309,8 +2334,10 @@ impl Workspace {
 }
 
 /// A terminal of the project, whose shell starts when its section is opened.
-fn new_pane(ctx: &egui::Context, project: &Path, name: &str) -> inspector::Pane {
-    inspector::Pane::new(Terminal::new(project, name, waker(ctx)))
+fn new_pane(ctx: &egui::Context, project: &Path, name: &str, by_agent: bool) -> inspector::Pane {
+    let mut terminal = Terminal::new(project, name, waker(ctx));
+    terminal.by_agent = by_agent;
+    inspector::Pane::new(terminal)
 }
 
 /// Has the window draw what another thread has got.
@@ -2414,7 +2441,7 @@ fn panel_edge(ui: &mut egui::Ui, screen: Rect, x: f32, id: &str) -> Option<Optio
 }
 
 /// The window's terminals for an agent's thread, which asks the window by events.
-struct Terminals<'a>(&'a dyn Fn(Event));
+struct Terminals<'a>(&'a dyn Fn(Event), &'a Path);
 
 impl Terminals<'_> {
     fn ask<T>(&self, event: impl FnOnce(mpsc::SyncSender<T>) -> Event) -> Result<T, String> {
@@ -2432,6 +2459,14 @@ impl agents::Window for Terminals<'_> {
 
     fn lend(&self, name: &str, stop: bool) -> Result<Access, String> {
         self.ask(|reply| Event::LendTerminal(name.into(), stop, reply))?
+    }
+
+    fn read(&self, name: &str) -> Result<String, String> {
+        terminal::read(self.1, name, &self.ask(Event::Standings)?)
+    }
+
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.ask(|reply| Event::RemoveTerminal(name.into(), reply))?
     }
 }
 

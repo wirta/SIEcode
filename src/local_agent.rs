@@ -1047,7 +1047,12 @@ fn execute(
             Ok(with_notice(result, notice))
         }
         "terminal" if text("operation") == Some("read") => {
-            crate::terminal::read(project, required("terminal")).map(|lines| json!({"lines":lines}))
+            let name = required("terminal");
+            let lines = match run.terminals {
+                Some(window) => window.read(name),
+                None => crate::terminal::read(project, name, &[]),
+            };
+            lines.map(|lines| json!({"lines":lines}))
         }
         "terminal" => {
             if !run.settings.commands {
@@ -1059,8 +1064,8 @@ fn execute(
             let request = agents::Request::new(&Value::Object(arguments.clone()))?;
             let allow =
                 |request: Request<'_>| approve(run, request.title, request.details, request.kind);
-            let access = request.admit(&allow, window)?;
-            let lines = access.carry_out(&request, run.cancelled)?;
+            let admitted = request.admit(&allow, window)?;
+            let lines = admitted.carry_out(&request, run.cancelled)?;
             Ok(json!({"lines":lines}))
         }
         "read_external" => {

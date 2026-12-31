@@ -3,6 +3,7 @@
 
 //! What the agent is doing now and what the conversation has done, above the event log.
 use super::inspector::{Activity, Level};
+use crate::span;
 use std::time::{Duration, Instant};
 
 /// A tool call that has not returned yet.
@@ -41,16 +42,6 @@ pub struct Overview {
     /// The time the finished turns took.
     working: Duration,
     tests: Vec<Test>,
-}
-
-/// How long ago, or how long, in the fewest units that read well.
-pub fn span(time: Duration) -> String {
-    let seconds = time.as_secs();
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
-    }
 }
 
 /// What a row of the overview shows; it is drawn like an event.
