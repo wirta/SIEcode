@@ -14,8 +14,6 @@ mod log;
 mod parser;
 pub mod screen;
 
-// Only the window draws them.
-#[cfg_attr(not(windows), allow(unused_imports))]
 pub use line::{Cell, Color, Style};
 
 use crate::platform::pty::{DRAW_PROMPT, Pty, Size, shell};

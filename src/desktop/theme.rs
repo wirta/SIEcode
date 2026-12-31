@@ -4,7 +4,7 @@
 //! Colours, type and controls shared by the whole window. The measurements come
 //! from the prototype's rendered page and the button fills from docs/SIECode.pdf.
 use crate::artwork::Drawing;
-use crate::platform::win32::map_file;
+use crate::platform::map_file;
 use egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Response,
     RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
@@ -306,9 +306,6 @@ fn visuals() -> egui::Visuals {
     visuals
 }
 
-/// Fonts that Windows has: symbols, then Chinese and Japanese, then Korean.
-const WINDOWS_FONTS: [&str; 3] = ["seguisym.ttf", "msyh.ttc", "malgun.ttf"];
-
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
@@ -317,16 +314,16 @@ fn install_fonts(ctx: &egui::Context) {
             "../../assets/VT323-Regular.ttf"
         ))),
     );
-    // Other fonts only supply the characters that VT323 lacks: egui's own, then Windows'.
+    // Other fonts only supply the characters that VT323 lacks: egui's own, then the
+    // system's.
     let mut names = vec!["VT323".to_owned()];
     names.extend(fonts.families[&FontFamily::Monospace].iter().cloned());
-    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    for name in WINDOWS_FONTS {
-        let file = std::path::Path::new(&windows).join("Fonts").join(name);
+    for file in crate::platform::fonts() {
         if let Ok(font) = map_file(&file) {
+            let name = file.to_string_lossy().into_owned();
             let font = Arc::new(egui::FontData::from_static(font));
-            fonts.font_data.insert(name.into(), font);
-            names.push(name.into());
+            fonts.font_data.insert(name.clone(), font);
+            names.push(name);
         }
     }
     fonts.families.insert(family(), names.clone());

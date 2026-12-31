@@ -361,7 +361,7 @@ took 0.2 s.
 | --- | --- | --- |
 | Map, history and MCP server | Tested | Linux: works on the command line and passes the tests. macOS: not built yet. |
 | Local agent (`siecode ask`) | Tested | Linux: works, with a llama-server that SIECode starts or one that already runs. API keys come only from `SIECODE_LLAMA_API_KEY` so far. |
-| Desktop app | Tested | In progress for Linux, planned for macOS. Its terminals already work in the tests on Linux, with bash. |
+| Desktop app and terminals | Tested | Linux: the window works on X11, with bash in the terminals. Choosing files in a dialog, saving API keys, installing the agents from Settings and saving a session as a zip do not work yet. Start it with `siecode gui --project FOLDER`. macOS: planned. |
 
 ## Getting started
 

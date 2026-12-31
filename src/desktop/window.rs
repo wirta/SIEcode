@@ -3,36 +3,34 @@
 
 //! SIECode's window: takes in what the user does, draws a frame when something changed, and
 //! otherwise sleeps.
-use crate::platform::direct3d::{self, Frame, Painter};
+use super::painter::{Frame, Painter};
+use crate::platform::{
+    card,
+    window::{self, Handle},
+};
 use egui::{self, ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
 use std::collections::HashSet;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::HWND;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{StartCause, WindowEvent};
+use winit::event::{ElementState, KeyEvent, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy};
-use winit::platform::windows::{
-    EventLoopBuilderExtWindows, IconExtWindows, WindowAttributesExtWindows,
-};
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{Icon, Window, WindowId};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+use winit::window::{Window, WindowId};
 
 const SIZE: LogicalSize<f64> = LogicalSize::new(1250.0, 800.0);
 const SMALLEST: LogicalSize<f64> = LogicalSize::new(750.0, 530.0);
-/// The icon's number in the program file, which `build.rs` gives it.
-const ICON: u16 = 1;
 
 /// Open a window and run until it closes. `start` makes what draws its frames.
 pub fn run<F: FnMut(&egui::Context)>(
     title: &str,
-    message_hook: fn(*const std::ffi::c_void) -> bool,
-    start: impl FnOnce(&egui::Context, HWND) -> F,
+    start: impl FnOnce(&egui::Context) -> F,
 ) -> Result<(), String> {
-    let mut builder = EventLoop::with_user_event();
-    builder.with_msg_hook(message_hook);
-    let events = builder.build().map_err(|error| error.to_string())?;
+    let events = EventLoop::with_user_event()
+        .build()
+        .map_err(|error| error.to_string())?;
     // Only the mouse over the window matters, not every movement of it.
     events.listen_device_events(DeviceEvents::Never);
     let mut running = Running {
@@ -73,13 +71,15 @@ struct Open<F> {
     info: ViewportInfo,
     painter: Painter,
     window: Window,
+    /// None when the system has no clipboard.
+    clipboard: Option<arboard::Clipboard>,
     /// It is hidden until it has something to show, so it does not flash white.
     visible: bool,
 }
 
 impl<S, F> Running<'_, S, F>
 where
-    S: FnOnce(&egui::Context, HWND) -> F,
+    S: FnOnce(&egui::Context) -> F,
     F: FnMut(&egui::Context),
 {
     fn open(&mut self, events: &ActiveEventLoop, start: S) -> Result<Open<F>, String> {
@@ -90,26 +90,16 @@ where
         // A window larger than the screen would not show its edges.
         let screen = monitor.map_or(SIZE, |monitor| monitor.size().to_logical(scale));
         let size = LogicalSize::new(SIZE.width.min(screen.width), SIZE.height.min(screen.height));
-        let icon = |side: f64| {
-            let side = (side * scale).round() as u32;
-            Icon::from_resource(ICON, Some((side, side).into())).ok()
-        };
         let wanted = Window::default_attributes()
             .with_title(self.title)
             .with_decorations(false)
             .with_inner_size(size)
             .with_min_inner_size(SMALLEST)
-            .with_visible(false)
-            .with_window_icon(icon(16.0))
-            .with_taskbar_icon(icon(32.0));
+            .with_visible(false);
         let window = events
-            .create_window(wanted)
+            .create_window(window::dress(wanted, scale))
             .map_err(|error| error.to_string())?;
-        let handle = window.window_handle().map_err(|error| error.to_string())?;
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return Err("the window is not one of Windows'".to_owned());
-        };
-        let handle = handle.hwnd.get() as HWND;
+        let handle: Handle = window::opened(&window)?;
 
         let ctx = egui::Context::default();
         // egui may lay a frame out a second time, when the first found new sizes.
@@ -130,17 +120,18 @@ where
             events,
             Some(window.scale_factor() as f32),
             events.system_theme(),
-            Some(direct3d::LARGEST),
+            Some(card::LARGEST),
         );
         let mut info = ViewportInfo::default();
         egui_winit::update_viewport_info(&mut info, &ctx, &window, true);
         Ok(Open {
-            draw: start(&ctx, handle),
+            draw: start(&ctx),
             ctx,
             input,
             info,
             painter: Painter::new(handle),
             window,
+            clipboard: arboard::Clipboard::new().ok(),
             visible: false,
         })
     }
@@ -163,7 +154,7 @@ where
         events.exit();
     }
 
-    /// Ask Windows for the next frame if its time has come, or else sleep until then.
+    /// Ask the system for the next frame if its time has come, or else sleep until then.
     fn plan(&mut self, events: &ActiveEventLoop) {
         let due = self.next.take_if(|at| *at <= Instant::now()).is_some();
         if due && let Some(open) = &self.open {
@@ -182,7 +173,7 @@ where
 
 impl<S, F> ApplicationHandler<Wanted> for Running<'_, S, F>
 where
-    S: FnOnce(&egui::Context, HWND) -> F,
+    S: FnOnce(&egui::Context) -> F,
     F: FnMut(&egui::Context),
 {
     fn resumed(&mut self, events: &ActiveEventLoop) {
@@ -225,10 +216,17 @@ where
                 open.info.events.push(ViewportEvent::Close);
                 true
             }
+            WindowEvent::KeyboardInput { event: key, .. }
+                if pastes(key, open.input.egui_input().modifiers) =>
+            {
+                super::PASTE.store(true, Ordering::Relaxed);
+                open.paste();
+                true
+            }
             _ => open.input.on_window_event(&open.window, &event).repaint,
         };
         match event {
-            // Windows shows the new size once this returns, so the frame has to be there.
+            // The system shows the new size once this returns, so the frame has to be there.
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => self.frame(events),
             _ if wanted => self.want(Instant::now()),
             _ => {}
@@ -248,6 +246,9 @@ impl<F: FnMut(&egui::Context)> Open<F> {
         let closing = self.info.close_requested();
         self.info.events.clear();
         let mut output = self.ctx.run(input, &mut self.draw);
+        for command in std::mem::take(&mut output.platform_output.commands) {
+            self.carry_out(command);
+        }
         self.input
             .handle_platform_output(&self.window, output.platform_output);
 
@@ -260,11 +261,11 @@ impl<F: FnMut(&egui::Context)> Open<F> {
             changes: &output.textures_delta,
         };
         let shown = self.painter.paint(&frame);
-        let shown = shown.map_err(|error| format!("Direct3D failed: {error}"))?;
+        let shown = shown.map_err(|error| format!("The window can't be drawn: {error}"))?;
         if !std::mem::replace(&mut self.visible, true) {
             self.window.set_visible(true);
         }
-        if !shown {
+        if !shown || self.info.minimized == Some(true) {
             // Nothing waited for the screen, so an animation would keep the processor busy.
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -282,13 +283,55 @@ impl<F: FnMut(&egui::Context)> Open<F> {
             &self.window,
             &mut asked,
         );
-        if asked.contains(&egui_winit::ActionRequested::Paste)
-            && let Some(text) = self.input.clipboard_text().filter(|text| !text.is_empty())
-        {
-            let paste = egui::Event::Paste(text.replace("\r\n", "\n"));
-            self.input.egui_input_mut().events.push(paste);
+        if asked.contains(&egui_winit::ActionRequested::Paste) {
+            self.paste();
             self.ctx.request_repaint();
         }
         Ok(!closing || stays)
     }
+
+    /// Give the interface the text on the clipboard. Copied image files have their names there
+    /// as text too, which nobody means to paste.
+    fn paste(&mut self) {
+        let Some(clipboard) = &mut self.clipboard else {
+            return;
+        };
+        if super::copied_images(clipboard).is_some() {
+            return;
+        }
+        if let Some(text) = clipboard.get_text().ok().filter(|text| !text.is_empty()) {
+            let paste = egui::Event::Paste(text.replace("\r\n", "\n"));
+            self.input.egui_input_mut().events.push(paste);
+        }
+    }
+
+    /// Do what the interface asks of the system. What fails here has nobody to tell.
+    fn carry_out(&mut self, command: egui::OutputCommand) {
+        match command {
+            egui::OutputCommand::CopyText(text) => {
+                if let Some(clipboard) = &mut self.clipboard {
+                    let _ = clipboard.set_text(text);
+                }
+            }
+            egui::OutputCommand::OpenUrl(link) => {
+                let _ = crate::platform::open_page(&link.url);
+            }
+            // The interface copies no pictures.
+            egui::OutputCommand::CopyImage(_) => {}
+        }
+    }
+}
+
+/// Whether a key asks to paste: Ctrl+V, Shift+Insert or a key made for it. In a keyboard layout
+/// without Latin letters it is the key where V is.
+fn pastes(key: &KeyEvent, held: egui::Modifiers) -> bool {
+    key.state == ElementState::Pressed
+        && match &key.logical_key {
+            Key::Named(NamedKey::Paste) => true,
+            Key::Named(NamedKey::Insert) => held.shift,
+            Key::Character(text) if text.is_ascii() => {
+                held.command && text.eq_ignore_ascii_case("v")
+            }
+            _ => held.command && key.physical_key == PhysicalKey::Code(KeyCode::KeyV),
+        }
 }

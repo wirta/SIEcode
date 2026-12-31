@@ -4,6 +4,7 @@
 //! Links in an answer: finding them in its text, what they mean on this computer and opening
 //! them. An answer's pictures name their files the same way.
 use crate::desktop::theme;
+use crate::platform::{has_drive, link_path, on_network};
 use egui::{
     self, Stroke,
     text::{LayoutJob, TextFormat},
@@ -201,60 +202,30 @@ fn is_web(target: &str) -> bool {
     target.starts_with("http://") || target.starts_with("https://")
 }
 
-/// A target's file or folder in the one form that Windows' programs take: absolute, with
-/// backslashes, and without a place in the file. A relative one starts at the project.
+/// A target's file or folder in the one form that the system's programs take: absolute, and
+/// without a place in the file. A relative one starts at the project.
 fn local_path(target: &str, project: Option<&Path>) -> Option<PathBuf> {
     let target = PLACE.replace(target, "");
     let scheme = target.get(..5).filter(|s| s.eq_ignore_ascii_case("file:"));
     let Some(scheme) = scheme else {
-        let path = whole_path(&target, project)?;
+        let path = link_path(&target, project)?;
         // A file's own name may have what looks like an escape, as downloaded files do.
         if !target.contains('%') || !on_network(&path) && path.exists() {
             return Some(path);
         }
-        return whole_path(&unescaped(&target)?, project);
+        return link_path(&unescaped(&target)?, project);
     };
     let place = unescaped(&target[scheme.len()..])?;
     let host = place.strip_prefix("//").unwrap_or_default();
-    let host = host.strip_prefix("localhost/").unwrap_or(host);
+    let own = host.strip_prefix("localhost");
+    let host = own.filter(|path| path.starts_with('/')).unwrap_or(host);
     match host {
         // file:C:/a, file:/C:/a, file:///C:/a and file://localhost/C:/a
-        "" => whole_path(&place, None),
-        rest if rest.starts_with('/') || has_drive(rest) => whole_path(rest, None),
+        "" => link_path(&place, None),
+        rest if rest.starts_with('/') || has_drive(rest) => link_path(rest, None),
         // file://server/share/a
-        rest => whole_path(&format!("//{rest}"), None),
+        rest => link_path(&format!("//{rest}"), None),
     }
-}
-
-/// Whether a path starts with a drive, such as `C:/`.
-fn has_drive(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() > 2
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && b"/\\".contains(&bytes[2])
-}
-
-fn whole_path(path: &str, project: Option<&Path>) -> Option<PathBuf> {
-    // A slash before the drive comes from a URL.
-    let rooted = path.trim_start_matches(['/', '\\']);
-    let path = if has_drive(rooted) {
-        PathBuf::from(rooted)
-    } else if path.starts_with("//") || path.starts_with(r"\\") {
-        PathBuf::from(path)
-    } else if rooted.is_empty() || rooted.contains(':') {
-        return None;
-    } else {
-        project?.join(rooted)
-    };
-    // Windows writes the separators, `.` and `..` its own way. This looks at no file.
-    std::path::absolute(path).ok()
-}
-
-/// Whether a path is on another computer. Only looking there tells that computer who the user
-/// is, so nothing does before the user clicks.
-fn on_network(path: &Path) -> bool {
-    path.as_os_str().as_encoded_bytes().starts_with(br"\\")
 }
 
 /// A URL's text with its percent escapes read. What is not an escape stays.
@@ -286,40 +257,32 @@ pub(super) fn describe(target: &str, project: Option<&Path>) -> String {
 }
 
 /// Files the chat opens with their own program. Anything else on this computer, such as a
-/// program or a script an answer names, is shown in Explorer instead of being run.
+/// program or a script an answer names, is shown in its folder instead of being run.
 const OPENED: [&str; 18] = [
     "htm", "html", "pdf", "png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "txt", "md", "log",
     "csv", "json", "xml", "yaml", "toml",
 ];
 
-/// What Explorer is started with to open a folder or a document with its program, or to show
-/// any other file selected. None when there is no such file: Explorer would open the user's
-/// own folder instead.
-fn for_explorer(path: &Path) -> Option<String> {
-    let shown = path.display();
+/// Whether a folder or a document is opened with its program, or any other file only shown. None
+/// when there is no such file.
+fn is_opened(path: &Path) -> Option<bool> {
     let extension = path.extension().unwrap_or_default().to_string_lossy();
-    let is_opened = OPENED.contains(&extension.to_ascii_lowercase().as_str());
-    let kind = path.metadata().ok()?;
-    Some(if kind.is_dir() || is_opened {
-        format!("\"{shown}\"")
-    } else {
-        format!("/select,\"{shown}\"")
-    })
+    let document = OPENED.contains(&extension.to_ascii_lowercase().as_str());
+    Some(path.metadata().ok()?.is_dir() || document)
 }
 
-/// Open a link's target: a web page in the browser, and what is on this computer with Explorer.
+/// Open a link's target: a web page in the browser, and what is on this computer with the
+/// program that the system has for it.
 pub(super) fn open(ctx: &egui::Context, target: &str, project: Option<&Path>) {
-    use std::os::windows::process::CommandExt;
     if is_web(target) {
         ctx.open_url(egui::OpenUrl::new_tab(target));
         return;
     }
-    let path = local_path(target, project);
-    if let Some(argument) = path.as_deref().and_then(for_explorer) {
-        // Explorer hands the file on and returns; its exit code says nothing about that.
-        let _ = std::process::Command::new("explorer.exe")
-            .raw_arg(argument)
-            .spawn();
+    let Some(path) = local_path(target, project) else {
+        return;
+    };
+    if let Some(opened) = is_opened(&path) {
+        let _ = crate::platform::open_file(&path, opened);
     }
 }
 
@@ -376,6 +339,7 @@ mod tests {
         assert_eq!(line, "a, b and d, D:/two words/e.md; [f](not a link)");
     }
 
+    #[cfg(windows)]
     #[test]
     fn every_way_to_write_a_path_becomes_the_one_windows_takes() {
         let project = Path::new(r"D:\work\app");
@@ -416,27 +380,24 @@ mod tests {
     }
 
     #[test]
-    fn explorer_opens_documents_and_only_shows_the_rest() {
+    fn documents_are_opened_and_the_rest_is_only_shown() {
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("my, työ (1)");
         std::fs::create_dir(&project).unwrap();
         for name in ["a b.md", "run.exe", "100%20.txt", "100 .txt"] {
             std::fs::write(project.join(name), "").unwrap();
         }
-        let start = |target: &str| for_explorer(&local_path(target, Some(&project)).unwrap());
-        let folder = project.display().to_string();
-        let quoted = |name: &str| format!("\"{folder}\\{name}\"");
-        assert_eq!(start("a%20b.md#top"), Some(quoted("a b.md")));
+        let start = |target: &str| {
+            let path = local_path(target, Some(&project)).unwrap();
+            is_opened(&path).map(|opened| (path, opened))
+        };
+        let file = |name: &str, opened| Some((project.join(name), opened));
+        assert_eq!(start("a%20b.md#top"), file("a b.md", true));
         // A file's own name comes before what its escapes would mean.
-        assert_eq!(start("100%20.txt"), Some(quoted("100%20.txt")));
-        assert_eq!(
-            start("run.exe"),
-            Some(format!("/select,{}", quoted("run.exe")))
-        );
-        assert_eq!(
-            start(&folder.replace('\\', "/")),
-            Some(format!("\"{folder}\""))
-        );
+        assert_eq!(start("100%20.txt"), file("100%20.txt", true));
+        assert_eq!(start("run.exe"), file("run.exe", false));
+        let folder = project.display().to_string().replace('\\', "/");
+        assert_eq!(start(&folder), Some((project.clone(), true)));
         assert_eq!(start("missing.md"), None);
         assert_eq!(start("a b.md\" /root,x"), None);
         assert!(describe("missing.md", Some(&project)).starts_with("Not found: "));
@@ -446,6 +407,59 @@ mod tests {
         );
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn every_way_to_write_a_path_becomes_the_file_it_names() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("app");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        for file in ["src/main.rs", "ä b.md"] {
+            std::fs::write(project.join(file), "").unwrap();
+        }
+        let main = project.join("src/main.rs");
+        let full = main.to_str().unwrap();
+        for target in [
+            "src/main.rs",
+            "./src/main.rs:42",
+            // From the project's root, as on the web.
+            "/src/main.rs:42:7",
+            full,
+            &format!("{full}:42-50"),
+            &format!("file://{full}#L42-L50"),
+            &format!("file://localhost{full}"),
+        ] {
+            assert_eq!(
+                local_path(target, Some(&project)),
+                Some(main.clone()),
+                "{target}"
+            );
+        }
+        let escaped = format!("file://{}/%C3%A4%20b.md", project.display());
+        assert_eq!(local_path(&escaped, None), Some(project.join("ä b.md")));
+        assert_eq!(
+            local_path("/no/such", Some(&project)),
+            Some("/no/such".into())
+        );
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(local_path("~/a.md", None), Some(home.join("a.md")));
+        for target in [
+            "mailto:a@b.io",
+            "",
+            "/",
+            "javascript:alert(1)",
+            "D:/x/y",
+            "//server/a.md",
+        ] {
+            assert_eq!(local_path(target, Some(&project)), None, "{target}");
+        }
+        let text = "One ![a](src/a%20b.png) ![b](</my pictures/b.png>) ![c](https://x.io/c.png)";
+        let (line, found) = pictures(text, Some(&project));
+        let wanted = [project.join("src/a b.png"), "/my pictures/b.png".into()];
+        assert_eq!(found, wanted);
+        assert_eq!(line, "One   [c](https://x.io/c.png)");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn pictures_come_only_from_this_computer() {
         let project = Path::new(r"D:\work");

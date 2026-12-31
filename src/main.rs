@@ -1,21 +1,15 @@
 // Copyright (C) 2026 Pursi Media Oy
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Until the window comes to the other systems, what only it uses is unused there.
-#![cfg_attr(not(windows), allow(dead_code))]
-
 mod agent;
-#[cfg(windows)]
 mod agent_bridge;
 mod agent_history;
 mod agent_process;
-#[cfg(windows)]
 mod artwork;
 mod brief;
 mod code_map;
 mod code_parser;
 mod data_outline;
-#[cfg(windows)]
 mod desktop;
 mod edit_check;
 mod file_review;
@@ -126,13 +120,7 @@ fn main() -> ExitCode {
 
 fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let Some(action) = args.next() else {
-        #[cfg(windows)]
         return open_desktop(None);
-        #[cfg(not(windows))]
-        {
-            println!("{HELP}");
-            return Ok(ExitCode::SUCCESS);
-        }
     };
     let action = match action.to_str() {
         Some("-h" | "--help" | "help") => {
@@ -185,7 +173,6 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             local_model::serve(&model_settings::ModelSettings::load()?.with_environment()?)?;
             return Ok(ExitCode::SUCCESS);
         }
-        #[cfg(windows)]
         Some("gui") => {
             let project = match args.next() {
                 None => None,
@@ -200,8 +187,6 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             };
             return open_desktop(project);
         }
-        #[cfg(not(windows))]
-        Some("gui") => return Err("The window works only on Windows so far.".into()),
         _ => return Err(format!("unknown command {action:?}. See --help.")),
     };
 
@@ -384,7 +369,6 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     }
 }
 
-#[cfg(windows)]
 fn open_desktop(project: Option<PathBuf>) -> Result<ExitCode, String> {
     desktop::run(project)?;
     Ok(ExitCode::SUCCESS)
@@ -512,13 +496,6 @@ mod tests {
     /// What differs between the systems is in `platform`, so that all else is written once.
     #[test]
     fn only_the_platform_calls_the_operating_system() {
-        // These parts of the window are still to be moved. Nothing is added here.
-        const LEFT: [&str; 4] = [
-            "desktop.rs",
-            "desktop/chat/link.rs",
-            "desktop/titlebar.rs",
-            "desktop/window.rs",
-        ];
         // Written in two parts, so that this list does not find itself.
         let calls = [
             concat!("windows", "_sys"),
@@ -540,7 +517,7 @@ mod tests {
                     if name != "platform" {
                         folders.push(path);
                     }
-                } else if name.ends_with(".rs") && !LEFT.contains(&name.as_str()) {
+                } else if name.ends_with(".rs") {
                     let text = std::fs::read_to_string(&path).unwrap();
                     if calls.iter().any(|call| text.contains(call)) {
                         found.push(name);

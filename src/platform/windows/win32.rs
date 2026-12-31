@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! What every call to Windows' own functions needs.
+use crate::platform::Time;
 use std::ffi::{OsStr, c_void};
 use std::fs::File;
 use std::io::{Error, Result};
@@ -41,11 +42,18 @@ pub fn quoted(word: &str) -> String {
 }
 
 /// The date and time as the user's clock shows them.
-pub fn local_time() -> SYSTEMTIME {
+pub fn local_time() -> Time {
     let mut now = SYSTEMTIME::default();
     // SAFETY: the call only writes the structure it is given.
     unsafe { GetLocalTime(&mut now) };
-    now
+    Time {
+        year: now.wYear.into(),
+        month: now.wMonth.into(),
+        day: now.wDay.into(),
+        hour: now.wHour.into(),
+        minute: now.wMinute.into(),
+        second: now.wSecond.into(),
+    }
 }
 
 /// A file as Windows itself keeps it: read when it is needed, and shared with the programs that

@@ -126,7 +126,7 @@ fn save(
             copy(&log, &folder.join(file))?;
         }
         let zip = desktop(project).join(format!("{name}.zip"));
-        zip_folder(&folder, &zip)?;
+        crate::platform::zip_folder(&folder, &zip)?;
         Ok(zip)
     })();
     let _ = std::fs::remove_dir_all(&folder);
@@ -180,50 +180,18 @@ fn agent_logs(provider: Provider, session: &str) -> Vec<PathBuf> {
 
 /// The user's Desktop, also when OneDrive keeps it, or else the project's debug folder.
 fn desktop(project: &Path) -> PathBuf {
-    ["USERPROFILE", "OneDrive"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .map(|root| PathBuf::from(root).join("Desktop"))
-        .find(|folder| folder.is_dir())
-        .unwrap_or_else(|| project.join(".siecode/debug"))
-}
-
-fn zip_folder(folder: &Path, zip: &Path) -> Result<(), String> {
-    if let Some(parent) = zip.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let pack =
-        "Compress-Archive -LiteralPath $env:SIECODE_FROM -DestinationPath $env:SIECODE_TO -Force";
-    let status = crate::platform::script(pack)
-        .env("SIECODE_FROM", folder)
-        .env("SIECODE_TO", zip)
-        .status()
-        .map_err(|error| error.to_string())?;
-    if status.success() && zip.is_file() {
-        Ok(())
-    } else {
-        Err("Could not write the zip.".into())
-    }
+    [
+        std::env::home_dir(),
+        std::env::var_os("OneDrive").map(PathBuf::from),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|root| root.join("Desktop"))
+    .find(|folder| folder.is_dir())
+    .unwrap_or_else(|| project.join(".siecode/debug"))
 }
 
 fn date() -> String {
-    let now = crate::platform::win32::local_time();
-    format!("{:04}{:02}{:02}", now.wYear, now.wMonth, now.wDay)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_folder_is_packed_and_a_missing_one_is_reported() {
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("It's a session");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("info.json"), "{}").unwrap();
-        let zip = root.path().join("saved/session.zip");
-        assert_eq!(zip_folder(&folder, &zip), Ok(()));
-        assert!(std::fs::read(&zip).unwrap().starts_with(b"PK"));
-        assert!(zip_folder(&root.path().join("missing"), &zip).is_err());
-    }
+    let now = crate::platform::local_time();
+    format!("{:04}{:02}{:02}", now.year, now.month, now.day)
 }

@@ -33,8 +33,11 @@ Each function has one owner. Update these tables when a responsibility moves or 
 | --- | --- |
 | Window state, background thread events, passing on permission requests and starting the model server | [src/desktop.rs](../src/desktop.rs) |
 | The window: its messages, when a frame is drawn, and closing it | [src/desktop/window.rs](../src/desktop/window.rs) |
-| Drawing a frame on the graphics card | [direct3d](../src/platform/windows/direct3d.rs), [declared](../src/platform/windows/direct3d/declared.rs) (what SIECode uses of Direct3D), [shaders](../src/platform/windows/direct3d.hlsl) |
-| Windows' dialog for choosing files or a folder | [file_dialog](../src/platform/windows/file_dialog.rs) |
+| The pictures of a frame, and drawing it again when the graphics card was lost | [src/desktop/painter.rs](../src/desktop/painter.rs) |
+| Drawing on the graphics card | `platform::card`: [direct3d](../src/platform/windows/direct3d.rs) with [declared](../src/platform/windows/direct3d/declared.rs) (what SIECode uses of Direct3D) and its [shaders](../src/platform/windows/direct3d.hlsl), and on Linux [opengl](../src/platform/unix/opengl.rs) |
+| The window's icon and handle | `platform::window` for [Windows](../src/platform/windows/window.rs) and [Linux](../src/platform/unix/window.rs) |
+| Opening pages, files and folders outside SIECode, and what a path in a link means | `platform::opener` for [Windows](../src/platform/windows/opener.rs) and [Linux](../src/platform/unix/opener.rs) |
+| The dialog for choosing files or a folder | [file_dialog](../src/platform/windows/file_dialog.rs), only on Windows so far |
 | The frame around a conversation: project, conversations, permission requests and footer. The title bar with full screen | [shell](../src/desktop/shell.rs), [titlebar](../src/desktop/titlebar.rs) |
 | The conversation: messages, tool steps and answers, with their links | [chat](../src/desktop/chat.rs), [link](../src/desktop/chat/link.rs) |
 | The message field, its attachments and the buttons beside it | [composer](../src/desktop/composer.rs) |
@@ -111,27 +114,29 @@ Each function has one owner. Update these tables when a responsibility moves or 
 
 Keep the dependencies between presentation, storage and agents one-directional. Make the error and interruption path of a feature visible to its caller.
 
-- **The operating system** is called only in `src/platform`. A test names the few parts of the window that still call Windows themselves, and fails for any other.
+- **The operating system** is called only in `src/platform`. A test fails for any other call.
 
 ## The window
 
 The window draws the prototype's three-panel layout with egui. A frame goes through three parts:
 
-1. **Window.** `desktop::window` runs the event loop on `winit`. It gives what the user does to egui, and draws a frame when egui or a background thread asks for one. Without a reason to draw it sleeps. A new size is drawn before Windows shows it, and the window stays hidden until its first frame is ready.
+1. **Window.** `desktop::window` runs the event loop on `winit`. It gives what the user does to egui, and draws a frame when egui or a background thread asks for one. Without a reason to draw it sleeps. A new size is drawn before the system shows it, and the window stays hidden until its first frame is ready. It also has the clipboard, and opens links.
 2. **Interface.** `Workspace::update` lays out the frame with egui, which turns it into triangles with a colour and a picture. The text is one of the pictures.
-3. **Painter.** `platform::direct3d` draws the triangles with Direct3D 11. `build.rs` compiles its two short shaders with the compiler that Windows has.
+3. **Painter.** `desktop::painter` keeps the pictures and has `platform::card` draw the triangles: with Direct3D 11 on Windows, whose two short shaders `build.rs` compiles with the compiler that Windows has, and with OpenGL ES 3.0 on Linux, whose driver compiles them when the window opens. The painter's tests are the same for both.
 
-The painter keeps one buffer for the corners and one for their order, writes them anew for each frame and only makes a larger one when they are full. **Do not make buffers for each frame.** Intel's driver keeps a little memory for each one that is made, also after it was given back. That is how windows up to 0.15.3, drawn by wgpu, could grow by hundreds of megabytes in a day of constant redrawing.
+The card keeps one buffer for the corners and one for their order, writes them anew for each frame and only makes a larger one when they are full. **Do not make buffers for each frame.** Intel's driver keeps a little memory for each one that is made, also after it was given back. That is how windows up to 0.15.3, drawn by wgpu, could grow by hundreds of megabytes in a day of constant redrawing.
 
 Windows takes the graphics card away when its driver is updated or got stuck. Then the painter starts on a new card, in the same way as for the first frame: the text comes from egui, and the other pictures are kept for this. Without a working card, or with `SIECODE_RENDERER=software`, Windows' own renderer draws on the processor.
 
-egui and winit also work on macOS and Linux. There `direct3d` needs a counterpart with the same `Painter` and `Frame`, and `window` another way to the icon and to the pasted image.
+**On Linux** the window is one of X11's, which Wayland desktops show through XWayland. `libEGL.so.1` is looked for only when a window opens, so the command line needs no graphics. Without a graphics card, or with `LIBGL_ALWAYS_SOFTWARE=1`, Mesa draws on the processor. The painter's tests draw in memory and need no screen.
+
+macOS needs a `card`, a `window` and a `pty` of its own.
 
 ### Opening, minimizing and closing
 
-`siecode.exe` stays a console program, so that its commands print in a terminal. When the window opens with a console of its own, as from Explorer, `desktop::leave_own_console` lets go of it and of its input and output handles, which would otherwise keep other programs from starting. The programs that SIECode starts get no console window (`platform::hidden`).
+`siecode.exe` stays a console program, so that its commands print in a terminal. When the window opens with a console of its own, as from Explorer, `platform::leave_own_console` lets go of it and of its input and output handles, which would otherwise keep other programs from starting. The programs that SIECode starts get no console window (`platform::hidden`).
 
-A minimized window has no size (`titlebar::keep_frame_while_minimized`), so it keeps its last frame. winit gives a window without the system's frame a small strip instead, and what was drawn into that was shown stretched when the window opened again.
+A minimized window has no size (`keep_frame_while_minimized` in `platform::window`, only on Windows), so it keeps its last frame. winit gives a window without the system's frame a small strip instead, and what was drawn into that was shown stretched when the window opened again.
 
 Closing the window while an agent works, a command runs in a terminal or the model server is starting asks first (`Workspace::jobs`).
 
@@ -151,15 +156,15 @@ The [VT323 font](../assets/VT323-Regular.ttf) is included under the [OFL license
 
 ### Images
 
-`local_model::read_images` checks attached images for every agent: the local model and Claude Code get them encoded, Codex gets their paths. The composer takes them from the file dialog or the clipboard. egui passes on a paste only when the clipboard holds text, so a winit message hook (`desktop::paste_hook`) notes Ctrl+V and Shift+Insert, and the composer reads a copied image or copied image files with arboard. A pasted picture is kept under its hash in `SIECode\pasted` in the local app data (`local_model::keep_image`, `model_settings::app_folder`), so the chat can show it again.
+`local_model::read_images` checks attached images for every agent: the local model and Claude Code get them encoded, Codex gets their paths. The composer takes them from the file dialog or the clipboard. egui passes on a paste only when the clipboard holds text, so the window notes Ctrl+V and Shift+Insert (`window::pastes`), and the composer reads a copied image or copied image files with arboard. A pasted picture is kept under its hash in `SIECode\pasted` in the local app data (`local_model::keep_image`, `model_settings::app_folder`), so the chat can show it again.
 
 `chat::markdown` draws an answer. A markdown image on this computer is drawn under its line, with its thumbnail kept in egui's memory. The diff, an opened image and a large terminal share `theme::full_view`.
 
 ### Links in an answer
 
-`chat::link` takes markdown links, web and file URLs, and absolute paths. A markdown link may also start at the project, such as `src/main.rs:42`. Agents write paths in many ways: `/C:/x`, `file:///C:/x`, with percent escapes, in angle brackets, or with a line after the name. `local_path` makes one Windows path of them all, and leaves out the line.
+`chat::link` takes markdown links, web and file URLs, and absolute paths. A markdown link may also start at the project, such as `src/main.rs:42`. Agents write paths in many ways: `/C:/x`, `file:///C:/x`, with percent escapes, in angle brackets, or with a line after the name. `local_path` makes one path of the system's form of them all (`platform::link_path`), and leaves out the line.
 
-A click opens a web page in the browser, and a folder or a document through Explorer. **Any other file is only selected in Explorer**, so a program that an answer names is never run. A file that is not there does nothing when clicked, and pointing at the link says that it was not found. Nothing looks at a path on another computer before the user clicks, since looking alone tells that computer who the user is.
+A click opens a web page in the browser, and a folder or a document with the system's program for it. **Any other file is only shown**, selected in Explorer or by its folder on Linux, so a program that an answer names is never run. A file that is not there does nothing when clicked, and pointing at the link says that it was not found. Nothing looks at a path on another computer before the user clicks, since looking alone tells that computer who the user is.
 
 ## Conversations and agents
 

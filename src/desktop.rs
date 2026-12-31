@@ -9,6 +9,7 @@ mod inspector;
 mod mascot;
 mod memory_map;
 mod overview;
+pub mod painter;
 mod settings;
 mod shell;
 mod terminal_view;
@@ -20,7 +21,7 @@ use crate::local_agent::{Entry, Transcript};
 use crate::local_model::{Model, Problem, Progress};
 use crate::model_settings::{Endpoint, ModelSettings};
 use crate::permissions::{self, Permission, Request};
-use crate::platform::file_dialog::{self, Wanted};
+use crate::platform::{Wanted, file_dialog};
 use crate::terminal::agents::{self, Access, Found};
 use crate::terminal::{self, Terminal};
 use crate::tool_servers::{self, client::Connections};
@@ -452,60 +453,26 @@ fn window_title(project: Option<&Path>) -> String {
 }
 
 pub fn run(project: Option<PathBuf>) -> Result<(), String> {
-    leave_own_console();
+    crate::platform::leave_own_console();
     let title = window_title(project.as_deref());
-    window::run(&title, paste_hook, move |ctx, window| {
-        titlebar::keep_frame_while_minimized(window);
+    window::run(&title, move |ctx| {
         let mut workspace = Workspace::open(ctx, project);
         move |ctx: &egui::Context| workspace.update(ctx)
     })
 }
 
-/// Set when Ctrl+V or Shift+Insert is pressed. egui hears of a paste only when the clipboard
-/// holds text, so the composer checks this for a copied image.
+/// Set by the window when Ctrl+V or Shift+Insert is pressed. egui hears of a paste only when the
+/// clipboard holds text, so the composer checks this for a copied image.
 static PASTE: AtomicBool = AtomicBool::new(false);
 
-/// SIECode is a console program, so that its commands print in a terminal. Started from
-/// Explorer or a shortcut, it gets a console of its own, which the window leaves empty; it is let
-/// go, and closes. A console shared with the terminal SIECode was started from stays. Programs
-/// SIECode starts are started without a console window of their own.
-fn leave_own_console() {
-    use windows_sys::Win32::System::Console::{
-        FreeConsole, GetConsoleProcessList, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-        SetStdHandle,
-    };
-    let mut processes = [0u32; 2];
-    // SAFETY: the list has room for the two entries the call is told about.
-    let sharing = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), 2) };
-    if sharing == 1 {
-        // SAFETY: SIECode is the console's only process, and nothing of SIECode uses it.
-        unsafe { FreeConsole() };
-        // The console's handles stay behind, dead. A program started with SIECode's own input
-        // and output, such as Explorer for a link, would be given them and not start.
-        for handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-            // SAFETY: the handle is only forgotten, which is what having no console means.
-            unsafe { SetStdHandle(handle, std::ptr::null_mut()) };
-        }
-    }
-}
-
-/// Sees each window message before winit does, and lets winit handle all of them.
-fn paste_hook(message: *const std::ffi::c_void) -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_CONTROL, VK_INSERT, VK_SHIFT, VK_V,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, WM_KEYDOWN};
-    // SAFETY: winit passes the message it is about to dispatch.
-    let message = unsafe { &*message.cast::<MSG>() };
-    if message.message == WM_KEYDOWN {
-        // SAFETY: GetKeyState only reads the keyboard state of this thread.
-        let held = |key| unsafe { GetKeyState(i32::from(key)) } < 0;
-        let key = message.wParam as u16;
-        if key == VK_V && held(VK_CONTROL) || key == VK_INSERT && held(VK_SHIFT) {
-            PASTE.store(true, Ordering::Relaxed);
-        }
-    }
-    false
+/// The image files that were copied in a file manager, if there are any.
+fn copied_images(clipboard: &mut arboard::Clipboard) -> Option<Vec<PathBuf>> {
+    let mut files = clipboard.get().file_list().ok()?;
+    files.retain(|path| {
+        let extension = path.extension().unwrap_or_default().to_string_lossy();
+        ["png", "jpg", "jpeg", "bmp"].contains(&extension.to_ascii_lowercase().as_str())
+    });
+    Some(files).filter(|files| !files.is_empty())
 }
 
 /// Keep a pasted image as a PNG file, which the agents read like an attached one, and the
@@ -872,7 +839,11 @@ impl Workspace {
     fn browse_model_file(&mut self, file: settings::ModelFile) {
         use settings::ModelFile;
         let (title, kind, patterns) = match file {
-            ModelFile::Executable => ("Choose llama-server", "Programs", "*.exe"),
+            ModelFile::Executable => (
+                "Choose llama-server",
+                "Programs",
+                crate::platform::PROGRAM_FILES,
+            ),
             ModelFile::Model => ("Choose a GGUF model", "GGUF models", "*.gguf"),
             ModelFile::Projector => ("Choose a multimodal projector", "GGUF models", "*.gguf"),
         };
@@ -908,15 +879,11 @@ impl Workspace {
         let Ok(mut clipboard) = arboard::Clipboard::new() else {
             return;
         };
-        if clipboard.get_text().is_ok_and(|text| !text.is_empty()) {
+        if let Some(images) = copied_images(&mut clipboard) {
+            self.attach(images);
             return;
         }
-        if let Ok(files) = clipboard.get().file_list() {
-            let images = files.into_iter().filter(|path| {
-                let extension = path.extension().unwrap_or_default().to_string_lossy();
-                ["png", "jpg", "jpeg", "bmp"].contains(&extension.to_ascii_lowercase().as_str())
-            });
-            self.attach(images);
+        if clipboard.get_text().is_ok_and(|text| !text.is_empty()) {
             return;
         }
         if let Ok(image) = clipboard.get_image() {
@@ -2444,42 +2411,13 @@ fn decision_line(outcome: &str, title: &str, details: &str) -> String {
 }
 
 fn clock() -> String {
-    let now = crate::platform::win32::local_time();
-    format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
+    let now = crate::platform::local_time();
+    format!("{:02}:{:02}:{:02}", now.hour, now.minute, now.second)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// As from Explorer, SIECode is started with a console of its own here: by `start`, which
-    /// runs this test again in the new console.
-    #[test]
-    fn programs_start_after_the_own_console_is_gone() {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-        const RESULT: &str = "SIECODE_TEST_CONSOLE_RESULT";
-        if let Some(result) = std::env::var_os(RESULT) {
-            leave_own_console();
-            let started = crate::platform::shell("exit 0").status();
-            std::fs::write(result, format!("{started:?}")).unwrap();
-            return;
-        }
-        let folder = tempfile::tempdir().unwrap();
-        let result = folder.path().join("result.txt");
-        let test = std::env::current_exe().unwrap();
-        crate::platform::hidden(&mut Command::new("cmd.exe"))
-            .raw_arg(format!(
-                "/c start \"\" /min /wait \"{}\" --exact {}::programs_start_after_the_own_console_is_gone",
-                test.display(),
-                module_path!().split_once("::").unwrap().1
-            ))
-            .env(RESULT, &result)
-            .output()
-            .unwrap();
-        let started = std::fs::read_to_string(&result).unwrap();
-        assert!(started.starts_with("Ok("), "{started}");
-    }
 
     /// A turn of the open conversation whose events the test sends.
     fn turn(workspace: &mut Workspace) -> mpsc::Sender<Event> {
@@ -2503,7 +2441,7 @@ mod tests {
     fn window_title_is_only_the_project_folder_when_open() {
         assert_eq!(window_title(None), "SIECode");
         assert_eq!(
-            window_title(Some(Path::new(r"C:\Projects\My Project"))),
+            window_title(Some(Path::new("/Projects/My Project"))),
             "My Project"
         );
         assert_eq!(window_title(Some(Path::new(r"C:\"))), r"C:\");

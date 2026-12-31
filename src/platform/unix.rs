@@ -3,12 +3,20 @@
 
 //! SIECode on Linux and macOS.
 pub mod credentials;
+pub mod file_dialog;
+mod opener;
+pub mod opengl;
 mod process;
 pub mod pty;
+pub mod window;
 
+pub use opener::{has_drive, link_path, on_network, open_file, open_page, zip_folder};
+pub use opengl as card;
 pub use process::{Job, apart, end_descendants, hidden, own_command, quoted, script, shell};
 
 use std::fs::{Metadata, Permissions};
+use std::io::{Error, Result};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +34,124 @@ pub(crate) use terminal_shell;
 /// Characters with which the terminals' shell makes more of a command than it says: bash puts an
 /// earlier command in place of `!!`.
 pub const EXPANDS: &[char] = &['!'];
+
+/// The programs in a dialog for choosing files.
+pub const PROGRAM_FILES: &str = "*";
+
+/// Where SIECode says that a model server's key is kept.
+pub const KEY_STORE: &str =
+    "The key cannot be saved on this system yet: set SIECODE_LLAMA_API_KEY.";
+
+/// The line of a terminal that runs an official installer. Its script has this address, without
+/// the ending that tells the system.
+macro_rules! installer {
+    ($address:literal) => {
+        concat!("curl -fsSL ", $address, ".sh | bash")
+    };
+}
+pub(crate) use installer;
+
+/// SIECode has a console only when it was started from one, which stays.
+pub fn leave_own_console() {}
+
+/// Start the command in a terminal window of its own. SIECode opens none here yet, so the user
+/// is told what to run.
+pub fn in_own_console(command: std::process::Command) -> Result<()> {
+    let words = std::iter::once(command.get_program()).chain(command.get_args());
+    let words: Vec<String> = words.map(|word| quoted(&word.to_string_lossy())).collect();
+    run_in_console(&words.join(" "))
+}
+
+pub fn run_in_console(line: &str) -> Result<()> {
+    Err(Error::other(format!("Run this in a terminal: {line}")))
+}
+
+/// Fonts for the characters that SIECode's own lack: symbols, then Chinese, Japanese and Korean.
+/// Each system keeps them in folders of its own.
+pub fn fonts() -> Vec<PathBuf> {
+    const WANTED: [&[&str]; 3] = [
+        &["DejaVuSans.ttf", "Apple Symbols.ttf"],
+        &[
+            "NotoSansSymbols2-Regular.ttf",
+            "NotoSansSymbols2-Regular.otf",
+        ],
+        &[
+            "NotoSansCJK-Regular.ttc",
+            "NotoSansCJKsc-Regular.otf",
+            "wqy-microhei.ttc",
+            "PingFang.ttc",
+        ],
+    ];
+    let mut folders: Vec<PathBuf> = [
+        "/usr/share/fonts",
+        "/usr/local/share/fonts",
+        "/System/Library/Fonts",
+    ]
+    .map(PathBuf::from)
+    .into();
+    if let Some(home) = std::env::home_dir() {
+        folders
+            .extend([".local/share/fonts", ".fonts", "Library/Fonts"].map(|name| home.join(name)));
+    }
+    let mut found: [Option<PathBuf>; 3] = Default::default();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            // A link to a folder is not followed, so this comes to an end.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(entry.path());
+            }
+            let place = WANTED
+                .iter()
+                .position(|names| names.iter().any(|name| entry.file_name() == *name));
+            if let Some(place) = place {
+                found[place].get_or_insert_with(|| entry.path());
+            }
+        }
+    }
+    found.into_iter().flatten().collect()
+}
+
+/// A file as the system itself keeps it: read when it is needed, and shared with the programs
+/// that use it too, so a large one takes next to no memory of SIECode's. It stays until SIECode
+/// ends. Only for files that do not change, such as the system's fonts.
+pub fn map_file(path: &Path) -> Result<&'static [u8]> {
+    let file = std::fs::File::open(path)?;
+    let length = file.metadata()?.len() as usize;
+    let (how, shared) = (libc::PROT_READ, libc::MAP_SHARED);
+    // SAFETY: the file is open, and nothing takes the mapping away again.
+    unsafe {
+        let view = libc::mmap(
+            std::ptr::null_mut(),
+            length,
+            how,
+            shared,
+            file.as_raw_fd(),
+            0,
+        );
+        if view == libc::MAP_FAILED {
+            return Err(Error::last_os_error());
+        }
+        Ok(std::slice::from_raw_parts(view.cast(), length))
+    }
+}
+
+/// The date and time as the user's clock shows them.
+pub fn local_time() -> super::Time {
+    // SAFETY: the structure may be all zeros, and the calls only write what they are given.
+    let now = unsafe {
+        let mut now: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&libc::time(std::ptr::null_mut()), &mut now);
+        now
+    };
+    super::Time {
+        year: now.tm_year + 1900,
+        month: now.tm_mon + 1,
+        day: now.tm_mday,
+        hour: now.tm_hour,
+        minute: now.tm_min,
+        second: now.tm_sec,
+    }
+}
 
 /// The file of a program.
 pub fn program_file(name: &str) -> String {

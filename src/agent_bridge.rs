@@ -1541,17 +1541,61 @@ mod tests {
         assert!(claude_content("look", &[text]).is_err());
     }
 
-    fn fixture(script: &str, project: &Path) -> Wire {
-        let mut command = Command::new("powershell.exe");
-        command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    /// The agent's side of a connection. When something is not as it should be, it ends, and the
+    /// test hears of the closed connection.
+    struct Fake;
+
+    impl Fake {
+        fn hear(&self) -> Value {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+
+        fn say(&self, line: impl std::fmt::Display) {
+            use std::io::Write;
+            // Past the test's own output, which is kept back. That may have begun the line.
+            let mut output = std::io::stdout();
+            write!(output, "\n{line}\n")
+                .and_then(|_| output.flush())
+                .unwrap();
+        }
+    }
+
+    /// A connection to an agent that does what `agent` says. It is the same test once more, in a
+    /// program of its own, which gets no further than this.
+    fn fixture(project: &Path, agent: impl FnOnce(&Fake)) -> Wire {
+        const ITSELF: &str = "SIECODE_TEST_AGENT";
+        if std::env::var_os(ITSELF).is_some() {
+            agent(&Fake);
+            // The test's folder goes with it.
+            std::panic::resume_unwind(Box::new("the agent has ended"));
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "--nocapture",
+                std::thread::current().name().unwrap(),
+            ])
+            .env(ITSELF, "1");
+        // What it leaves behind when it is stopped goes with this test's folder.
+        let left = project.join(".siecode");
+        std::fs::create_dir_all(&left).unwrap();
+        for folder in ["TMPDIR", "TEMP", "TMP"] {
+            command.env(folder, &left);
+        }
         start_wire(command, project, &[], None, Box::new(|| {})).expect("fixture transport")
+    }
+
+    fn pause(milliseconds: u64) {
+        std::thread::sleep(Duration::from_millis(milliseconds));
     }
 
     #[test]
     fn an_agent_may_be_silent_as_long_as_a_tool_works() {
         let silence = |servers: &[ToolServer]| {
-            let mut command = Command::new("cmd");
-            command.args(["/c", "exit"]);
+            let command = crate::platform::shell("exit");
             let project = std::env::temp_dir();
             let wire = start_wire(command, &project, servers, None, Box::new(|| {})).unwrap();
             wire.silence
@@ -1563,42 +1607,50 @@ mod tests {
     #[test]
     fn codex_approval_stream_and_resume() {
         let root = tempfile::tempdir().unwrap();
-        let wire = fixture(
-            r#"
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"id":1,"result":{}}')
-            $null = [Console]::ReadLine()
-            $thread = [Console]::ReadLine() | ConvertFrom-Json
-            if ($thread.method -ne 'thread/resume' -or $thread.params.threadId -ne 'existing') { exit 1 }
-            [Console]::WriteLine('{"id":2,"result":{"thread":{"id":"existing"}}}')
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"id":3,"result":{"turn":{"id":"t1"}}}')
-            [Console]::WriteLine('{"method":"item/commandExecution/requestApproval","id":9,"params":{"threadId":"existing","command":"git status"}}')
-            $approval = [Console]::ReadLine() | ConvertFrom-Json
-            if ($approval.result.decision -ne 'accept') { exit 2 }
-            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"commentary","text":"Looking."}}}')
-            [Console]::WriteLine('{"method":"item/agentMessage/delta","params":{"delta":"hello"}}')
-            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"hello"}}}')
-            [Console]::WriteLine('{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":500},"modelContextWindow":1000}}}')
-            [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}')
-            # The same process takes the next message; an instruction steers its turn.
-            $next = [Console]::ReadLine() | ConvertFrom-Json
-            if ($next.method -ne 'turn/start' -or $next.id -ne 4) { exit 3 }
-            [Console]::WriteLine('{"id":4,"result":{"turn":{"id":"t2"}}}')
-            $steer = [Console]::ReadLine() | ConvertFrom-Json
-            if ($steer.method -ne 'turn/steer' -or $steer.params.expectedTurnId -ne 't2') { exit 4 }
-            [Console]::WriteLine('{"id":5,"result":{"turnId":"t2"}}')
-            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"steered"}}}')
-            [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t2","status":"completed"}}}')
-            $null = [Console]::ReadLine()
-            $reset = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 300
-            [Console]::WriteLine('{"id":6,"result":{"turn":{"id":"t3"}}}')
-            [Console]::WriteLine('{"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":' + $reset + '}}}}')
-            [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t3","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded","message":"Usage limit reached"}}}}')
-            Start-Sleep -Seconds 5
-        "#,
-            root.path(),
-        );
+        let wire = fixture(root.path(), |agent| {
+            agent.hear();
+            agent.say(r#"{"id":1,"result":{}}"#);
+            agent.hear();
+            let thread = agent.hear();
+            assert_eq!(thread["method"], "thread/resume");
+            assert_eq!(thread["params"]["threadId"], "existing");
+
+            agent.say(r#"{"id":2,"result":{"thread":{"id":"existing"}}}"#);
+            agent.hear();
+            agent.say(r#"{"id":3,"result":{"turn":{"id":"t1"}}}"#);
+            agent.say(r#"{"method":"item/commandExecution/requestApproval","id":9,"params":{"threadId":"existing","command":"git status"}}"#);
+            let approval = agent.hear();
+            assert_eq!(approval["result"]["decision"], "accept");
+
+            agent.say(r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"commentary","text":"Looking."}}}"#);
+            agent.say(r#"{"method":"item/agentMessage/delta","params":{"delta":"hello"}}"#);
+            agent.say(r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"hello"}}}"#);
+            agent.say(r#"{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":500},"modelContextWindow":1000}}}"#);
+            agent.say(
+                r#"{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}"#,
+            );
+            // The same process takes the next message; an instruction steers its turn.
+            let next = agent.hear();
+            assert_eq!(next["method"], "turn/start");
+            assert_eq!(next["id"], 4);
+
+            agent.say(r#"{"id":4,"result":{"turn":{"id":"t2"}}}"#);
+            let steer = agent.hear();
+            assert_eq!(steer["method"], "turn/steer");
+            assert_eq!(steer["params"]["expectedTurnId"], "t2");
+
+            agent.say(r#"{"id":5,"result":{"turnId":"t2"}}"#);
+            agent.say(r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"steered"}}}"#);
+            agent.say(
+                r#"{"method":"turn/completed","params":{"turn":{"id":"t2","status":"completed"}}}"#,
+            );
+            agent.hear();
+            let reset = crate::usage_limits::now() + 300;
+            agent.say(r#"{"id":6,"result":{"turn":{"id":"t3"}}}"#);
+            agent.say(r#"{"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":@}}}}"#.replace("@", &reset.to_string()));
+            agent.say(r#"{"method":"turn/completed","params":{"turn":{"id":"t3","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded","message":"Usage limit reached"}}}}"#);
+            pause(5000);
+        });
         let streamed = std::cell::RefCell::new(String::new());
         let messages = std::cell::RefCell::new(Vec::new());
         let context = std::cell::Cell::new((0, 0));
@@ -1652,34 +1704,33 @@ mod tests {
     #[test]
     fn codex_asks_before_another_servers_tool_runs() {
         let root = tempfile::tempdir().unwrap();
-        let wire = fixture(
-            r#"
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"id":1,"result":{}}')
-            $null = [Console]::ReadLine()
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"method":"mcpServer/startupStatus/updated","params":{"name":"Gone","status":"failed","error":"program not found"}}')
-            [Console]::WriteLine('{"id":2,"result":{"thread":{"id":"existing"}}}')
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"id":3,"result":{"turn":{"id":"t1"}}}')
-            [Console]::WriteLine('{"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"c1","server":"Blender","tool":"execute_code","arguments":{"code":"sphere()"}}}}')
-            $ask = '{"method":"mcpServer/elicitation/request","id":9,"params":{"threadId":"THREAD","serverName":"Blender","message":"Which name?","_meta":META}}'
-            $meta = '{"codex_approval_kind":"mcp_tool_call","tool_name":"execute_code","tool_params":{"code":"import bpy\nsphere()"}}'
-            $expected = @('accept', 'decline', 'cancel')
-            $asked = @($ask.Replace('THREAD', 'existing').Replace('META', $meta), $ask.Replace('THREAD', 'other').Replace('META', $meta), $ask.Replace('THREAD', 'existing').Replace('META', 'null'))
-            for ($i = 0; $i -lt 3; $i++) {
-                [Console]::WriteLine($asked[$i])
-                $answer = [Console]::ReadLine() | ConvertFrom-Json
-                if ($answer.result.action -ne $expected[$i]) { exit 2 }
+        let wire = fixture(root.path(), |agent| {
+            agent.hear();
+            agent.say(r#"{"id":1,"result":{}}"#);
+            agent.hear();
+            agent.hear();
+            agent.say(r#"{"method":"mcpServer/startupStatus/updated","params":{"name":"Gone","status":"failed","error":"program not found"}}"#);
+            agent.say(r#"{"id":2,"result":{"thread":{"id":"existing"}}}"#);
+            agent.hear();
+            agent.say(r#"{"id":3,"result":{"turn":{"id":"t1"}}}"#);
+            agent.say(r#"{"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"c1","server":"Blender","tool":"execute_code","arguments":{"code":"sphere()"}}}}"#);
+            let ask = r#"{"method":"mcpServer/elicitation/request","id":9,"params":{"threadId":"THREAD","serverName":"Blender","message":"Which name?","_meta":META}}"#;
+            let meta = r#"{"codex_approval_kind":"mcp_tool_call","tool_name":"execute_code","tool_params":{"code":"import bpy\nsphere()"}}"#;
+            let expected = ["accept", "decline", "cancel"];
+            let asked = [("existing", meta), ("other", meta), ("existing", "null")];
+            for ((thread, meta), expected) in asked.into_iter().zip(expected) {
+                agent.say(ask.replace("THREAD", thread).replace("META", meta));
+                let answer = agent.hear();
+                assert_eq!(answer["result"]["action"], expected);
             }
-            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"c1","server":"Blender","tool":"execute_code","status":"completed","result":{"content":[{"type":"text","text":"Done"},{"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="}]}}}}')
-            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"c2","server":"Blender","tool":"execute_code","status":"failed","result":null,"error":{"message":"user rejected MCP tool call"}}}}')
-            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"Ready"}}}')
-            [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}')
-            Start-Sleep -Seconds 5
-        "#,
-            root.path(),
-        );
+            agent.say(r#"{"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"c1","server":"Blender","tool":"execute_code","status":"completed","result":{"content":[{"type":"text","text":"Done"},{"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="}]}}}}"#);
+            agent.say(r#"{"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"c2","server":"Blender","tool":"execute_code","status":"failed","result":null,"error":{"message":"user rejected MCP tool call"}}}}"#);
+            agent.say(r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"Ready"}}}"#);
+            agent.say(
+                r#"{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}"#,
+            );
+            pause(5000);
+        });
         let calls = std::cell::RefCell::new(Vec::new());
         let asked = std::cell::RefCell::new(Vec::new());
         let results = std::cell::RefCell::new(Vec::new());
@@ -1747,42 +1798,50 @@ mod tests {
         // Codex asks to change Renderer.cs, applies the change once allowed, and must then be
         // told in the same turn that a string still names the field it removed. Then a command
         // removes another field before it fails.
-        let wire = fixture(
-            r#"
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"id":1,"result":{}}')
-            $null = [Console]::ReadLine()
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"id":2,"result":{"thread":{"id":"existing"}}}')
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"id":3,"result":{"turn":{"id":"t1"}}}')
-            [Console]::WriteLine('{"method":"item/started","params":{"item":{"type":"fileChange","id":"c1","changes":[{"path":"Renderer.cs","kind":{"type":"update"}}]}}}')
-            [Console]::WriteLine('{"method":"item/fileChange/requestApproval","id":9,"params":{"threadId":"existing","itemId":"c1"}}')
-            $approval = [Console]::ReadLine() | ConvertFrom-Json
-            if ($approval.result.decision -ne 'accept') { exit 2 }
-            $path = Join-Path (Get-Location) 'Renderer.cs'
-            $text = [IO.File]::ReadAllText($path)
-            [IO.File]::WriteAllText($path, $text.Replace("    private int _rippleVertices;`n", ""))
-            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"fileChange","id":"c1","status":"completed","changes":[]}}}')
-            $steer = [Console]::ReadLine() | ConvertFrom-Json
-            if ($steer.method -ne 'turn/steer' -or $steer.params.expectedTurnId -ne 't1') { exit 3 }
-            $notice = $steer.params.input[0].text
-            if (-not $notice.StartsWith('<siecode_edit_check>') -or -not $notice.Contains('Checks.cs:5 in a string')) { exit 4 }
-            [Console]::WriteLine('{"id":' + $steer.id + ',"result":{"turnId":"t1"}}')
-            [Console]::WriteLine('{"method":"item/started","params":{"item":{"type":"commandExecution","id":"c2","command":"python tools/clean.py"}}}')
-            $text = [IO.File]::ReadAllText($path)
-            [IO.File]::WriteAllText($path, $text.Replace("    private int _streaks;`n", ""))
-            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"c2","command":"python tools/clean.py","status":"failed","exitCode":1,"durationMs":300}}}')
-            $steer = [Console]::ReadLine() | ConvertFrom-Json
-            $notice = $steer.params.input[0].text
-            if (-not $notice.Contains('what this command changed') -or -not $notice.Contains('Checks.cs:6 in a string')) { exit 5 }
-            [Console]::WriteLine('{"id":' + $steer.id + ',"result":{"turnId":"t1"}}')
-            [Console]::WriteLine('{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"noted"}}}')
-            [Console]::WriteLine('{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}')
-            Start-Sleep -Seconds 5
-        "#,
-            root.path(),
-        );
+        let wire = fixture(root.path(), |agent| {
+            agent.hear();
+            agent.say(r#"{"id":1,"result":{}}"#);
+            agent.hear();
+            agent.hear();
+            agent.say(r#"{"id":2,"result":{"thread":{"id":"existing"}}}"#);
+            agent.hear();
+            agent.say(r#"{"id":3,"result":{"turn":{"id":"t1"}}}"#);
+            agent.say(r#"{"method":"item/started","params":{"item":{"type":"fileChange","id":"c1","changes":[{"path":"Renderer.cs","kind":{"type":"update"}}]}}}"#);
+            agent.say(r#"{"method":"item/fileChange/requestApproval","id":9,"params":{"threadId":"existing","itemId":"c1"}}"#);
+            let approval = agent.hear();
+            assert_eq!(approval["result"]["decision"], "accept");
+
+            let path = "Renderer.cs";
+            let text = std::fs::read_to_string(path).unwrap();
+            std::fs::write(path, text.replace("    private int _rippleVertices;\n", "")).unwrap();
+            agent.say(r#"{"method":"item/completed","params":{"item":{"type":"fileChange","id":"c1","status":"completed","changes":[]}}}"#);
+            let steer = agent.hear();
+            assert_eq!(steer["method"], "turn/steer");
+            assert_eq!(steer["params"]["expectedTurnId"], "t1");
+
+            let notice = steer["params"]["input"][0]["text"].as_str().unwrap();
+            assert!(notice.starts_with("<siecode_edit_check>"));
+            assert!(notice.contains("Checks.cs:5 in a string"));
+
+            agent
+                .say(r#"{"id":@,"result":{"turnId":"t1"}}"#.replace("@", &steer["id"].to_string()));
+            agent.say(r#"{"method":"item/started","params":{"item":{"type":"commandExecution","id":"c2","command":"python tools/clean.py"}}}"#);
+            let text = std::fs::read_to_string(path).unwrap();
+            std::fs::write(path, text.replace("    private int _streaks;\n", "")).unwrap();
+            agent.say(r#"{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"c2","command":"python tools/clean.py","status":"failed","exitCode":1,"durationMs":300}}}"#);
+            let steer = agent.hear();
+            let notice = steer["params"]["input"][0]["text"].as_str().unwrap();
+            assert!(notice.contains("what this command changed"));
+            assert!(notice.contains("Checks.cs:6 in a string"));
+
+            agent
+                .say(r#"{"id":@,"result":{"turnId":"t1"}}"#.replace("@", &steer["id"].to_string()));
+            agent.say(r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","phase":"final_answer","text":"noted"}}}"#);
+            agent.say(
+                r#"{"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}"#,
+            );
+            pause(5000);
+        });
         let activity = std::cell::RefCell::new(Vec::new());
         let turn = Turn {
             cancelled: &AtomicBool::new(false),
@@ -1817,23 +1876,22 @@ mod tests {
     #[test]
     fn only_silence_ends_a_long_request() {
         let root = tempfile::tempdir().unwrap();
-        let wire = fixture(
-            r#"
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"id":1,"result":{}}')
-            $null = [Console]::ReadLine()
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"id":2,"result":{"thread":{"id":"t"}}}')
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"id":3,"result":{"turn":{"id":"t1"}}}')
-            foreach ($n in 0..5) {
-                [Console]::WriteLine('{"method":"item/commandExecution/outputDelta","params":{"delta":"."}}')
-                Start-Sleep -Milliseconds 500
+        let wire = fixture(root.path(), |agent| {
+            agent.hear();
+            agent.say(r#"{"id":1,"result":{}}"#);
+            agent.hear();
+            agent.hear();
+            agent.say(r#"{"id":2,"result":{"thread":{"id":"t"}}}"#);
+            agent.hear();
+            agent.say(r#"{"id":3,"result":{"turn":{"id":"t1"}}}"#);
+            for _ in 0..6 {
+                agent.say(
+                    r#"{"method":"item/commandExecution/outputDelta","params":{"delta":"."}}"#,
+                );
+                pause(500);
             }
-            Start-Sleep -Seconds 60
-        "#,
-            root.path(),
-        );
+            pause(60000);
+        });
         let mut codex = Codex::over(wire, root.path(), "").unwrap();
         codex.wire.silence = Duration::from_millis(1500);
         let output = std::cell::RefCell::new(String::new());
@@ -1870,22 +1928,21 @@ mod tests {
     #[test]
     fn claude_reset_belongs_only_to_the_interrupted_turn() {
         let root = tempfile::tempdir().unwrap();
-        let wire = fixture(
-            r#"
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}')
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"user","isReplay":true}')
-            $reset = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 300
-            [Console]::WriteLine('{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":' + $reset + '}}')
-            [Console]::WriteLine('{"type":"assistant","error":"rate_limit"}')
-            [Console]::WriteLine('{"type":"result","session_id":"fixture","result":"Limit reached","is_error":true}')
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"user","isReplay":true}')
-            [Console]::WriteLine('{"type":"result","session_id":"fixture","result":"done","is_error":false}')
-        "#,
-            root.path(),
-        );
+        let wire = fixture(root.path(), |agent| {
+            agent.hear();
+            agent.say(r#"{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}"#);
+            agent.hear();
+            agent.say(r#"{"type":"user","isReplay":true}"#);
+            let reset = crate::usage_limits::now() + 300;
+            agent.say(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":@}}"#.replace("@", &reset.to_string()));
+            agent.say(r#"{"type":"assistant","error":"rate_limit"}"#);
+            agent.say(r#"{"type":"result","session_id":"fixture","result":"Limit reached","is_error":true}"#);
+            agent.hear();
+            agent.say(r#"{"type":"user","isReplay":true}"#);
+            agent.say(
+                r#"{"type":"result","session_id":"fixture","result":"done","is_error":false}"#,
+            );
+        });
         let mut claude = Claude::over(wire, root.path(), "").unwrap();
         let turn = Turn {
             cancelled: &AtomicBool::new(false),
@@ -1920,19 +1977,19 @@ mod tests {
     #[test]
     fn claude_declines_without_user_approval() {
         let root = tempfile::tempdir().unwrap();
-        let wire = fixture(
-            r#"
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}')
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}')
-            [Console]::WriteLine('{"type":"control_request","request_id":"tool-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git status"}}}')
-            $approval = [Console]::ReadLine() | ConvertFrom-Json
-            if ($approval.response.response.behavior -ne 'deny') { exit 3 }
-            [Console]::WriteLine('{"type":"result","session_id":"fixture","result":"declined","is_error":false}')
-        "#,
-            root.path(),
-        );
+        let wire = fixture(root.path(), |agent| {
+            agent.hear();
+            agent.say(r#"{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}"#);
+            agent.hear();
+            agent.say(r#"{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}"#);
+            agent.say(r#"{"type":"control_request","request_id":"tool-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git status"}}}"#);
+            let approval = agent.hear();
+            assert_eq!(approval["response"]["response"]["behavior"], "deny");
+
+            agent.say(
+                r#"{"type":"result","session_id":"fixture","result":"declined","is_error":false}"#,
+            );
+        });
         let mut claude = Claude::over(wire, root.path(), "").unwrap();
         let result = claude
             .turn(
@@ -1965,22 +2022,25 @@ mod tests {
     fn a_question_that_is_not_shown_does_not_count_as_declined() {
         let root = tempfile::tempdir().unwrap();
         // The fixture answers with the message that Claude Code heard.
-        let wire = fixture(
-            r#"
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}')
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}')
-            [Console]::WriteLine('{"type":"control_request","request_id":"tool-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which portrait?","header":"Portrait","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],"multiSelect":false}]}}}')
-            $answer = [Console]::ReadLine() | ConvertFrom-Json
-            if ($answer.response.response.behavior -ne 'deny') { exit 3 }
-            [Console]::WriteLine('{"type":"control_request","request_id":"form-1","request":{"subtype":"elicitation","mcp_server_name":"Blender","message":"Which name?","mode":"form"}}')
-            $form = [Console]::ReadLine() | ConvertFrom-Json
-            if ($form.response.request_id -ne 'form-1' -or $form.response.response.action -ne 'cancel') { exit 4 }
-            [Console]::WriteLine((@{type='result';session_id='fixture';result=$answer.response.response.message;is_error=$false} | ConvertTo-Json -Compress))
-        "#,
-            root.path(),
-        );
+        let wire = fixture(root.path(), |agent| {
+            agent.hear();
+            agent.say(r#"{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}"#);
+            agent.hear();
+            agent.say(r#"{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}"#);
+            agent.say(r#"{"type":"control_request","request_id":"tool-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which portrait?","header":"Portrait","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],"multiSelect":false}]}}}"#);
+            let answer = agent.hear();
+            assert_eq!(answer["response"]["response"]["behavior"], "deny");
+
+            agent.say(r#"{"type":"control_request","request_id":"form-1","request":{"subtype":"elicitation","mcp_server_name":"Blender","message":"Which name?","mode":"form"}}"#);
+            let form = agent.hear();
+            assert_eq!(form["response"]["request_id"], "form-1");
+            assert_eq!(form["response"]["response"]["action"], "cancel");
+
+            let result = &answer["response"]["response"]["message"];
+            agent.say(
+                json!({"type":"result","session_id":"fixture","result":result,"is_error":false}),
+            );
+        });
         let mut claude = Claude::over(wire, root.path(), "").unwrap();
         let asked = std::cell::Cell::new(false);
         let warnings = std::cell::RefCell::new(Vec::new());
@@ -2023,23 +2083,25 @@ mod tests {
     fn claude_lists_its_models_and_takes_the_chosen_one_before_the_message() {
         let root = tempfile::tempdir().unwrap();
         // The model goes first, and once: the second turn with the same model sends none.
-        let wire = fixture(
-            r#"
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"},{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5"},{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet 5.5"},{"value":"claude-opus-4-7","resolvedModel":"claude-opus-4-7","displayName":"Opus 4.7","overflow":true}]}}}')
-            foreach ($answer in 'one', 'two') {
-                $first = [Console]::ReadLine() | ConvertFrom-Json
-                if ($answer -eq 'one') {
-                    if ($first.request.subtype -ne 'set_model' -or $first.request.model -ne 'sonnet') { exit 3 }
-                    $first = [Console]::ReadLine() | ConvertFrom-Json
+        let wire = fixture(root.path(), |agent| {
+            agent.hear();
+            agent.say(r#"{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"},{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5"},{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet 5.5"},{"value":"claude-opus-4-7","resolvedModel":"claude-opus-4-7","displayName":"Opus 4.7","overflow":true}]}}}"#);
+            for answer in ["one", "two"] {
+                let mut first = agent.hear();
+                if answer == "one" {
+                    assert_eq!(first["request"]["subtype"], "set_model");
+                    assert_eq!(first["request"]["model"], "sonnet");
+                    first = agent.hear();
                 }
-                if ($first.type -ne 'user') { exit 4 }
-                [Console]::WriteLine('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}')
-                [Console]::WriteLine('{"type":"result","session_id":"fixture","result":"' + $answer + '","is_error":false}')
+                assert_eq!(first["type"], "user");
+
+                agent.say(r#"{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}"#);
+                agent.say(
+                    r#"{"type":"result","session_id":"fixture","result":"@","is_error":false}"#
+                        .replace("@", answer),
+                );
             }
-        "#,
-            root.path(),
-        );
+        });
         let mut claude = Claude::over(wire, root.path(), "").unwrap();
         let named: Vec<_> = claude
             .models
@@ -2117,18 +2179,17 @@ mod tests {
     #[test]
     fn claude_tool_results_are_paired_with_their_calls() {
         let root = tempfile::tempdir().unwrap();
-        let wire = fixture(
-            r#"
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}')
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}')
-            [Console]::WriteLine('{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"x.rs"}},{"type":"tool_use","id":"b","name":"Grep","input":{"pattern":"fn"}}]}}')
-            [Console]::WriteLine('{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":"found"}]},{"type":"tool_result","tool_use_id":"a","content":"fn main"}]}}')
-            [Console]::WriteLine('{"type":"result","session_id":"fixture","result":"done","is_error":false}')
-        "#,
-            root.path(),
-        );
+        let wire = fixture(root.path(), |agent| {
+            agent.hear();
+            agent.say(r#"{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}"#);
+            agent.hear();
+            agent.say(r#"{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}"#);
+            agent.say(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"x.rs"}},{"type":"tool_use","id":"b","name":"Grep","input":{"pattern":"fn"}}]}}"#);
+            agent.say(r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":"found"}]},{"type":"tool_result","tool_use_id":"a","content":"fn main"}]}}"#);
+            agent.say(
+                r#"{"type":"result","session_id":"fixture","result":"done","is_error":false}"#,
+            );
+        });
         let calls = std::cell::RefCell::new(Vec::new());
         let results = std::cell::RefCell::new(Vec::new());
         let mut claude = Claude::over(wire, root.path(), "").unwrap();
@@ -2537,26 +2598,23 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         // Resumed, Claude Code first answers that a background command ended, then takes up
         // the message. Later a background command ends while no turn runs.
-        let wire = fixture(
-            r#"
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}')
-            $null = [Console]::ReadLine()
-            [Console]::WriteLine('{"type":"system","subtype":"background_tasks_changed","tasks":[{"description":"cargo test"}]}')
-            [Console]::WriteLine('{"type":"assistant","message":{"content":[{"type":"text","text":"The tests stopped."}]}}')
-            [Console]::WriteLine('{"type":"result","session_id":"s","result":"The tests stopped.","is_error":false}')
-            [Console]::WriteLine('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}')
-            [Console]::WriteLine('{"type":"assistant","message":{"content":[{"type":"text","text":"Looking."}],"usage":{"input_tokens":10,"cache_read_input_tokens":990}}}')
-            [Console]::WriteLine('{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}')
-            [Console]::WriteLine('{"type":"assistant","message":{"content":[{"type":"text","text":"All fine."}]}}')
-            [Console]::WriteLine('{"type":"result","session_id":"s","result":"All fine.","is_error":false,"modelUsage":{"m":{"contextWindow":1000000}}}')
-            Start-Sleep -Milliseconds 300
-            [Console]::WriteLine('{"type":"system","subtype":"init"}')
-            [Console]::WriteLine('{"type":"result","session_id":"s","result":"The build finished.","is_error":false}')
-            Start-Sleep -Seconds 5
-        "#,
-            root.path(),
-        );
+        let wire = fixture(root.path(), |agent| {
+            agent.hear();
+            agent.say(r#"{"type":"control_response","response":{"request_id":"siecode-init","subtype":"success"}}"#);
+            agent.hear();
+            agent.say(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"description":"cargo test"}]}"#);
+            agent.say(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"The tests stopped."}]}}"#);
+            agent.say(r#"{"type":"result","session_id":"s","result":"The tests stopped.","is_error":false}"#);
+            agent.say(r#"{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"x"}]}}"#);
+            agent.say(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Looking."}],"usage":{"input_tokens":10,"cache_read_input_tokens":990}}}"#);
+            agent.say(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}"#);
+            agent.say(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"All fine."}]}}"#);
+            agent.say(r#"{"type":"result","session_id":"s","result":"All fine.","is_error":false,"modelUsage":{"m":{"contextWindow":1000000}}}"#);
+            pause(300);
+            agent.say(r#"{"type":"system","subtype":"init"}"#);
+            agent.say(r#"{"type":"result","session_id":"s","result":"The build finished.","is_error":false}"#);
+            pause(5000);
+        });
         let messages = std::cell::RefCell::new(Vec::new());
         let tasks = std::cell::RefCell::new(Vec::new());
         let context = std::cell::Cell::new((0, 0));

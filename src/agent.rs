@@ -47,11 +47,13 @@ pub struct Setup {
 }
 
 impl Agent {
-    /// The client's official installer, run in PowerShell.
+    /// The client's official installer, run in a terminal.
     pub fn installer(&self) -> &'static str {
         match self {
-            Self::Claude => "irm https://claude.ai/install.ps1 | iex",
-            Self::Codex | Self::Local => "irm https://chatgpt.com/codex/install.ps1 | iex",
+            Self::Claude => crate::platform::installer!("https://claude.ai/install"),
+            Self::Codex | Self::Local => {
+                crate::platform::installer!("https://chatgpt.com/codex/install")
+            }
         }
     }
 
@@ -105,24 +107,12 @@ impl Agent {
         }
     }
 
-    #[cfg(windows)]
     /// Open a console that runs the official installer.
     pub fn open_installer(&self) -> Result<(), String> {
-        let mut command = Command::new("powershell.exe");
-        command
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-NoExit",
-                "-Command",
-            ])
-            .arg(self.installer());
-        crate::platform::in_own_console(command)
+        crate::platform::run_in_console(self.installer())
             .map_err(|error| format!("The installer did not start: {error}"))
     }
 
-    #[cfg(windows)]
     /// Open a console where the user signs in to the client.
     pub fn open_sign_in(&self) -> Result<(), String> {
         let mut command = self.executable()?;
@@ -393,7 +383,6 @@ impl Agent {
             .map_err(|error| format!("could not start agent: {error}"))
     }
 
-    #[cfg(windows)]
     pub fn open_console(
         self,
         project: &Path,

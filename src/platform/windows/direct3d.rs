@@ -7,111 +7,23 @@
 //! gone, so a buffer for each frame made an open window grow without end.
 mod declared;
 
+use crate::desktop::painter::pixels;
 use crate::platform::win32::{Base, Object, check};
 use declared::*;
 use egui::{
-    self, Color32, ColorImage, Rect, TextureFilter, TextureId, TextureOptions, TextureWrapMode,
-    TexturesDelta,
-    epaint::{ClippedPrimitive, ImageData, ImageDelta, Mesh, Primitive, Vertex},
+    Color32, Rect, TextureFilter, TextureId, TextureOptions, TextureWrapMode,
+    epaint::{ImageData, ImageDelta, Mesh, Vertex},
 };
 use std::collections::HashMap;
 use std::io::Result;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 
 /// The longest side of a picture that every graphics card of the last fifteen years takes.
 pub const LARGEST: usize = 8192;
 
-/// Draws one window.
-pub struct Painter {
-    window: HWND,
-    /// None before the first frame, and after the card was lost.
-    card: Option<Card>,
-    /// The pictures that are shown, besides the text's, which egui keeps itself.
-    pictures: HashMap<TextureId, (Arc<ColorImage>, TextureOptions)>,
-}
-
-impl Painter {
-    pub fn new(window: HWND) -> Self {
-        Self {
-            window,
-            card: None,
-            pictures: HashMap::new(),
-        }
-    }
-
-    /// Show a frame. False when nobody can see it, as in a minimized window.
-    pub fn paint(&mut self, frame: &Frame) -> Result<bool> {
-        let mut shown = self.show(frame);
-        if shown.is_err() {
-            // Windows takes the card away when its driver is updated or got stuck. Everything
-            // on it is gone then, so the frame is drawn again on a new one.
-            self.card = None;
-            shown = self.show(frame);
-        }
-        for id in &frame.changes.free {
-            self.pictures.remove(id);
-            if let Some(card) = &mut self.card {
-                card.pictures.remove(id);
-            }
-        }
-        shown
-    }
-
-    fn show(&mut self, frame: &Frame) -> Result<bool> {
-        let card = self.draw(frame)?;
-        Ok(!frame.size.contains(&0) && card.present()?)
-    }
-
-    /// Draw a frame that is not shown yet.
-    fn draw(&mut self, frame: &Frame) -> Result<&mut Card> {
-        for (id, change) in &frame.changes.set {
-            if let ImageData::Color(image) = &change.image {
-                let picture = (Arc::clone(image), change.options);
-                self.pictures.insert(*id, picture);
-            }
-        }
-        let card = match &mut self.card {
-            Some(card) => {
-                for (id, change) in &frame.changes.set {
-                    card.change_picture(*id, change)?;
-                }
-                card
-            }
-            // A new card gets all that egui has, this frame's changes among it.
-            none => {
-                let mut card = Card::open(self.window)?;
-                let text = frame.ctx.fonts(|fonts| fonts.image());
-                let text = ImageDelta::full(text, TextureOptions::default());
-                card.change_picture(TextureId::default(), &text)?;
-                for (id, (image, options)) in &self.pictures {
-                    let picture = ImageDelta::full(Arc::clone(image), *options);
-                    card.change_picture(*id, &picture)?;
-                }
-                none.insert(card)
-            }
-        };
-        if !frame.size.contains(&0) {
-            card.draw(frame.size, frame.scale, frame.parts)?;
-        }
-        Ok(card)
-    }
-}
-
-/// What egui wants to be shown.
-pub struct Frame<'a> {
-    pub ctx: &'a egui::Context,
-    /// The window's content in pixels, and how many of them a point of egui's is.
-    pub size: [u32; 2],
-    pub scale: f32,
-    pub parts: &'a [ClippedPrimitive],
-    /// The pictures that are new, changed or no longer needed.
-    pub changes: &'a TexturesDelta,
-}
-
 /// The graphics card with everything SIECode has on it.
-struct Card {
+pub struct Card {
     device: Object<Device>,
     context: Object<Context>,
     chain: Object<Chain>,
@@ -142,7 +54,7 @@ struct Buffer {
 impl Card {
     /// The card that shows the main screen, or without a working one Windows' own renderer on
     /// the processor. `SIECODE_RENDERER=software` asks for the latter.
-    fn open(window: HWND) -> Result<Self> {
+    pub fn open(window: HWND) -> Result<Self> {
         if std::env::var("SIECODE_RENDERER").as_deref() == Ok("software") {
             return Self::start(window, SOFTWARE);
         }
@@ -212,8 +124,12 @@ impl Card {
         })
     }
 
+    pub fn forget_picture(&mut self, id: TextureId) {
+        self.pictures.remove(&id);
+    }
+
     /// Put a picture on the card, or a part of one that is there.
-    fn change_picture(&mut self, id: TextureId, change: &ImageDelta) -> Result<()> {
+    pub fn change_picture(&mut self, id: TextureId, change: &ImageDelta) -> Result<()> {
         let [width, height] = change.image.size().map(|side| side as u32);
         let made: Vec<Color32>;
         let pixels = match &change.image {
@@ -309,17 +225,10 @@ impl Card {
         Ok(())
     }
 
-    fn draw(&mut self, size: [u32; 2], scale: f32, parts: &[ClippedPrimitive]) -> Result<()> {
+    pub fn draw(&mut self, size: [u32; 2], scale: f32, meshes: &[(Rect, &Mesh)]) -> Result<()> {
         if self.target.is_none() || self.size != size {
             self.resize(size)?;
         }
-        let meshes: Vec<(Rect, &Mesh)> = parts
-            .iter()
-            .filter_map(|part| match &part.primitive {
-                Primitive::Mesh(mesh) => Some((part.clip_rect, mesh)),
-                Primitive::Callback(_) => None,
-            })
-            .collect();
         let vertices = meshes.iter().map(|(_, mesh)| &mesh.vertices[..]);
         self.vertices.fill(&self.device, &self.context, vertices)?;
         let indices = meshes.iter().map(|(_, mesh)| &mesh.indices[..]);
@@ -361,7 +270,13 @@ impl Card {
             let (index, vertex) = (first_index, first_vertex);
             first_index += count;
             first_vertex += mesh.vertices.len() as i32;
-            let clip = pixels(clip, scale, size);
+            let [left, top, right, bottom] = pixels(*clip, scale, size);
+            let clip = RECT {
+                left,
+                top,
+                right,
+                bottom,
+            };
             if clip.left >= clip.right || clip.top >= clip.bottom {
                 continue;
             }
@@ -385,21 +300,53 @@ impl Card {
     }
 
     /// Show what was drawn once the screen is ready for it. False when nobody can see it.
-    fn present(&self) -> Result<bool> {
+    pub fn present(&self) -> Result<bool> {
         let presented = unsafe { (self.chain.table().present)(self.chain.0, 1, 0) };
         check(presented)?;
         Ok(presented != OCCLUDED)
     }
-}
 
-/// The pixels of a part of the window that may be drawn on.
-fn pixels(clip: Rect, scale: f32, [width, height]: [u32; 2]) -> RECT {
-    let whole = |place: f32, most: u32| (place * scale).round().clamp(0.0, most as f32) as i32;
-    RECT {
-        left: whole(clip.min.x, width),
-        top: whole(clip.min.y, height),
-        right: whole(clip.max.x, width),
-        bottom: whole(clip.max.y, height),
+    /// Bring what the card has drawn to the processor, as red, green and blue.
+    #[cfg(test)]
+    pub fn pixels(&self) -> Vec<[u8; 3]> {
+        const STAGING: u32 = 3;
+        const READ: u32 = 0x2_0000;
+        let [width, height] = self.size;
+        let wanted = TextureDesc {
+            width,
+            height,
+            levels: 1,
+            count: 1,
+            format: BGRA8,
+            samples: 1,
+            quality: 0,
+            usage: STAGING,
+            bind: 0,
+            access: READ,
+            misc: 0,
+        };
+        let (device, context) = (self.device.table(), self.context.table());
+        let copy = Object::<Base>::from(|place| unsafe {
+            (device.create_texture)(self.device.0, &wanted, null(), place)
+        })
+        .unwrap();
+        let frame = Object::<Base>::from(|place| unsafe {
+            (self.chain.table().get_buffer)(self.chain.0, 0, &TEXTURE, place)
+        })
+        .unwrap();
+        let mut mapped = Mapped::default();
+        let mut pixels = Vec::new();
+        unsafe {
+            (context.copy_resource)(self.context.0, copy.0, frame.0);
+            check((context.map)(self.context.0, copy.0, 0, 1, 0, &mut mapped)).unwrap();
+            for row in 0..height as usize {
+                let row = mapped.data.cast::<u8>().add(row * mapped.row as usize);
+                let row = std::slice::from_raw_parts(row, width as usize * 4);
+                pixels.extend(row.chunks(4).map(|pixel| [pixel[2], pixel[1], pixel[0]]));
+            }
+            (context.unmap)(self.context.0, copy.0, 0);
+        }
+        pixels
     }
 }
 
@@ -564,180 +511,33 @@ impl Object<Device> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use egui::{Pos2, Stroke, pos2, vec2};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW,
-    };
+pub const TEST_SIZE: [u32; 2] = [200, 100];
 
-    const SIZE: [u32; 2] = [200, 100];
-    const SCALE: f32 = 2.0;
-
-    struct Shown {
-        ctx: egui::Context,
-        painter: Painter,
-    }
-
-    impl Shown {
-        fn new() -> Self {
-            let class = crate::platform::win32::wide("STATIC");
-            let (class, title, none) = (class.as_ptr(), null(), null_mut());
-            let [width, height] = SIZE.map(|side| side as i32);
-            let style = WS_EX_TOOLWINDOW;
-            // The class exists in every process. The window is never shown.
-            let window = unsafe {
-                CreateWindowExW(
-                    style,
-                    class,
-                    title,
-                    0,
-                    0,
-                    0,
-                    width,
-                    height,
-                    none,
-                    none,
-                    none,
-                    null(),
-                )
-            };
-            assert!(!window.is_null());
-            Self {
-                ctx: egui::Context::default(),
-                painter: Painter::new(window),
-            }
-        }
-
-        /// The pixels of a frame, as red, green and blue.
-        fn frame(&mut self, content: impl Fn(&egui::Painter)) -> Vec<[u8; 3]> {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(100.0, 50.0))),
-                ..Default::default()
-            };
-            self.ctx.set_pixels_per_point(SCALE);
-            let output = self.ctx.run(input, |ctx| content(&ctx.debug_painter()));
-            let parts = self.ctx.tessellate(output.shapes, SCALE);
-            let frame = Frame {
-                ctx: &self.ctx,
-                size: SIZE,
-                scale: SCALE,
-                parts: &parts,
-                changes: &output.textures_delta,
-            };
-            pixels_of(self.painter.draw(&frame).unwrap())
-        }
-    }
-
-    impl Drop for Shown {
-        fn drop(&mut self) {
-            self.painter.card = None;
-            unsafe { DestroyWindow(self.painter.window) };
-        }
-    }
-
-    /// Bring what the card has drawn to the processor.
-    fn pixels_of(card: &Card) -> Vec<[u8; 3]> {
-        const STAGING: u32 = 3;
-        const READ: u32 = 0x2_0000;
-        let [width, height] = card.size;
-        let wanted = TextureDesc {
+/// A window for the tests, which is never shown. Windows destroys it when the test's thread ends.
+#[cfg(test)]
+pub fn test_window() -> HWND {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_EX_TOOLWINDOW};
+    let class = crate::platform::win32::wide("STATIC");
+    let (class, title, none) = (class.as_ptr(), null(), null_mut());
+    let [width, height] = TEST_SIZE.map(|side| side as i32);
+    let style = WS_EX_TOOLWINDOW;
+    // The class exists in every process.
+    let window = unsafe {
+        CreateWindowExW(
+            style,
+            class,
+            title,
+            0,
+            0,
+            0,
             width,
             height,
-            levels: 1,
-            count: 1,
-            format: BGRA8,
-            samples: 1,
-            quality: 0,
-            usage: STAGING,
-            bind: 0,
-            access: READ,
-            misc: 0,
-        };
-        let (device, context) = (card.device.table(), card.context.table());
-        let copy = Object::<Base>::from(|place| unsafe {
-            (device.create_texture)(card.device.0, &wanted, null(), place)
-        })
-        .unwrap();
-        let frame = Object::<Base>::from(|place| unsafe {
-            (card.chain.table().get_buffer)(card.chain.0, 0, &TEXTURE, place)
-        })
-        .unwrap();
-        let mut mapped = Mapped::default();
-        let mut pixels = Vec::new();
-        unsafe {
-            (context.copy_resource)(card.context.0, copy.0, frame.0);
-            check((context.map)(card.context.0, copy.0, 0, 1, 0, &mut mapped)).unwrap();
-            for row in 0..height as usize {
-                let row = mapped.data.cast::<u8>().add(row * mapped.row as usize);
-                let row = std::slice::from_raw_parts(row, width as usize * 4);
-                pixels.extend(row.chunks(4).map(|pixel| [pixel[2], pixel[1], pixel[0]]));
-            }
-            (context.unmap)(card.context.0, copy.0, 0);
-        }
-        pixels
-    }
-
-    fn at(pixels: &[[u8; 3]], x: usize, y: usize) -> [u8; 3] {
-        pixels[y * SIZE[0] as usize + x]
-    }
-
-    #[test]
-    fn colours_pictures_and_clips_come_out_right() {
-        let mut shown = Shown::new();
-        let two = ColorImage {
-            size: [2, 1],
-            pixels: vec![Color32::RED, Color32::BLUE],
-        };
-        let picture = shown.ctx.load_texture("two", two, TextureOptions::NEAREST);
-        let pixels = shown.frame(|painter| {
-            let square = |x: f32| Rect::from_min_size(pos2(x, 10.0), vec2(20.0, 20.0));
-            let green = Color32::from_rgb(10, 200, 30);
-            // Only the left half of the first square may be drawn on.
-            let half = Rect::from_min_max(pos2(0.0, 0.0), pos2(20.0, 50.0));
-            painter
-                .with_clip_rect(half)
-                .rect_filled(square(10.0), 0.0, green);
-            painter.rect_filled(square(40.0), 0.0, green);
-            painter.rect_filled(square(40.0), 0.0, Color32::from_black_alpha(128));
-            let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            painter.image(picture.id(), square(70.0), whole, Color32::WHITE);
-        });
-        assert_eq!(at(&pixels, 30, 40), [10, 200, 30]);
-        assert_eq!(at(&pixels, 39, 40), [10, 200, 30]);
-        assert_eq!(at(&pixels, 40, 40), [0, 0, 0]);
-        assert_eq!(at(&pixels, 30, 10), [0, 0, 0]);
-        assert_eq!(at(&pixels, 100, 40), [5, 100, 15]);
-        assert_eq!(at(&pixels, 145, 40), [255, 0, 0]);
-        assert_eq!(at(&pixels, 175, 40), [0, 0, 255]);
-    }
-
-    #[test]
-    fn a_lost_card_is_replaced_with_all_that_was_on_it() {
-        let mut shown = Shown::new();
-        let image = ColorImage::new([4, 4], Color32::GOLD);
-        let picture = shown
-            .ctx
-            .load_texture("gold", image, TextureOptions::LINEAR);
-        let content = |painter: &egui::Painter| {
-            let font = egui::FontId::monospace(16.0);
-            let middle = egui::Align2::LEFT_CENTER;
-            painter.text(pos2(5.0, 25.0), middle, "SIE", font, Color32::WHITE);
-            let place = Rect::from_min_size(pos2(60.0, 10.0), vec2(30.0, 30.0));
-            let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            painter.image(picture.id(), place, whole, Color32::WHITE);
-            painter.line_segment(
-                [pos2(0.0, 5.0), pos2(99.0, 5.0)],
-                Stroke::new(2.0_f32, Color32::RED),
-            );
-        };
-        let before = shown.frame(content);
-        // Drawn again without any changes, and then on a new card.
-        assert!(shown.frame(content) == before);
-        shown.painter.card = None;
-        assert!(shown.frame(content) == before);
-        assert_eq!(at(&before, 150, 50), [255, 215, 0]);
-        let white = before.iter().filter(|pixel| **pixel == [255; 3]).count();
-        assert!(white > 50, "{white}");
-    }
+            none,
+            none,
+            none,
+            null(),
+        )
+    };
+    assert!(!window.is_null());
+    window
 }

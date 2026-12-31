@@ -81,6 +81,8 @@ impl Wire {
                 {
                     Ok(0) => break,
                     Ok(length) if length as u64 > MAX_FRAME => Err("A message is too large".into()),
+                    // A test that plays the agent has its own output around the messages.
+                    Ok(_) if cfg!(test) && !frame.starts_with(b"{") => continue,
                     Ok(_) => {
                         if let Some(trace) = &received {
                             trace_line(trace, "< ", &frame);

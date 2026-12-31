@@ -162,12 +162,12 @@ Earlier results are in performance: the
 ## Next
 
 1. **Linux**, on the branch `linux-support`. Done: the command line, `src/platform`, programs and
-   what they start, the terminals with bash, and starting llama-server. Next is the window on X11:
-   a painter on OpenGL, and `desktop` and `agent_bridge` without `cfg(windows)`. Then the file
-   dialog, saved API keys, links, fonts for missing characters, installing and signing in to the
-   agents, the session export and a package. The user decided on 31 December 2026 to use `winit`,
-   `egui-winit` and `arboard` as on Windows, and to write all else in SIECode. The branch has not
-   been run on Windows yet, only checked by the compiler.
+   what they start, the terminals with bash, starting llama-server, and the window on X11 with a
+   painter on OpenGL. Next are the file dialog, saved API keys, installing and signing in to the
+   agents, the session export, plain Linux paths as links, and then a package. The user decided on
+   31 December 2026 to use `winit`, `egui-winit` and `arboard` as on Windows, and to write all
+   else in SIECode. **The branch has not been run on Windows yet**, only checked by the compiler:
+   the clipboard, links, the painter's split and the bridge's tests changed there too.
 2. **macOS.** It shares `src/platform/unix`, but finds processes in `/proc`, which macOS lacks.
 
 ## Postponed by the user's agreement

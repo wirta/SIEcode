@@ -3,6 +3,7 @@
 
 //! Windows' own dialog for choosing files or a folder. It is a COM object, which `windows-sys`
 //! doesn't describe, so the tables of methods it has are written down here.
+use crate::platform::Wanted;
 use crate::platform::win32::{Base, Object, This, check, wide};
 use std::ffi::OsString;
 use std::io::Result;
@@ -19,18 +20,6 @@ use windows_sys::Win32::UI::Shell::{
     FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, SIGDN_FILESYSPATH,
 };
 use windows_sys::core::{GUID, HRESULT, PCWSTR};
-
-/// What the user is asked for.
-pub enum Wanted<'a> {
-    Folder,
-    /// One file, or `several`: the name of the kind of files and the patterns they match, as in
-    /// `*.png;*.jpg`.
-    Files {
-        kind: &'a str,
-        patterns: &'a str,
-        several: bool,
-    },
-}
 
 /// Ask with a dialog over the active window. Nothing is chosen when it was cancelled.
 pub fn choose(title: &str, wanted: Wanted) -> Result<Vec<PathBuf>> {

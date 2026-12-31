@@ -460,7 +460,8 @@ impl Settings {
                 notice(
                     ui,
                     &format!(
-                        "The installer runs in PowerShell:  {}",
+                        "The installer runs in {}:  {}",
+                        crate::platform::terminal_shell!(),
                         client.agent().installer()
                     ),
                 );
@@ -637,7 +638,10 @@ impl Settings {
         );
         notice(
             ui,
-            "Your prompts, source code, images and the API key go to this server unencrypted over HTTP, so only local network and VPN addresses are accepted. The key is kept in Windows Credential Manager for this address.",
+            &format!(
+                "Your prompts, source code, images and the API key go to this server unencrypted over HTTP, so only local network and VPN addresses are accepted. {}",
+                crate::platform::KEY_STORE
+            ),
         );
         let mut action = save(ui, available);
         ui.horizontal_wrapped(|ui| {
@@ -914,7 +918,11 @@ impl Settings {
         title(ui, "TERMINALS");
         notice(
             ui,
-            "Each terminal is a section of the right panel with its own PowerShell in the project folder. Type commands in the field below it. The four corners in its heading show it as a full terminal over the whole window.",
+            concat!(
+                "Each terminal is a section of the right panel with its own ",
+                crate::platform::terminal_shell!(),
+                " in the project folder. Type commands in the field below it. The four corners in its heading show it as a full terminal over the whole window."
+            ),
         );
         notice(
             ui,
