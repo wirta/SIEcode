@@ -182,16 +182,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("a.zip"), zip).unwrap();
         #[cfg(windows)]
-        let unpack = "Expand-Archive -LiteralPath a.zip -DestinationPath out";
+        let unpack = "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory(\"$PWD\\a.zip\", \"$PWD\\out\")";
         #[cfg(not(windows))]
         let unpack = "python3 -m zipfile -e a.zip out";
-        let status = crate::platform::script(unpack).current_dir(&root).status();
-        assert!(status.unwrap().success());
+        let mut unpack = crate::platform::script(unpack);
+        let unpacked = unpack.current_dir(&root).output().unwrap();
+        assert!(unpacked.status.success(), "{unpacked:?}");
         for (name, content) in &files {
-            let read = std::fs::read(root.path().join("out").join(name));
-            let there = std::fs::read_dir(root.path().join("out"));
-            let there: Vec<_> = there.unwrap().flatten().map(|it| it.file_name()).collect();
-            assert!(read.is_ok_and(|read| read == *content), "{name}: {there:?}");
+            let read = std::fs::read(root.path().join("out").join(name)).unwrap();
+            assert!(read == *content, "{name}");
         }
     }
 }

@@ -16,10 +16,15 @@ fn open(project: &Path) -> Terminal {
     terminal.show(SIZE);
     typed(&terminal, "");
     terminal.send(PROMPT);
-    until(&terminal, |text| {
+    only_prompt(&terminal);
+    terminal
+}
+
+/// Wait until the screen was cleared and has the new prompt alone.
+fn only_prompt(terminal: &Terminal) {
+    until(terminal, |text| {
         text.lines().count() == 1 && text.ends_with(">\n")
     });
-    terminal
 }
 
 /// Wait until the terminal's text is as wanted, and return it.
@@ -51,6 +56,22 @@ fn typed(terminal: &Terminal, wanted: &str) {
             Instant::now() < deadline,
             "{typed:?} is not {wanted:?}: {text}"
         );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Give the terminal another width, and wait until bash has drawn its line again. What is typed
+/// before that is drawn for the old width, which a busy computer has time for.
+fn widen(terminal: &mut Terminal, columns: u16) {
+    const QUIET: Duration = Duration::from_millis(200);
+    let start = Instant::now();
+    terminal.show(Size { columns, ..SIZE });
+    loop {
+        let heard = terminal.state().heard;
+        if heard > start && heard.elapsed() > QUIET {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "bash is silent");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -107,8 +128,7 @@ fn the_typed_text_is_known_also_in_a_new_width() {
             terminal.send(text.as_bytes());
             typed(&terminal, text);
             for columns in [121, 200, 150, 120, 175] {
-                terminal.show(Size { columns, ..SIZE });
-                std::thread::sleep(Duration::from_millis(200));
+                widen(&mut terminal, columns);
                 terminal.send(b"yz");
                 typed(&terminal, &format!("{text}yz"));
                 terminal.send(b"\x7f\x7f");
@@ -119,7 +139,7 @@ fn the_typed_text_is_known_also_in_a_new_width() {
             terminal.send(b"\x03");
             typed(&terminal, "");
             terminal.send(b"clear\r");
-            until(&terminal, |text| text.trim_end().ends_with('>'));
+            only_prompt(&terminal);
             typed(&terminal, "");
         }
     }
