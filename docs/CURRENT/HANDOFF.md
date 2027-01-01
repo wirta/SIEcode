@@ -220,6 +220,7 @@ Earlier results are in performance: the
    bash. **Nobody has tried 0.20.1 or 0.20.2 in a running window on Windows**, only the tests of 0.20.1 ran there: look
    at the clipboard, links, the drawing, the file dialog, the session's zip and dragging the window.
 2. **macOS.** It shares `src/platform/unix`, but finds processes in `/proc`, which macOS lacks.
+3. **Start commands for terminals, then group chat,** which the user asked for: see [upcoming](../upcoming.md).
 
 ## Postponed by the user's agreement
 
